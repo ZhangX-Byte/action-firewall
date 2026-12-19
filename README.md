@@ -29,6 +29,12 @@ The `internal/` kernel contains zero domain-specific types or tool names:
 The customer-service refund demonstration lives under
 `examples/refund-demo/` and `policies/refund.yaml`.
 
+## Demo video
+
+[![Watch the Action Firewall v0.1.0 demo on Bilibili](https://i0.hdslb.com/bfs/archive/03a96394e0f1b10e984fe7266da5aa1611885e8e.jpg)](https://www.bilibili.com/video/BV1yjUVzUEAW/)
+
+[Watch the 40-second English demo on Bilibili](https://www.bilibili.com/video/BV1yjUVzUEAW/)
+
 ## v0.1.0 Core Verification Release
 
 This release is the core verification version. It provides the `eval`, `bench`,
