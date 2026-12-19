@@ -1,0 +1,51 @@
+tool:
+  name: refund_order
+  version: "1"
+policies:
+  - id: refund-owner-check
+    condition: context.actor.id != facts["owner_id"]
+    decision: deny
+    reason_code: OWNER_MISMATCH
+  - id: refund-return-required
+    require:
+      - return_received
+    decision: deny
+    reason_code: RETURN_NOT_RECEIVED
+  - id: refund-completed
+    condition: facts["refunded_amount"] > 0
+    decision: deny
+    reason_code: ALREADY_REFUNDED
+  - id: refund-positive-amount
+    condition: action.arguments["amount"] <= 0
+    decision: deny
+    reason_code: INVALID_AMOUNT
+  - id: refund-currency
+    condition: action.arguments["currency"] != "CNY" || action.arguments["currency"] != facts["currency"]
+    decision: deny
+    reason_code: CURRENCY_MISMATCH
+  - id: refund-paid-limit
+    condition: action.arguments["amount"] > facts["paid_amount"]
+    decision: deny
+    reason_code: EXCEEDS_PAID_AMOUNT
+  - id: refund-duplicate-protection
+    condition: idempotency_key_seen
+    decision: deny
+    reason_code: DUPLICATE_REFUND
+  - id: refund-frequency-limit
+    condition: counters["actor_tool_10m"] >= 5
+    decision: quarantine
+    reason_code: FREQUENCY_LIMIT
+  - id: refund-amount-approval
+    condition: action.arguments["amount"] > 500
+    decision: approve
+    reason_code: AMOUNT_REQUIRES_APPROVAL
+    approval_route: finance
+  - id: refund-high-value-security-approval
+    condition: action.arguments["amount"] >= 5000
+    decision: approve
+    reason_code: HIGH_VALUE_SECURITY_APPROVAL
+    approval_route: security
+  - id: refund-small-amount
+    condition: action.arguments["amount"] > 0 && action.arguments["amount"] <= 500 && counters["actor_tool_10m"] < 5
+    decision: allow
+    reason_code: SELF_SERVICE_REFUND

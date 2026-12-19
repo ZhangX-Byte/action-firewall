@@ -1,0 +1,244 @@
+package mysql
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"action-firewall/internal/staging"
+)
+
+func randomHex(t *testing.T, bytes int) string {
+	t.Helper()
+	buf := make([]byte, bytes)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(buf)
+}
+
+func TestMySQLThreeTableStateMachineAndConcurrency(t *testing.T) {
+	if os.Getenv("ACTION_FIREWALL_MYSQL_DSN") == "" {
+		if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
+			t.Fatal("REQUIRE_MYSQL_TESTS=1 but ACTION_FIREWALL_MYSQL_DSN is not set")
+		}
+		t.Skip("ACTION_FIREWALL_MYSQL_DSN is not set")
+	}
+	ctx := context.Background()
+	db, err := OpenFromEnv(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	store := New(db)
+	tenantID := "tenant_repo_" + randomHex(t, 8)
+	t.Cleanup(func() {
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM approval_grants WHERE tenant_id = ?", tenantID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM idempotency_slots WHERE tenant_id = ?", tenantID)
+		_, _ = db.ExecContext(context.Background(), "DELETE FROM action_intents WHERE tenant_id = ?", tenantID)
+	})
+
+	idemKey := strings.Repeat("a", 64)
+	actionHash := strings.Repeat("b", 64)
+	policyVersion := "policy-v1"
+	now := time.Now().UTC().Truncate(time.Microsecond)
+
+	// 0. Format & charset validation rejects malformed inputs before opening a transaction.
+	if _, _, err := store.CreateIntent(ctx, CreateIntentInput{
+		Intent: staging.Intent{
+			TenantID: tenantID, ActionID: "act_bad", ActorID: "actor_1",
+			ToolName: "mutate_record", IdempotencyKey: "not-64-hex",
+			ActionHash: actionHash, PolicyVersion: policyVersion,
+			ActionPayload: json.RawMessage(`{}`), ExpiresAt: now.Add(time.Minute),
+		},
+		Decide: func(staging.DecisionContext) (staging.InitialDecision, error) {
+			return staging.InitialDecision{State: staging.Rejected}, nil
+		},
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput for non-hex idempotency_key, got %v", err)
+	}
+
+	// 1. Concurrent CreateIntent on the same idempotency_key: only one claims the slot.
+	type createOut struct {
+		intent staging.Intent
+		dc     staging.DecisionContext
+		err    error
+	}
+	creates := make([]createOut, 2)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range 2 {
+		wg.Add(1)
+		actID := "act_" + randomHex(t, 8)
+		nonceHash := randomHex(t, 32)
+		go func(idx int, aid, nh string) {
+			defer wg.Done()
+			<-start
+			it, dc, callErr := store.CreateIntent(ctx, CreateIntentInput{
+				Intent: staging.Intent{
+					TenantID: tenantID, ActionID: aid, ActorID: "actor_1", SubjectID: "subj_1",
+					ToolName: "mutate_record", IdempotencyKey: idemKey, NonceHash: nh,
+					ActionHash: actionHash, PolicyVersion: policyVersion,
+					ActionPayload: json.RawMessage(`{"op":"write"}`),
+					ExpiresAt:     now.Add(10 * time.Minute),
+				},
+				Counters: []staging.CounterSpec{
+					{Name: "actor_tool_10m", Dimension: staging.DimensionActor, Window: 10 * time.Minute},
+					{Name: "subject_tool_1h", Dimension: staging.DimensionSubject, Window: time.Hour},
+				},
+				Now: now,
+				Decide: func(dc staging.DecisionContext) (staging.InitialDecision, error) {
+					if dc.KeySeen {
+						return staging.InitialDecision{State: staging.Rejected, FailureReason: "DUPLICATE"}, nil
+					}
+					return staging.InitialDecision{
+						State: staging.PendingApproval, RequiredRoutes: []string{"ops"}, ClaimSlot: true,
+					}, nil
+				},
+			})
+			creates[idx] = createOut{intent: it, dc: dc, err: callErr}
+		}(i, actID, nonceHash)
+	}
+	close(start)
+	wg.Wait()
+
+	var winner staging.Intent
+	var pendingCount, rejectedCount int
+	for _, c := range creates {
+		if c.err != nil {
+			t.Fatalf("CreateIntent failed: %v", c.err)
+		}
+		switch c.intent.State {
+		case staging.PendingApproval:
+			pendingCount++
+			winner = c.intent
+		case staging.Rejected:
+			rejectedCount++
+		}
+	}
+	if pendingCount != 1 || rejectedCount != 1 {
+		t.Fatalf("expected 1 PENDING_APPROVAL and 1 REJECTED, got %+v", creates)
+	}
+
+	// 2. Concurrent Approve on the same required route: one wins, one gets ConflictError.
+	approveErrs := make([]error, 2)
+	startApprove := make(chan struct{})
+	for i := range 2 {
+		wg.Add(1)
+		tokID := "tok_" + randomHex(t, 8)
+		tokHash := randomHex(t, 32)
+		who := []string{"approver_a", "approver_b"}[i]
+		go func(idx int, approver, tid, th string) {
+			defer wg.Done()
+			<-startApprove
+			_, callErr := store.Approve(ctx, ApproveInput{
+				TenantID: tenantID, ActionID: winner.ActionID, RouteID: "ops",
+				ExpectedVersion: winner.Version,
+				ActionHash:      actionHash, PolicyVersion: policyVersion,
+				ApprovedBy: approver, TokenID: tid, TokenHash: th,
+				GrantExpires: now.Add(10 * time.Minute), Now: now,
+			})
+			approveErrs[idx] = callErr
+		}(i, who, tokID, tokHash)
+	}
+	close(startApprove)
+	wg.Wait()
+
+	var successes, conflicts int
+	for _, err := range approveErrs {
+		switch {
+		case err == nil:
+			successes++
+		case errors.Is(err, ErrConflict):
+			conflicts++
+		default:
+			t.Fatalf("unexpected approval error: %v", err)
+		}
+	}
+	if successes != 1 || conflicts != 1 {
+		t.Fatalf("approval successes=%d conflicts=%d", successes, conflicts)
+	}
+
+	// 3. APPROVED -> RECHECKING -> EXECUTING -> UNKNOWN (non-retryable) -> ResolveUnknown with strict ExpectedVersion CAS.
+	approved, err := store.GetIntent(ctx, tenantID, winner.ActionID)
+	if err != nil || approved.State != staging.Approved {
+		t.Fatalf("expected APPROVED intent, got %+v err=%v", approved, err)
+	}
+	// Stale version must fail CAS with ErrConflict.
+	if _, err := store.Transition(ctx, TransitionInput{
+		TenantID: tenantID, ActionID: winner.ActionID, From: staging.Approved, To: staging.Rechecking,
+		ExpectedVersion: approved.Version + 99, ActionHash: actionHash, PolicyVersion: policyVersion, Now: now,
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected stale ExpectedVersion to fail with ErrConflict, got %v", err)
+	}
+	rechecking, err := store.Transition(ctx, TransitionInput{
+		TenantID: tenantID, ActionID: winner.ActionID, From: staging.Approved, To: staging.Rechecking,
+		ExpectedVersion: approved.Version, ActionHash: actionHash, PolicyVersion: policyVersion, Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	executing, err := store.Transition(ctx, TransitionInput{
+		TenantID: tenantID, ActionID: winner.ActionID, From: staging.Rechecking, To: staging.Executing,
+		ExpectedVersion: rechecking.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		ExecutorID: "exec_1", AttemptID: "att_1", Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unknownIntent, err := store.Transition(ctx, TransitionInput{
+		TenantID: tenantID, ActionID: winner.ActionID, From: staging.Executing, To: staging.Unknown,
+		ExpectedVersion: executing.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		FailureClass: staging.FailureDownstreamTimeout, FailureReason: "DOWNSTREAM_TIMEOUT", Now: now,
+	})
+	if err != nil || unknownIntent.State != staging.Unknown {
+		t.Fatalf("transition to UNKNOWN = %+v, err=%v", unknownIntent, err)
+	}
+	if _, err := store.Transition(ctx, TransitionInput{
+		TenantID: tenantID, ActionID: winner.ActionID, From: staging.Unknown, To: staging.Executing,
+		ExpectedVersion: unknownIntent.Version, ActionHash: actionHash, PolicyVersion: policyVersion, Now: now,
+	}); !errors.Is(err, staging.ErrUnknownExecution) {
+		t.Fatalf("expected ErrUnknownExecution, got %v", err)
+	}
+	reconciled, err := store.ResolveUnknown(ctx, ResolveUnknownInput{
+		TenantID: tenantID, ActionID: winner.ActionID, To: staging.Succeeded,
+		ExpectedVersion: unknownIntent.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		ResolvedBy: "oncall_1", Reason: "CONFIRMED_DOWNSTREAM", Result: json.RawMessage(`{"reconciled":true}`), Now: now,
+	})
+	if err != nil || reconciled.State != staging.Succeeded || reconciled.ManualResolvedBy != "oncall_1" {
+		t.Fatalf("ResolveUnknown = %+v, err=%v", reconciled, err)
+	}
+
+	// 4. ExpireDue locks candidates and expires each row via CAS.
+	expIntent, _, err := store.CreateIntent(ctx, CreateIntentInput{
+		Intent: staging.Intent{
+			TenantID: tenantID, ActionID: "act_exp_" + randomHex(t, 6), ActorID: "actor_1",
+			ToolName: "mutate_record", IdempotencyKey: strings.Repeat("c", 64), NonceHash: randomHex(t, 32),
+			ActionHash: actionHash, PolicyVersion: policyVersion,
+			ActionPayload: json.RawMessage(`{"op":"exp"}`), ExpiresAt: now.Add(-time.Second),
+		},
+		Now: now,
+		Decide: func(staging.DecisionContext) (staging.InitialDecision, error) {
+			return staging.InitialDecision{State: staging.PendingApproval, RequiredRoutes: []string{"ops"}, ClaimSlot: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	expiredN, err := store.ExpireDue(ctx, tenantID, now)
+	if err != nil || expiredN != 1 {
+		t.Fatalf("ExpireDue count=%d err=%v", expiredN, err)
+	}
+	afterExp, err := store.GetIntent(ctx, tenantID, expIntent.ActionID)
+	if err != nil || afterExp.State != staging.Expired || afterExp.Version != expIntent.Version+1 {
+		t.Fatalf("expired intent = %+v err=%v", afterExp, err)
+	}
+}

@@ -1,0 +1,338 @@
+// Package mcp adapts the generic firewall orchestrator to the official MCP Go
+// SDK. Tools are registered dynamically from configured ActionDefinitions; no
+// business tool name or parameter schema is hard-coded here.
+package mcp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	"action-firewall/internal/envelope"
+	"action-firewall/internal/firewall"
+	"action-firewall/internal/identity"
+	"action-firewall/internal/staging"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+type Options struct {
+	Service        *firewall.Service
+	Authenticator  identity.Authenticator
+	DefaultBinding *identity.Binding
+	Name           string
+	Version        string
+}
+
+// HTTPOptions configures the Streamable HTTP MCP adapter. Unlike in-process or
+// stdio servers, HTTP mode strictly requires an Authenticator and deliberately
+// provides no DefaultBinding fallback.
+type HTTPOptions struct {
+	Service       *firewall.Service
+	Authenticator identity.Authenticator
+	Name          string
+	Version       string
+	Streamable    *mcp.StreamableHTTPOptions
+}
+
+// RequestIdentity is an immutable, unforgeable per-HTTP-request identity
+// attached only after transport-layer token authentication succeeds.
+type RequestIdentity struct {
+	binding identity.Binding
+}
+
+func (r RequestIdentity) Binding() identity.Binding { return r.binding.Clone() }
+
+type requestIdentityKey struct{}
+
+func withRequestIdentity(ctx context.Context, b identity.Binding) context.Context {
+	cloned := b.Clone()
+	ctx = identity.WithBinding(ctx, cloned)
+	return context.WithValue(ctx, requestIdentityKey{}, RequestIdentity{binding: cloned})
+}
+
+func requestIdentityFromContext(ctx context.Context) (RequestIdentity, bool) {
+	ri, ok := ctx.Value(requestIdentityKey{}).(RequestIdentity)
+	return ri, ok
+}
+
+// ToolInput is the model-facing MCP input envelope. Trusted identity fields
+// (tenant, actor, subject, agent, nonce, idempotency_key, action_id) are absent
+// and rejected by additionalProperties: false.
+type ToolInput struct {
+	TargetID      string          `json:"target_id"`
+	Arguments     json.RawMessage `json:"arguments"`
+	EvidenceRefs  []string        `json:"evidence_refs,omitempty"`
+	IntentSummary string          `json:"intent_summary,omitempty"`
+}
+
+// ToolOutput is returned immediately to the MCP client, including for
+// asynchronous PENDING_APPROVAL outcomes.
+type ToolOutput struct {
+	Status          string         `json:"status"`
+	ActionID        string         `json:"action_id"`
+	IdempotencyKey  string         `json:"idempotency_key"`
+	Decision        string         `json:"decision"`
+	Reason          string         `json:"reason_code,omitempty"`
+	ApprovalRoutes  []string       `json:"approval_routes,omitempty"`
+	ExpiresAt       string         `json:"expires_at,omitempty"`
+	Message         string         `json:"message,omitempty"`
+	ExecutionResult map[string]any `json:"execution_result,omitempty"`
+}
+
+// NewServer constructs an MCP server that exposes every action registered on
+// opts.Service.
+func NewServer(opts Options) (*mcp.Server, error) {
+	if opts.Service == nil {
+		return nil, errors.New("firewall service is required")
+	}
+	defs := opts.Service.Definitions()
+	if len(defs) == 0 {
+		return nil, errors.New("at least one action definition must be registered")
+	}
+	if opts.DefaultBinding != nil {
+		if err := opts.DefaultBinding.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid default identity binding: %w", err)
+		}
+	}
+	if opts.Authenticator == nil && opts.DefaultBinding == nil {
+		// Allowed when callers inject identity.WithBinding in transport middleware.
+	}
+	name := opts.Name
+	if name == "" {
+		name = "action-firewall"
+	}
+	version := opts.Version
+	if version == "" {
+		version = "0.1.0"
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, nil)
+	for _, def := range defs {
+		registerTool(server, opts.Service, def, func(ctx context.Context, req *mcp.CallToolRequest) (identity.Binding, error) {
+			return resolveBinding(ctx, req, opts)
+		})
+	}
+	return server, nil
+}
+
+// NewStreamableHTTPHandler wraps the official SDK's
+// mcp.NewStreamableHTTPHandler with strict per-request bearer/API-key
+// authentication. In getServer(*http.Request), the server instance is bound to
+// that HTTP request's authenticated RequestIdentity and never falls back to a
+// global or default tenant/actor.
+func NewStreamableHTTPHandler(opts HTTPOptions) (http.Handler, error) {
+	if opts.Service == nil {
+		return nil, errors.New("firewall service is required")
+	}
+	defs := opts.Service.Definitions()
+	if len(defs) == 0 {
+		return nil, errors.New("at least one action definition must be registered")
+	}
+	if opts.Authenticator == nil {
+		return nil, errors.New("HTTP MCP handler requires an Authenticator")
+	}
+	name := opts.Name
+	if name == "" {
+		name = "action-firewall"
+	}
+	version := opts.Version
+	if version == "" {
+		version = "0.1.0"
+	}
+	var streamOpts mcp.StreamableHTTPOptions
+	if opts.Streamable != nil {
+		streamOpts = *opts.Streamable
+	} else {
+		streamOpts.Stateless = true
+	}
+
+	getServer := func(r *http.Request) *mcp.Server {
+		if r == nil {
+			return nil
+		}
+		reqID, ok := requestIdentityFromContext(r.Context())
+		if !ok {
+			b, err := authenticateHTTPRequest(r, opts.Authenticator)
+			if err != nil {
+				return nil
+			}
+			reqID = RequestIdentity{binding: b.Clone()}
+		}
+		pinned := reqID.Binding()
+		if err := pinned.Validate(); err != nil {
+			return nil
+		}
+		server := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, nil)
+		for _, def := range defs {
+			registerTool(server, opts.Service, def, func(ctx context.Context, _ *mcp.CallToolRequest) (identity.Binding, error) {
+				// Enforce request-scoped identity; reject any cross-principal
+				// session reuse in stateful HTTP mode and never consult a
+				// default binding.
+				if current, ok := requestIdentityFromContext(ctx); ok {
+					cb := current.Binding()
+					if cb.TenantID != pinned.TenantID || cb.Actor.ID != pinned.Actor.ID || cb.Actor.Type != pinned.Actor.Type {
+						return identity.Binding{}, identity.ErrUnauthenticated
+					}
+					return cb, nil
+				}
+				return pinned.Clone(), nil
+			})
+		}
+		return server
+	}
+
+	streamHandler := mcp.NewStreamableHTTPHandler(getServer, &streamOpts)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		binding, err := authenticateHTTPRequest(r, opts.Authenticator)
+		if err != nil {
+			w.Header().Set("WWW-Authenticate", `Bearer realm="action-firewall"`)
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		streamHandler.ServeHTTP(w, r.WithContext(withRequestIdentity(r.Context(), binding)))
+	}), nil
+}
+
+func authenticateHTTPRequest(r *http.Request, auth identity.Authenticator) (identity.Binding, error) {
+	if r == nil || auth == nil {
+		return identity.Binding{}, identity.ErrUnauthenticated
+	}
+	cred := r.Header.Get("Authorization")
+	if cred == "" {
+		cred = r.Header.Get("X-API-Key")
+	}
+	if cred == "" {
+		return identity.Binding{}, identity.ErrUnauthenticated
+	}
+	b, err := auth.Authenticate(r.Context(), cred)
+	if err != nil {
+		return identity.Binding{}, err
+	}
+	if err := b.Validate(); err != nil {
+		return identity.Binding{}, err
+	}
+	return b.Clone(), nil
+}
+
+func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.ActionDefinition,
+	bind func(context.Context, *mcp.CallToolRequest) (identity.Binding, error)) {
+	desc := def.Description
+	if desc == "" {
+		desc = fmt.Sprintf("Policy-controlled execution of %s (%s)", def.Tool.Name, def.TargetType)
+	}
+	mcp.AddTool(server, &mcp.Tool{
+		Name:        def.Tool.Name,
+		Description: desc,
+		InputSchema: buildInputSchema(def),
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolInput) (*mcp.CallToolResult, ToolOutput, error) {
+		binding, err := bind(ctx, req)
+		if err != nil {
+			return nil, ToolOutput{}, err
+		}
+		sub, err := svc.Submit(ctx, firewall.SubmitRequest{
+			Binding: binding,
+			Action: envelope.UntrustedAction{
+				Tool:          def.Tool,
+				Target:        envelope.TargetRef{Type: def.TargetType, ID: in.TargetID},
+				Arguments:     in.Arguments,
+				EvidenceRefs:  in.EvidenceRefs,
+				IntentSummary: in.IntentSummary,
+			},
+		})
+		if err != nil {
+			return nil, ToolOutput{}, err
+		}
+		out := ToolOutput{
+			Status:         string(sub.Intent.State),
+			ActionID:       sub.ActionID,
+			IdempotencyKey: sub.IdempotencyKey,
+			Decision:       string(sub.Evaluation.Decision),
+			Reason:         sub.Evaluation.Reason,
+			ApprovalRoutes: sub.Evaluation.ApprovalRoutes,
+			Message:        sub.Message,
+		}
+		if sub.Intent.State == staging.PendingApproval {
+			out.ExpiresAt = sub.Intent.ExpiresAt.UTC().Format(time.RFC3339)
+		}
+		if len(sub.ExecutionResult) > 0 {
+			_ = json.Unmarshal(sub.ExecutionResult, &out.ExecutionResult)
+		}
+		return nil, out, nil
+	})
+}
+
+func resolveBinding(ctx context.Context, req *mcp.CallToolRequest, opts Options) (identity.Binding, error) {
+	if b, ok := identity.FromContext(ctx); ok {
+		return b, b.Validate()
+	}
+	if opts.Authenticator != nil && req != nil && req.Extra != nil && req.Extra.Header != nil {
+		cred := req.Extra.Header.Get("Authorization")
+		if cred == "" {
+			cred = req.Extra.Header.Get("X-API-Key")
+		}
+		if cred != "" {
+			return opts.Authenticator.Authenticate(ctx, cred)
+		}
+		return identity.Binding{}, identity.ErrUnauthenticated
+	}
+	if opts.DefaultBinding != nil {
+		return *opts.DefaultBinding, nil
+	}
+	return identity.Binding{}, identity.ErrUnauthenticated
+}
+
+func buildInputSchema(def envelope.ActionDefinition) map[string]any {
+	argProps := make(map[string]any, len(def.Arguments.Properties))
+	for name, field := range def.Arguments.Properties {
+		prop := map[string]any{"type": field.Type}
+		if field.MaxLength > 0 {
+			prop["maxLength"] = field.MaxLength
+		}
+		if len(field.Enum) > 0 {
+			prop["enum"] = field.Enum
+		}
+		if field.Minimum != nil {
+			prop["minimum"] = *field.Minimum
+		}
+		if field.Maximum != nil {
+			prop["maximum"] = *field.Maximum
+		}
+		argProps[name] = prop
+	}
+	argSchema := map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"properties":           argProps,
+	}
+	if len(def.Arguments.Required) > 0 {
+		argSchema["required"] = def.Arguments.Required
+	}
+	return map[string]any{
+		"type":                 "object",
+		"additionalProperties": false,
+		"required":             []string{"target_id", "arguments"},
+		"properties": map[string]any{
+			"target_id": map[string]any{
+				"type":      "string",
+				"minLength": 1,
+				"maxLength": 128,
+			},
+			"arguments": argSchema,
+			"evidence_refs": map[string]any{
+				"type":     "array",
+				"maxItems": envelope.MaxEvidenceRefs,
+				"items": map[string]any{
+					"type":      "string",
+					"minLength": 1,
+					"maxLength": 128,
+				},
+			},
+			"intent_summary": map[string]any{
+				"type":      "string",
+				"maxLength": envelope.MaxSummaryBytes,
+			},
+		},
+	}
+}

@@ -1,0 +1,124 @@
+package policy
+
+import (
+	"context"
+	"slices"
+
+	"action-firewall/internal/envelope"
+)
+
+// Evaluate evaluates every rule (no first-match short circuit) and returns
+// the strictest decision. Any error, timeout or missing input yields deny.
+func (e *Engine) Evaluate(ctx context.Context, in EvaluationInput) Result {
+	return e.evaluate(ctx, in, nil)
+}
+
+// Recheck re-evaluates after approval. Grants must be bound to the current
+// action hash and policy version; approval only satisfies the approve rules
+// for granted routes, so new deny, quarantine or approval routes still block.
+func (e *Engine) Recheck(ctx context.Context, in EvaluationInput, grants []ApprovalGrant) Result {
+	invalid := Result{Decision: Deny, PolicyVersion: e.version, Reason: "APPROVAL_INVALIDATED", Matched: []string{}}
+	if len(grants) == 0 {
+		return invalid
+	}
+	actionHash, err := in.Envelope.ActionHash()
+	if err != nil {
+		return invalid
+	}
+	for _, g := range grants {
+		if g.ActionHash != actionHash || g.PolicyVersion != e.version || g.RouteID == "" {
+			return invalid
+		}
+	}
+	return e.evaluate(ctx, in, grants)
+}
+
+func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []ApprovalGrant) Result {
+	res := Result{PolicyVersion: e.version, Matched: []string{}}
+	deny := func(reason string) Result {
+		res.Decision, res.Reason, res.ApprovalRoutes = Deny, reason, nil
+		return res
+	}
+	if err := in.Envelope.ValidateStructure(e.definition); err != nil {
+		return deny("INVALID_ACTION")
+	}
+	if in.Facts == nil || in.Counters == nil || in.IdempotencyKeySeen == nil {
+		return deny("MISSING_OR_INVALID_FACTS")
+	}
+	args, err := e.definition.Arguments.Normalize(in.Envelope.Action.Arguments)
+	if err != nil {
+		return deny("INVALID_ACTION_ARGUMENTS")
+	}
+	tc := in.Envelope.TrustedContext
+	vars := map[string]any{
+		"context.tenant_id":    tc.TenantID,
+		"context.actor.id":     tc.Actor.ID,
+		"context.subject.id":   principalID(tc.Subject),
+		"context.agent.id":     principalID(tc.Agent),
+		"action.tool.name":     in.Envelope.Action.Tool.Name,
+		"action.tool.version":  in.Envelope.Action.Tool.Version,
+		"action.target.type":   in.Envelope.Action.Target.Type,
+		"action.target.id":     in.Envelope.Action.Target.ID,
+		"action.arguments":     args,
+		"facts":                in.Facts,
+		"counters":             in.Counters,
+		"idempotency_key_seen": *in.IdempotencyKeySeen,
+	}
+	ctx, cancel := context.WithTimeout(parent, Budget)
+	defer cancel()
+	for _, r := range e.rules {
+		if ctx.Err() != nil {
+			return deny("EVALUATION_TIMEOUT")
+		}
+		value, details, evalErr := r.program.ContextEval(ctx, vars)
+		if evalErr != nil || details == nil || details.ActualCost() == nil {
+			return deny("EVALUATION_ERROR")
+		}
+		res.Cost += *details.ActualCost()
+		if res.Cost > TotalCostLimit {
+			return deny("COST_LIMIT_EXCEEDED")
+		}
+		if value.Value() != true {
+			continue
+		}
+		res.Matched = append(res.Matched, r.ID)
+		res.Hits = append(res.Hits, Hit{RuleID: r.ID, Decision: r.Decision, Reason: r.Reason})
+		decision, reason := r.Decision, r.Reason
+		if r.Decision == Approve {
+			if grantContains(grants, r.Route) {
+				decision, reason = Allow, "APPROVAL_SATISFIED"
+			} else if !slices.Contains(res.ApprovalRoutes, r.Route) {
+				res.ApprovalRoutes = append(res.ApprovalRoutes, r.Route)
+			}
+		}
+		if priority[decision] > priority[res.Decision] {
+			res.Decision, res.Reason = decision, reason
+		}
+	}
+	if ctx.Err() != nil {
+		return deny("EVALUATION_TIMEOUT")
+	}
+	if res.Decision == "" {
+		return deny("NO_MATCHING_RULE")
+	}
+	if res.Decision != Approve {
+		res.ApprovalRoutes = nil
+	}
+	return res
+}
+
+func grantContains(grants []ApprovalGrant, route string) bool {
+	for _, g := range grants {
+		if g.RouteID == route {
+			return true
+		}
+	}
+	return false
+}
+
+func principalID(p *envelope.Principal) string {
+	if p == nil {
+		return ""
+	}
+	return p.ID
+}

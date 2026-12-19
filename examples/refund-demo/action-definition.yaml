@@ -1,0 +1,32 @@
+tool:
+  name: refund_order
+  version: "1"
+description: Refund a delivered customer order after ownership, state, frequency and amount checks.
+target_type: order
+arguments:
+  required:
+    - amount
+    - currency
+  properties:
+    amount:
+      type: integer
+      minimum: 0
+      maximum: 1000000
+    currency:
+      type: string
+      max_length: 8
+idempotency:
+  key_arguments:
+    - amount
+    - currency
+  scope: target
+facts:
+  requested:
+    - owner_id
+    - currency
+    - paid_amount
+    - refunded_amount
+    - return_received
+counters:
+  - actor_tool_10m
+approval_ttl: 30m

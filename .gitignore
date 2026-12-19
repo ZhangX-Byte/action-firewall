@@ -1,0 +1,12 @@
+/.local/
+/.cache/
+/.idea/
+/bin/
+/action-firewall
+.env
+.env.*
+*.test
+*.out
+audit*.jsonl
+*.audit.jsonl
+.DS_Store

@@ -1,0 +1,82 @@
+// Package policy compiles and evaluates a bounded, side-effect-free CEL policy
+// set for one registered action definition. It contains no business fields:
+// all business data arrives through facts, counters and action arguments.
+package policy
+
+import (
+	"time"
+
+	"action-firewall/internal/envelope"
+)
+
+const (
+	MaxPolicyBytes = 64 << 10
+	MaxRules       = 64
+	RuleCostLimit  = 100
+	TotalCostLimit = 1000
+	MemoryLimit    = 64 << 10
+	Budget         = 50 * time.Millisecond
+)
+
+type Decision string
+
+const (
+	Allow      Decision = "allow"
+	Approve    Decision = "approve"
+	Quarantine Decision = "quarantine"
+	Deny       Decision = "deny"
+)
+
+// priority implements deny > quarantine > approve > allow.
+var priority = map[Decision]int{Allow: 1, Approve: 2, Quarantine: 3, Deny: 4}
+
+// Document is the YAML policy file.
+type Document struct {
+	Tool     envelope.ToolRef `yaml:"tool"`
+	Policies []Rule           `yaml:"policies"`
+}
+
+// Rule is one policy rule. Either Condition (a CEL boolean expression) or
+// Require (registered boolean facts that must all be true) is set.
+type Rule struct {
+	ID        string   `yaml:"id"`
+	Condition string   `yaml:"condition"`
+	Require   []string `yaml:"require"`
+	Decision  Decision `yaml:"decision"`
+	Reason    string   `yaml:"reason_code"`
+	Route     string   `yaml:"approval_route"`
+}
+
+// EvaluationInput is the generic policy input. Facts come from the L2 Fact
+// Provider, counters from the predefined time-window whitelist and
+// IdempotencyKeySeen from the idempotency slot. Nil values fail closed.
+type EvaluationInput struct {
+	Envelope           envelope.ActionEnvelope `json:"envelope"`
+	Facts              map[string]any          `json:"facts"`
+	Counters           map[string]int64        `json:"counters"`
+	IdempotencyKeySeen *bool                   `json:"idempotency_key_seen"`
+}
+
+// ApprovalGrant is the policy view of a recorded approval.
+type ApprovalGrant struct {
+	RouteID       string `json:"route_id"`
+	ActionHash    string `json:"action_hash"`
+	PolicyVersion string `json:"policy_version"`
+}
+
+// Hit records one matched rule for audit.
+type Hit struct {
+	RuleID   string   `json:"rule_id"`
+	Decision Decision `json:"decision"`
+	Reason   string   `json:"reason_code"`
+}
+
+type Result struct {
+	Decision       Decision `json:"decision"`
+	Reason         string   `json:"reason_code"`
+	PolicyVersion  string   `json:"policy_version"`
+	Matched        []string `json:"matched_rules"`
+	Hits           []Hit    `json:"hits,omitempty"`
+	ApprovalRoutes []string `json:"approval_routes,omitempty"`
+	Cost           uint64   `json:"cel_cost"`
+}
