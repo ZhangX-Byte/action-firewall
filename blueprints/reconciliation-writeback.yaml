@@ -1,0 +1,34 @@
+tool:
+  name: mark_reconciled
+  version: "1"
+policies:
+  - id: accounting-period-closed
+    condition: 'facts["accounting_period_closed"] == true'
+    decision: deny
+    reason_code: PERIOD_CLOSED
+  - id: reconciliation-already-recorded
+    condition: 'facts["already_reconciled"] == true'
+    decision: deny
+    reason_code: ALREADY_RECONCILED
+  - id: reconciliation-version-expired
+    condition: 'action.arguments["provided_version"] != facts["current_version"]'
+    decision: deny
+    reason_code: VERSION_EXPIRED
+  - id: reconciliation-exception
+    condition: 'facts["amount_difference_minor"] != 0 || facts["cross_period_adjustment"] == true || facts["has_chargeback_or_refund"] == true'
+    decision: quarantine
+    reason_code: RECONCILIATION_EXCEPTION
+  - id: tax-sensitive-adjustment
+    condition: 'facts["tax_sensitive"] == true'
+    decision: approve
+    reason_code: TAX_REVIEW_REQUIRED
+    approval_route: finance
+  - id: large-adjustment
+    condition: 'action.arguments["amount_minor"] >= 1000000'
+    decision: approve
+    reason_code: LARGE_ADJUSTMENT_REVIEW
+    approval_route: finance
+  - id: exact-reconciliation-match
+    condition: 'facts["amount_difference_minor"] == 0 && facts["cross_period_adjustment"] != true && facts["has_chargeback_or_refund"] != true'
+    decision: allow
+    reason_code: RECONCILIATION_READY

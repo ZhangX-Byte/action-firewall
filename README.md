@@ -3,6 +3,40 @@
 Go implementation of the v1.0 Action Firewall: a business-agnostic control layer
 for agent tool calls.
 
+Hardcode your happy paths. Action Firewall is for the messy 10%—legacy
+migrations, unstructured disputes, cross-system reconciliations—where you
+already rely on AI to glue things together, and cannot afford to let AI grade
+its own homework before touching real money or production state.
+
+## When NOT to Use
+
+- Fixed rules and structured deterministic flows such as standard order
+  placement or fixed-ratio splitting. Keep those paths hardcoded.
+- Read-only analysis, Q&A, and summarization that do not move money or change
+  business state.
+- A single simple endpoint where a small `if amount > 500` rule is sufficient.
+
+## When It Fits
+
+Action Firewall is a fit when all three answers are yes.
+
+1. Inputs are messy, cross-system, or unstructured, and hardcoding is
+   expensive. AI already glues the workflow together or will soon do so.
+2. The result touches money, ledger reconciliation, refunds, inventory, or
+   production data.
+3. The team is stuck between letting AI verify its own output and manually
+   reviewing every case.
+
+The [scenario blueprints](blueprints/README.md) show how the same kernel can
+guard several classes of high-consequence action.
+
+| Blueprint | Use it for | Policy |
+| --- | --- | --- |
+| Cross-system settlement | Parallel migration settlement and bank receipt writeback | [YAML](blueprints/cross-system-settlement.yaml) |
+| Customer refund | Non-standard dispute refunds | [YAML](blueprints/customer-refund.yaml) |
+| Reconciliation writeback | Automated matching with isolated exceptions | [YAML](blueprints/reconciliation-writeback.yaml) |
+| Operations data fix | High-risk internal data corrections | [YAML](blueprints/ops-data-fix.yaml) |
+
 The `internal/` kernel contains zero domain-specific types or tool names:
 
 - `internal/envelope`: protocol-neutral `ActionEnvelope` (`trusted_context` vs

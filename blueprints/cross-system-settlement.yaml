@@ -1,0 +1,37 @@
+tool:
+  name: settle_payee
+  version: "1"
+policies:
+  - id: payee-not-on-monthly-list
+    condition: 'facts["in_monthly_payee_list"] != true'
+    decision: deny
+    reason_code: PAYEE_NOT_ON_LIST
+  - id: settlement-mode-mismatch
+    condition: 'action.arguments["settlement_mode"] != facts["authoritative_settlement_mode"] || action.arguments["calculated_amount_minor"] != facts["authoritative_amount_minor"]'
+    decision: deny
+    reason_code: AUTHORITATIVE_VALUE_MISMATCH
+  - id: balance-does-not-match-receipt
+    condition: 'facts["new_balance_minor"] + facts["legacy_balance_minor"] != facts["bank_receipt_amount_minor"]'
+    decision: deny
+    reason_code: BALANCE_RECEIPT_MISMATCH
+  - id: receipt-already-reconciled
+    condition: 'facts["receipt_reconciled"] == true'
+    decision: deny
+    reason_code: RECEIPT_ALREADY_RECONCILED
+  - id: receipt-exceeds-payable-balance
+    condition: 'facts["settled_amount_minor"] > facts["payable_amount_minor"]'
+    decision: deny
+    reason_code: SETTLEMENT_EXCEEDS_BALANCE
+  - id: receipt-differs-from-approved
+    condition: 'facts["bank_receipt_amount_minor"] != facts["approved_amount_minor"]'
+    decision: quarantine
+    reason_code: RECEIPT_APPROVAL_MISMATCH
+  - id: large-settlement-approval
+    condition: 'action.arguments["amount_minor"] >= 5000000'
+    decision: approve
+    reason_code: LARGE_SETTLEMENT_REVIEW
+    approval_route: finance
+  - id: positive-settlement
+    condition: 'action.arguments["amount_minor"] > 0'
+    decision: allow
+    reason_code: SETTLEMENT_READY

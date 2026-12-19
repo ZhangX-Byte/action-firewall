@@ -1,0 +1,33 @@
+tool:
+  name: customer_refund
+  version: "1"
+policies:
+  - id: refund-owner-mismatch
+    condition: 'context.actor.id != facts["owner_id"]'
+    decision: deny
+    reason_code: OWNER_MISMATCH
+  - id: refund-already-recorded
+    condition: 'facts["refunded_amount_minor"] > 0'
+    decision: deny
+    reason_code: ALREADY_REFUNDED
+  - id: refund-invalid-amount
+    condition: 'action.arguments["amount_minor"] <= 0'
+    decision: deny
+    reason_code: INVALID_AMOUNT
+  - id: refund-duplicate-request
+    condition: 'idempotency_key_seen'
+    decision: deny
+    reason_code: DUPLICATE_REFUND
+  - id: refund-frequency-limit
+    condition: 'counters["actor_tool_10m"] >= 5'
+    decision: quarantine
+    reason_code: FREQUENCY_LIMIT
+  - id: refund-over-paid-amount
+    condition: 'action.arguments["amount_minor"] > facts["paid_amount_minor"]'
+    decision: approve
+    reason_code: AMOUNT_REQUIRES_APPROVAL
+    approval_route: finance
+  - id: refund-valid-amount
+    condition: 'action.arguments["amount_minor"] > 0 && action.arguments["amount_minor"] <= facts["paid_amount_minor"]'
+    decision: allow
+    reason_code: REFUND_READY

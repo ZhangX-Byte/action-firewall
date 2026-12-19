@@ -1,0 +1,29 @@
+tool:
+  name: data_fix
+  version: "1"
+policies:
+  - id: work-order-required
+    condition: 'facts["valid_work_order"] != true'
+    decision: deny
+    reason_code: WORK_ORDER_REQUIRED
+  - id: affected-rows-limit
+    condition: 'action.arguments["affected_rows"] > facts["max_affected_rows"]'
+    decision: deny
+    reason_code: AFFECTED_ROWS_LIMIT
+  - id: environment-not-allowed
+    condition: 'facts["environment_write_allowed"] != true'
+    decision: deny
+    reason_code: ENVIRONMENT_NOT_ALLOWED
+  - id: production-write-approval
+    condition: 'action.arguments["environment"] == "production" && action.arguments["operation"] == "write"'
+    decision: approve
+    reason_code: PRODUCTION_WRITE_REVIEW
+    approval_route: operations
+  - id: change-frequency-limit
+    condition: 'counters["actor_tool_10m"] >= 5'
+    decision: quarantine
+    reason_code: CHANGE_FREQUENCY_LIMIT
+  - id: non-production-write
+    condition: 'action.arguments["environment"] != "production" && action.arguments["operation"] == "write"'
+    decision: allow
+    reason_code: DATA_FIX_READY
