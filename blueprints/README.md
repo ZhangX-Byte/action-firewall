@@ -13,17 +13,26 @@ currency unit. The policy engine does not perform currency conversion.
 
 | Blueprint | Main risk boundary | Fact Provider fields |
 | --- | --- | --- |
-| [Cross-system settlement](cross-system-settlement.yaml) | Parallel migration balances and bank receipt writeback | `payee`, `in_monthly_payee_list`, `authoritative_settlement_mode`, `authoritative_amount_minor`, `new_balance_minor`, `legacy_balance_minor`, `bank_receipt_amount_minor`, `receipt_reconciled`, `settled_amount_minor`, `payable_amount_minor`, `approved_amount_minor` |
+| [Cross-system settlement](cross-system-settlement.yaml) | Parallel migration balances and bank receipt writeback | `payee`, `in_monthly_payee_list`, `authoritative_settlement_mode`, `authoritative_amount_minor`, `legacy_available_minor`, `new_available_minor`, `receipt_paid_minor`, `approved_payout_minor`, `receipt_exists`, `receipt_used`, `receipt_status`, `receipt_payee_id`, `receipt_settlement_item_id`, `receipt_no`, `unsettled_duplicate_split`, `returned_transfer`, `account_frozen` |
 | [Customer refund](customer-refund.yaml) | Non-standard dispute refunds | `owner_id`, `refunded_amount_minor`, `paid_amount_minor` |
 | [Reconciliation writeback](reconciliation-writeback.yaml) | Exact matching with isolated accounting exceptions | `accounting_period_closed`, `already_reconciled`, `current_version`, `amount_difference_minor`, `cross_period_adjustment`, `has_chargeback_or_refund`, `tax_sensitive` |
 | [Operations data fix](ops-data-fix.yaml) | High-risk internal data corrections | `valid_work_order`, `max_affected_rows`, `environment_write_allowed` |
 
+The settlement blueprint distinguishes account availability from the amount
+being cleared in this action. `legacy_available_minor` and
+`new_available_minor` are the current balances that may have funds left after
+the writeback. `legacy_clear_minor` and `new_clear_minor` are action arguments
+for this settlement only. The blueprint requires their sum to equal
+`receipt_paid_minor`, while each clear amount stays within its corresponding
+available balance. This supports periodic or partial settlement with balances
+remaining in either system.
+
 The policies also use action arguments such as `amount_minor`,
-`calculated_amount_minor`, `settlement_mode`, `bank_receipt_no`,
-`provided_version`, `affected_rows`, `environment`, and `operation`. Define
-those fields in the matching `ActionDefinition` with your own limits and
-idempotency key arguments. The `actor_tool_10m` counter is the predefined
-sliding-window counter exposed by the MVP engine.
+`calculated_amount_minor`, `settlement_mode`, `settlement_item_id`,
+`bank_receipt_no`, `provided_version`, `affected_rows`, `environment`, and
+`operation`. Define those fields in the matching `ActionDefinition` with your
+own limits and idempotency key arguments. The `actor_tool_10m` counter is the
+predefined sliding-window counter exposed by the MVP engine.
 
 ## Loading a blueprint
 

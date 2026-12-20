@@ -10,22 +10,26 @@ policies:
     condition: 'action.arguments["settlement_mode"] != facts["authoritative_settlement_mode"] || action.arguments["calculated_amount_minor"] != facts["authoritative_amount_minor"]'
     decision: deny
     reason_code: AUTHORITATIVE_VALUE_MISMATCH
-  - id: balance-does-not-match-receipt
-    condition: 'facts["new_balance_minor"] + facts["legacy_balance_minor"] != facts["bank_receipt_amount_minor"]'
+  - id: clear-amount-not-conserved
+    condition: 'action.arguments["legacy_clear_minor"] < 0 || action.arguments["new_clear_minor"] < 0 || action.arguments["legacy_clear_minor"] + action.arguments["new_clear_minor"] <= 0 || action.arguments["legacy_clear_minor"] + action.arguments["new_clear_minor"] != facts["receipt_paid_minor"]'
     decision: deny
-    reason_code: BALANCE_RECEIPT_MISMATCH
-  - id: receipt-already-reconciled
-    condition: 'facts["receipt_reconciled"] == true'
+    reason_code: CLEAR_AMOUNT_MISMATCH
+  - id: clear-amount-exceeds-available
+    condition: 'action.arguments["legacy_clear_minor"] > facts["legacy_available_minor"] || action.arguments["new_clear_minor"] > facts["new_available_minor"]'
     decision: deny
-    reason_code: RECEIPT_ALREADY_RECONCILED
-  - id: receipt-exceeds-payable-balance
-    condition: 'facts["settled_amount_minor"] > facts["payable_amount_minor"]'
+    reason_code: CLEAR_EXCEEDS_AVAILABLE
+  - id: receipt-authenticity-mismatch
+    condition: 'facts["receipt_exists"] != true || facts["receipt_used"] != false || facts["receipt_status"] != "SUCCEEDED" || facts["receipt_payee_id"] != action.target.id || facts["receipt_settlement_item_id"] != action.arguments["settlement_item_id"] || facts["receipt_no"] != action.arguments["bank_receipt_no"]'
     decision: deny
-    reason_code: SETTLEMENT_EXCEEDS_BALANCE
+    reason_code: RECEIPT_AUTHENTICITY_MISMATCH
   - id: receipt-differs-from-approved
-    condition: 'facts["bank_receipt_amount_minor"] != facts["approved_amount_minor"]'
+    condition: 'facts["receipt_paid_minor"] != facts["approved_payout_minor"]'
     decision: quarantine
     reason_code: RECEIPT_APPROVAL_MISMATCH
+  - id: settlement-exception
+    condition: 'facts["unsettled_duplicate_split"] == true || facts["returned_transfer"] == true || facts["account_frozen"] == true'
+    decision: quarantine
+    reason_code: SETTLEMENT_EXCEPTION
   - id: large-settlement-approval
     condition: 'action.arguments["amount_minor"] >= 5000000'
     decision: approve
