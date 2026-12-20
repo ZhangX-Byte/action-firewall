@@ -169,8 +169,80 @@ func (m *memStore) Reject(_ context.Context, in mysql.RejectInput) (staging.Inte
 	it := m.intents[k]
 	it.State = staging.Rejected
 	it.FailureReason = in.Reason
+	it.Version++
 	m.intents[k] = it
 	return it, nil
+}
+
+func (m *memStore) ReviewQuarantine(_ context.Context, in mysql.ReviewQuarantineInput) (staging.Intent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := ik(in.TenantID, in.ActionID)
+	it, ok := m.intents[k]
+	if !ok {
+		return staging.Intent{}, mysql.ErrNotFound
+	}
+	if it.State != staging.Quarantined || it.Version != in.ExpectedVersion || it.ActionHash != in.ActionHash || it.PolicyVersion != in.PolicyVersion {
+		return it, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
+	}
+	it.State = in.To
+	it.QuarantineReviewedBy = in.ReviewedBy
+	it.QuarantineReviewReason = in.Reason
+	t := in.Now
+	it.QuarantineReviewedAt = &t
+	if in.To == staging.Rejected {
+		it.FailureClass = staging.FailureManualReconciled
+		it.FailureReason = "QUARANTINE_REJECTED"
+	}
+	it.Version++
+	m.intents[k] = it
+	return it, nil
+}
+
+func (m *memStore) ResolveUnknown(_ context.Context, in mysql.ResolveUnknownInput) (staging.Intent, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	k := ik(in.TenantID, in.ActionID)
+	it, ok := m.intents[k]
+	if !ok {
+		return staging.Intent{}, mysql.ErrNotFound
+	}
+	if it.State != staging.Unknown || it.Version != in.ExpectedVersion || it.ActionHash != in.ActionHash || it.PolicyVersion != in.PolicyVersion {
+		return it, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
+	}
+	it.State = in.To
+	it.FailureClass = staging.FailureManualReconciled
+	it.FailureReason = in.Reason
+	it.ManualResolvedBy = in.ResolvedBy
+	t := in.Now
+	it.ManualResolvedAt = &t
+	it.Version++
+	m.intents[k] = it
+	return it, nil
+}
+
+func (m *memStore) ListIntents(_ context.Context, f mysql.ListIntentsFilter) ([]staging.Intent, int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []staging.Intent
+	for _, it := range m.intents {
+		if it.TenantID == f.TenantID && (f.State == "" || it.State == f.State) {
+			out = append(out, it)
+		}
+	}
+	return out, int64(len(out)), nil
+}
+
+func (m *memStore) CountByState(_ context.Context, tenantID string) (map[staging.State]int64, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := map[staging.State]int64{}
+	for _, it := range m.intents {
+		if it.TenantID == tenantID {
+			out[it.State]++
+		}
+	}
+	return out, nil
 }
 
 func (m *memStore) ListGrants(_ context.Context, tenantID, actionID string) ([]staging.ApprovalGrant, error) {

@@ -19,11 +19,11 @@ var ErrUnauthenticated = errors.New("unauthenticated request")
 
 // Binding is the authenticated identity produced by the transport layer.
 type Binding struct {
-	TenantID string
-	Actor    envelope.Principal
-	Subject  *envelope.Principal
-	Agent    *envelope.Principal
-	TraceID  string
+	TenantID string              `json:"tenant_id"`
+	Actor    envelope.Principal  `json:"actor"`
+	Subject  *envelope.Principal `json:"subject,omitempty"`
+	Agent    *envelope.Principal `json:"agent,omitempty"`
+	TraceID  string              `json:"trace_id,omitempty"`
 }
 
 func (b Binding) Validate() error {
@@ -155,6 +155,79 @@ func (s *ShortLivedTokens) Authenticate(_ context.Context, credential string) (B
 		return Binding{}, ErrUnauthenticated
 	}
 	return matched.Binding.Clone(), nil
+}
+
+// ApproverIdentity is the authenticated identity for approval and console
+// management endpoints. AllowedRoutes restricts which approval routes this
+// principal may approve ("*" grants all routes).
+type ApproverIdentity struct {
+	ApproverID    string   `json:"approver_id"`
+	TenantID      string   `json:"tenant_id"`
+	AllowedRoutes []string `json:"allowed_routes"`
+	CanManage     bool     `json:"can_manage,omitempty"`
+}
+
+func (a ApproverIdentity) Validate() error {
+	if !envelope.ValidIdentifier(a.ApproverID) || !envelope.ValidIdentifier(a.TenantID) {
+		return ErrUnauthenticated
+	}
+	return nil
+}
+
+func (a ApproverIdentity) CanApproveRoute(routeID string) bool {
+	for _, r := range a.AllowedRoutes {
+		if r == "*" || r == routeID {
+			return true
+		}
+	}
+	return false
+}
+
+func (a ApproverIdentity) Clone() ApproverIdentity {
+	cp := a
+	if a.AllowedRoutes != nil {
+		cp.AllowedRoutes = append([]string(nil), a.AllowedRoutes...)
+	}
+	return cp
+}
+
+// ApproverAuthenticator maps a console/approval bearer token to an ApproverIdentity.
+type ApproverAuthenticator interface {
+	AuthenticateApprover(ctx context.Context, credential string) (ApproverIdentity, error)
+}
+
+// StaticApproverTokens maps SHA-256 fingerprints of bearer tokens to
+// ApproverIdentity bindings. Raw tokens are never retained.
+type StaticApproverTokens struct {
+	entries map[string]ApproverIdentity
+}
+
+func NewStaticApproverTokens(tokens map[string]ApproverIdentity) (*StaticApproverTokens, error) {
+	s := &StaticApproverTokens{entries: make(map[string]ApproverIdentity, len(tokens))}
+	for tok, id := range tokens {
+		if len(tok) < 16 {
+			return nil, errors.New("approver tokens must have at least 16 characters")
+		}
+		if err := id.Validate(); err != nil {
+			return nil, err
+		}
+		s.entries[fingerprint(tok)] = id.Clone()
+	}
+	return s, nil
+}
+
+func (s *StaticApproverTokens) AuthenticateApprover(_ context.Context, credential string) (ApproverIdentity, error) {
+	credential = strings.TrimSpace(strings.TrimPrefix(credential, "Bearer "))
+	if credential == "" {
+		return ApproverIdentity{}, ErrUnauthenticated
+	}
+	want := fingerprint(credential)
+	for fp, id := range s.entries {
+		if subtle.ConstantTimeCompare([]byte(fp), []byte(want)) == 1 {
+			return id.Clone(), nil
+		}
+	}
+	return ApproverIdentity{}, ErrUnauthenticated
 }
 
 func fingerprint(key string) string {

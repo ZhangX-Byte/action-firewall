@@ -36,14 +36,25 @@ func TestMySQLThreeTableStateMachineAndConcurrency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
-
 	store := New(db)
 	tenantID := "tenant_repo_" + randomHex(t, 8)
+	// LIFO cleanup order: register db.Close FIRST so row deletion runs BEFORE closing db.
 	t.Cleanup(func() {
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM approval_grants WHERE tenant_id = ?", tenantID)
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM idempotency_slots WHERE tenant_id = ?", tenantID)
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM action_intents WHERE tenant_id = ?", tenantID)
+		if err := db.Close(); err != nil {
+			t.Errorf("close db: %v", err)
+		}
+	})
+	t.Cleanup(func() {
+		cleanCtx := context.Background()
+		for _, q := range []string{
+			"DELETE FROM approval_grants WHERE tenant_id = ?",
+			"DELETE FROM idempotency_slots WHERE tenant_id = ?",
+			"DELETE FROM action_intents WHERE tenant_id = ?",
+		} {
+			if _, err := db.ExecContext(cleanCtx, q, tenantID); err != nil {
+				t.Errorf("cleanup %q failed: %v", q, err)
+			}
+		}
 	})
 
 	idemKey := strings.Repeat("a", 64)
@@ -240,5 +251,185 @@ func TestMySQLThreeTableStateMachineAndConcurrency(t *testing.T) {
 	afterExp, err := store.GetIntent(ctx, tenantID, expIntent.ActionID)
 	if err != nil || afterExp.State != staging.Expired || afterExp.Version != expIntent.Version+1 {
 		t.Fatalf("expired intent = %+v err=%v", afterExp, err)
+	}
+
+	// 5. Quarantine manual review CAS (QUARANTINED -> REJECTED and QUARANTINED -> RECHECKING) + ListIntents/CountByState.
+	qRej, _, err := store.CreateIntent(ctx, CreateIntentInput{
+		Intent: staging.Intent{
+			TenantID: tenantID, ActionID: "act_qr_rej_" + randomHex(t, 4), ActorID: "actor_q",
+			ToolName: "mutate_record", IdempotencyKey: strings.Repeat("d", 64), NonceHash: randomHex(t, 32),
+			ActionHash: actionHash, PolicyVersion: policyVersion,
+			ActionPayload: json.RawMessage(`{"op":"q1"}`), ExpiresAt: now.Add(10 * time.Minute),
+		},
+		Now: now,
+		Decide: func(staging.DecisionContext) (staging.InitialDecision, error) {
+			return staging.InitialDecision{State: staging.Quarantined, FailureReason: "FREQ", ClaimSlot: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Stale version fails CAS.
+	if _, err := store.ReviewQuarantine(ctx, ReviewQuarantineInput{
+		TenantID: tenantID, ActionID: qRej.ActionID, To: staging.Rejected,
+		ExpectedVersion: qRej.Version + 5, ActionHash: actionHash, PolicyVersion: policyVersion,
+		ReviewedBy: "sec_1", Reason: "stale", Now: now,
+	}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("expected ErrConflict on stale quarantine review, got %v", err)
+	}
+	qAfterRej, err := store.ReviewQuarantine(ctx, ReviewQuarantineInput{
+		TenantID: tenantID, ActionID: qRej.ActionID, To: staging.Rejected,
+		ExpectedVersion: qRej.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		ReviewedBy: "sec_1", Reason: "confirmed abuse", Now: now,
+	})
+	if err != nil || qAfterRej.State != staging.Rejected || qAfterRej.FailureClass != staging.FailureManualReconciled ||
+		qAfterRej.QuarantineReviewedBy != "sec_1" || qAfterRej.QuarantineReviewReason != "confirmed abuse" {
+		t.Fatalf("ReviewQuarantine -> REJECTED = %+v err=%v", qAfterRej, err)
+	}
+
+	qRel, _, err := store.CreateIntent(ctx, CreateIntentInput{
+		Intent: staging.Intent{
+			TenantID: tenantID, ActionID: "act_qr_rel_" + randomHex(t, 4), ActorID: "actor_q",
+			ToolName: "mutate_record", IdempotencyKey: strings.Repeat("e", 64), NonceHash: randomHex(t, 32),
+			ActionHash: actionHash, PolicyVersion: policyVersion,
+			ActionPayload: json.RawMessage(`{"op":"q2"}`), ExpiresAt: now.Add(10 * time.Minute),
+		},
+		Now: now,
+		Decide: func(staging.DecisionContext) (staging.InitialDecision, error) {
+			return staging.InitialDecision{State: staging.Quarantined, FailureReason: "FREQ", ClaimSlot: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	qAfterRel, err := store.ReviewQuarantine(ctx, ReviewQuarantineInput{
+		TenantID: tenantID, ActionID: qRel.ActionID, To: staging.Rechecking,
+		ExpectedVersion: qRel.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		ReviewedBy: "sec_2", Reason: "verified ticket", Now: now,
+	})
+	if err != nil || qAfterRel.State != staging.Rechecking || qAfterRel.QuarantineReviewedBy != "sec_2" {
+		t.Fatalf("ReviewQuarantine -> RECHECKING = %+v err=%v", qAfterRel, err)
+	}
+
+	listed, total, err := store.ListIntents(ctx, ListIntentsFilter{TenantID: tenantID, ActorID: "actor_q", Limit: 10})
+	if err != nil || total != 2 || len(listed) != 2 {
+		t.Fatalf("ListIntents total=%d len=%d err=%v", total, len(listed), err)
+	}
+	byState, err := store.CountByState(ctx, tenantID)
+	if err != nil || byState[staging.Rechecking] < 1 || byState[staging.Expired] < 1 {
+		t.Fatalf("CountByState = %+v err=%v", byState, err)
+	}
+
+	// 6. P1-6: free-text reasons and result_payload are redacted BEFORE persistence in MySQL.
+	const synMarker = "af_syn_approval_secret_999"
+	redRej, _, err := store.CreateIntent(ctx, CreateIntentInput{
+		Intent: staging.Intent{
+			TenantID: tenantID, ActionID: "act_red_rej_" + randomHex(t, 4), ActorID: "actor_red",
+			ToolName: "mutate_record", IdempotencyKey: strings.Repeat("f", 64), NonceHash: randomHex(t, 32),
+			ActionHash: actionHash, PolicyVersion: policyVersion,
+			ActionPayload: json.RawMessage(`{"op":"red"}`), ExpiresAt: now.Add(10 * time.Minute),
+		},
+		Now: now,
+		Decide: func(staging.DecisionContext) (staging.InitialDecision, error) {
+			return staging.InitialDecision{State: staging.PendingApproval, RequiredRoutes: []string{"ops"}, ClaimSlot: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Reject(ctx, RejectInput{
+		TenantID: tenantID, ActionID: redRej.ActionID, ExpectedVersion: redRej.Version,
+		ActionHash: actionHash, PolicyVersion: policyVersion,
+		RejectedBy: "ops_1", Reason: "denied due to approval_token=" + synMarker, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var dbFailureReason string
+	if err := db.QueryRowContext(ctx, `SELECT failure_reason FROM action_intents WHERE tenant_id = ? AND action_id = ?`,
+		tenantID, redRej.ActionID).Scan(&dbFailureReason); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(dbFailureReason, synMarker) || !strings.Contains(dbFailureReason, "[REDACTED]") {
+		t.Fatalf("MySQL failure_reason not properly redacted: %q", dbFailureReason)
+	}
+
+	redQ, _, err := store.CreateIntent(ctx, CreateIntentInput{
+		Intent: staging.Intent{
+			TenantID: tenantID, ActionID: "act_red_q_" + randomHex(t, 4), ActorID: "actor_red",
+			ToolName: "mutate_record", IdempotencyKey: strings.Repeat("1", 64), NonceHash: randomHex(t, 32),
+			ActionHash: actionHash, PolicyVersion: policyVersion,
+			ActionPayload: json.RawMessage(`{"op":"redq"}`), ExpiresAt: now.Add(10 * time.Minute),
+		},
+		Now: now,
+		Decide: func(staging.DecisionContext) (staging.InitialDecision, error) {
+			return staging.InitialDecision{State: staging.Quarantined, FailureReason: "FREQ", ClaimSlot: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.ReviewQuarantine(ctx, ReviewQuarantineInput{
+		TenantID: tenantID, ActionID: redQ.ActionID, To: staging.Rejected,
+		ExpectedVersion: redQ.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		ReviewedBy: "sec_1", Reason: "note approval_token=" + synMarker, Now: now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var dbQReason string
+	if err := db.QueryRowContext(ctx, `SELECT quarantine_review_reason FROM action_intents WHERE tenant_id = ? AND action_id = ?`,
+		tenantID, redQ.ActionID).Scan(&dbQReason); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(dbQReason, synMarker) || !strings.Contains(dbQReason, "[REDACTED]") {
+		t.Fatalf("MySQL quarantine_review_reason not properly redacted: %q", dbQReason)
+	}
+
+	redExec, _, err := store.CreateIntent(ctx, CreateIntentInput{
+		Intent: staging.Intent{
+			TenantID: tenantID, ActionID: "act_red_ex_" + randomHex(t, 4), ActorID: "actor_red",
+			ToolName: "mutate_record", IdempotencyKey: strings.Repeat("2", 64), NonceHash: randomHex(t, 32),
+			ActionHash: actionHash, PolicyVersion: policyVersion,
+			ActionPayload: json.RawMessage(`{"op":"redex"}`), ExpiresAt: now.Add(10 * time.Minute),
+		},
+		Now: now,
+		Decide: func(staging.DecisionContext) (staging.InitialDecision, error) {
+			return staging.InitialDecision{State: staging.Executing, ClaimSlot: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	realTokID := "apr_" + randomHex(t, 16)
+	signedTok, err := staging.IssueApprovalToken([]byte("0123456789abcdef0123456789abcdef"), staging.ApprovalClaims{
+		TokenID: realTokID, TenantID: tenantID, ActionID: redExec.ActionID, RouteID: "ops",
+		ActionHash: actionHash, PolicyVersion: policyVersion, ExpiresAt: now.Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	realTokHash := staging.TokenHash(signedTok)
+	if _, err := store.Transition(ctx, TransitionInput{
+		TenantID: tenantID, ActionID: redExec.ActionID, From: staging.Executing, To: staging.Succeeded,
+		ExpectedVersion: redExec.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		Result: json.RawMessage(`{"ok":true,"token_id":"` + realTokID + `","token_hash":"` + realTokHash + `","approval_token":"` + signedTok + `","note":"ref ` + realTokID + ` approval_token=` + synMarker + `","bad_ref":{"token_id":"` + signedTok + `"}}`),
+		Now:    now,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var dbResult string
+	if err := db.QueryRowContext(ctx, `SELECT CAST(result_payload AS CHAR) FROM action_intents WHERE tenant_id = ? AND action_id = ?`,
+		tenantID, redExec.ActionID).Scan(&dbResult); err != nil {
+		t.Fatal(err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal([]byte(dbResult), &decoded); err != nil {
+		t.Fatalf("unmarshal MySQL result_payload %q: %v", dbResult, err)
+	}
+	badRef, _ := decoded["bad_ref"].(map[string]any)
+	if strings.Contains(dbResult, synMarker) || strings.Contains(dbResult, signedTok) ||
+		!strings.Contains(dbResult, "[REDACTED]") ||
+		decoded["token_id"] != realTokID || decoded["token_hash"] != realTokHash ||
+		decoded["approval_token"] != "[REDACTED]" || badRef["token_id"] != "[REDACTED]" {
+		t.Fatalf("MySQL result_payload redaction/whitelist mismatch: %s", dbResult)
 	}
 }

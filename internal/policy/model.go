@@ -71,6 +71,16 @@ type Hit struct {
 	Reason   string   `json:"reason_code"`
 }
 
+// RuleSummary exposes non-executable metadata for console display and policy validation.
+type RuleSummary struct {
+	ID        string   `json:"id"`
+	Decision  Decision `json:"decision"`
+	Reason    string   `json:"reason_code"`
+	Route     string   `json:"approval_route,omitempty"`
+	Condition string   `json:"condition,omitempty"`
+	Require   []string `json:"require,omitempty"`
+}
+
 type Result struct {
 	Decision       Decision `json:"decision"`
 	Reason         string   `json:"reason_code"`

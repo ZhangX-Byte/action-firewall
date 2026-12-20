@@ -5,6 +5,9 @@
 /action-firewall
 .env
 .env.*
+!.env.example
+web/node_modules/
+web/dist/
 *.test
 *.out
 audit*.jsonl

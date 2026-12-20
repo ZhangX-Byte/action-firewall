@@ -32,10 +32,13 @@ type Intent struct {
 	ExecutorID         string
 	ExecutionAttemptID string
 
-	ApprovedAt       *time.Time
-	ExpiresAt        time.Time
-	ManualResolvedBy string
-	ManualResolvedAt *time.Time
+	ApprovedAt             *time.Time
+	ExpiresAt              time.Time
+	ManualResolvedBy       string
+	ManualResolvedAt       *time.Time
+	QuarantineReviewedBy   string
+	QuarantineReviewReason string
+	QuarantineReviewedAt   *time.Time
 
 	Version   uint64
 	CreatedAt time.Time

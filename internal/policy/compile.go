@@ -37,6 +37,22 @@ func (e *Engine) Count() int                            { return len(e.rules) }
 func (e *Engine) Version() string                       { return e.version }
 func (e *Engine) Definition() envelope.ActionDefinition { return e.definition }
 
+// RuleSummaries returns read-only metadata for every compiled rule.
+func (e *Engine) RuleSummaries() []RuleSummary {
+	out := make([]RuleSummary, 0, len(e.rules))
+	for _, r := range e.rules {
+		out = append(out, RuleSummary{
+			ID:        r.ID,
+			Decision:  r.Decision,
+			Reason:    r.Reason,
+			Route:     r.Route,
+			Condition: r.Condition,
+			Require:   append([]string(nil), r.Require...),
+		})
+	}
+	return out
+}
+
 // Compile strictly decodes a policy document and compiles every rule. Any
 // error rejects the whole policy (fail-closed).
 func Compile(data []byte, def envelope.ActionDefinition) (*Engine, error) {

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -68,6 +69,18 @@ func (s *miniStore) Approve(context.Context, mysql.ApproveInput) (mysql.ApproveR
 func (s *miniStore) Reject(context.Context, mysql.RejectInput) (staging.Intent, error) {
 	return staging.Intent{}, nil
 }
+func (s *miniStore) ReviewQuarantine(context.Context, mysql.ReviewQuarantineInput) (staging.Intent, error) {
+	return staging.Intent{}, nil
+}
+func (s *miniStore) ResolveUnknown(context.Context, mysql.ResolveUnknownInput) (staging.Intent, error) {
+	return staging.Intent{}, nil
+}
+func (s *miniStore) ListIntents(context.Context, mysql.ListIntentsFilter) ([]staging.Intent, int64, error) {
+	return nil, 0, nil
+}
+func (s *miniStore) CountByState(context.Context, string) (map[staging.State]int64, error) {
+	return map[staging.State]int64{}, nil
+}
 func (s *miniStore) ListGrants(context.Context, string, string) ([]staging.ApprovalGrant, error) {
 	return nil, nil
 }
@@ -78,10 +91,17 @@ func (s *miniStore) SlotHolder(context.Context, string, string, string) (*stagin
 	return nil, false, nil
 }
 
-type noopExec struct{}
+type noopExec struct {
+	tokenID     string
+	tokenHash   string
+	signedToken string
+}
 
-func (noopExec) Execute(context.Context, executor.Request) (json.RawMessage, error) {
-	return json.RawMessage(`{"rotated":true}`), nil
+func (e noopExec) Execute(context.Context, executor.Request) (json.RawMessage, error) {
+	if e.tokenID != "" {
+		return json.RawMessage(`{"rotated":true,"token_id":"` + e.tokenID + `","token_hash":"` + e.tokenHash + `","api_key":"sk-mcp-synthetic-leak-123456","approval_token":"` + e.signedToken + `","note":"ref ` + e.tokenID + ` approval_token=af_syn_approval_secret_999","bad_ref":{"token_id":"` + e.signedToken + `"}}`), nil
+	}
+	return json.RawMessage(`{"rotated":true,"api_key":"sk-mcp-synthetic-leak-123456","approval_token":"af_syn_approval_secret_999","note":"Bearer sk-mcp-bearer-leak-123456 approval_token=af_syn_approval_secret_999"}`), nil
 }
 
 func TestDynamicToolRegistrationAndStrictInputSchema(t *testing.T) {
@@ -124,7 +144,24 @@ policies:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RegisterAction(firewall.ActionRegistration{Engine: engine, Executor: noopExec{}}); err != nil {
+	realTokenID, err := identity.RandomID("apr_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	signedTok, err := staging.IssueApprovalToken([]byte("01234567890123456789012345678901"), staging.ApprovalClaims{
+		TokenID: realTokenID, TenantID: "tenant_a", ActionID: "act_1", RouteID: "ops",
+		ActionHash: strings.Repeat("a", 64), PolicyVersion: "v1", ExpiresAt: time.Now().Add(time.Hour),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	realTokenHash := staging.TokenHash(signedTok)
+	if err := svc.RegisterAction(firewall.ActionRegistration{
+		Engine: engine,
+		Executor: noopExec{
+			tokenID: realTokenID, tokenHash: realTokenHash, signedToken: signedTok,
+		},
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -180,6 +217,23 @@ policies:
 	}
 	if out.Decision != "allow" || out.Status != string(staging.Succeeded) {
 		t.Fatalf("unexpected tool output: %+v", out)
+	}
+	if strings.Contains(string(b), "sk-mcp-synthetic-leak-123456") ||
+		strings.Contains(string(b), "af_syn_approval_secret_999") ||
+		strings.Contains(string(b), signedTok) {
+		t.Fatalf("MCP tool output leaked synthetic secret marker or signed token: %s", b)
+	}
+	if !strings.Contains(string(b), "[REDACTED]") {
+		t.Fatalf("expected MCP tool output to contain [REDACTED] substitution: %s", b)
+	}
+	if !strings.Contains(string(b), `"token_id":"`+realTokenID+`"`) || !strings.Contains(string(b), `"token_hash":"`+realTokenHash+`"`) {
+		t.Fatalf("MCP tool output stripped valid real token references: %s", b)
+	}
+	if !strings.Contains(string(b), "ref "+realTokenID) {
+		t.Fatalf("MCP tool output stripped valid standalone token_id in free text: %s", b)
+	}
+	if !strings.Contains(string(b), `"bad_ref":{"token_id":"[REDACTED]"}`) {
+		t.Fatalf("MCP tool output failed to redact signed token stuffed inside token_id: %s", b)
 	}
 
 	// Model attempts to spoof trusted identity fields -> rejected by schema.

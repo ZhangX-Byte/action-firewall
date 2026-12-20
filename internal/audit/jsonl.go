@@ -11,9 +11,10 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"strings"
 	"sync"
 	"time"
+
+	"action-firewall/internal/redact"
 )
 
 const approvalTokenHashDomain = "action-firewall/approval-token/v1\x00"
@@ -124,6 +125,10 @@ func canonicalizeAndHash(event Event) (Event, string, error) {
 	if err := inspectDetails(canonical.Details); err != nil {
 		return Event{}, "", err
 	}
+	canonical.Reason = redact.Text(canonical.Reason)
+	if cleaned, ok := redactTextValues(canonical.Details).(map[string]any); ok {
+		canonical.Details = cleaned
+	}
 	canonicalBytes, err := json.Marshal(canonical)
 	if err != nil {
 		return Event{}, "", err
@@ -132,15 +137,11 @@ func canonicalizeAndHash(event Event) (Event, string, error) {
 	return canonical, hex.EncodeToString(sum[:]), nil
 }
 
-var sensitivePatterns = []string{
-	"token", "secret", "authorization", "dsn", "password", "credential",
-}
-
 func inspectDetails(value any) error {
 	switch v := value.(type) {
 	case map[string]any:
 		for k, nested := range v {
-			if isForbiddenKey(k) {
+			if redact.IsSensitiveKey(k) {
 				return fmt.Errorf("%w: %q", ErrSensitiveField, k)
 			}
 			if err := inspectDetails(nested); err != nil {
@@ -157,17 +158,25 @@ func inspectDetails(value any) error {
 	return nil
 }
 
-func isForbiddenKey(key string) bool {
-	lower := strings.ToLower(strings.TrimSpace(key))
-	if lower == "token_id" || lower == "token_hash" {
-		return false
-	}
-	for _, pat := range sensitivePatterns {
-		if strings.Contains(lower, pat) {
-			return true
+func redactTextValues(value any) any {
+	switch v := value.(type) {
+	case string:
+		return redact.Text(v)
+	case map[string]any:
+		out := make(map[string]any, len(v))
+		for k, nested := range v {
+			out[k] = redactTextValues(nested)
 		}
+		return out
+	case []any:
+		out := make([]any, len(v))
+		for i, nested := range v {
+			out[i] = redactTextValues(nested)
+		}
+		return out
+	default:
+		return v
 	}
-	return false
 }
 
 // VerifyHash recomputes an event's hash over its canonical JSON representation.

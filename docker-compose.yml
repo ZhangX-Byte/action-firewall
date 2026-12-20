@@ -1,0 +1,71 @@
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-demo-root-change-me}
+      MYSQL_DATABASE: ${MYSQL_DATABASE:-action_firewall}
+      MYSQL_USER: ${MYSQL_USER:-action_firewall}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-demo-app-change-me}
+    command:
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_bin
+      - --transaction-isolation=READ-COMMITTED
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -u$${MYSQL_USER} -p$${MYSQL_PASSWORD} --silent"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  demo-backend:
+    build: .
+    entrypoint: ["/app/demo-backend"]
+    environment:
+      DEMO_BACKEND_ADDR: ":8090"
+      DEMO_FACT_TOKEN: ${ACTION_FIREWALL_FACT_TOKEN:-demo-fact-token-0123456789}
+      ACTION_FIREWALL_CREDENTIAL_SECRET: ${ACTION_FIREWALL_CREDENTIAL_SECRET:-demo-credential-secret-0123456789abcdef}
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  action-firewall:
+    build: .
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    depends_on:
+      mysql:
+        condition: service_healthy
+      demo-backend:
+        condition: service_healthy
+    environment:
+      PORT: ":8080"
+      ACTION_FIREWALL_MYSQL_DSN: ${MYSQL_USER:-action_firewall}:${MYSQL_PASSWORD:-demo-app-change-me}@tcp(mysql:3306)/${MYSQL_DATABASE:-action_firewall}?parseTime=true&loc=UTC
+      ACTION_FIREWALL_AUTO_MIGRATE: ${ACTION_FIREWALL_AUTO_MIGRATE:-true}
+      ACTION_FIREWALL_DEMO_MODE: ${ACTION_FIREWALL_DEMO_MODE:-true}
+      ACTION_FIREWALL_DEMO_BACKEND_URL: ${ACTION_FIREWALL_DEMO_BACKEND_URL:-http://demo-backend:8090}
+      ACTION_FIREWALL_FACT_ENDPOINT: ${ACTION_FIREWALL_FACT_ENDPOINT:-}
+      ACTION_FIREWALL_FACT_TOKEN: ${ACTION_FIREWALL_FACT_TOKEN:-demo-fact-token-0123456789}
+      ACTION_FIREWALL_EXEC_ENDPOINT: ${ACTION_FIREWALL_EXEC_ENDPOINT:-}
+      ACTION_FIREWALL_IDEMPOTENCY_SECRET: ${ACTION_FIREWALL_IDEMPOTENCY_SECRET:-demo-idempotency-secret-0123456789abcdef}
+      ACTION_FIREWALL_APPROVAL_SECRET: ${ACTION_FIREWALL_APPROVAL_SECRET:-demo-approval-secret-0123456789abcdef01}
+      ACTION_FIREWALL_CREDENTIAL_SECRET: ${ACTION_FIREWALL_CREDENTIAL_SECRET:-demo-credential-secret-0123456789abcdef}
+      ACTION_FIREWALL_CALLER_TOKENS: ${ACTION_FIREWALL_CALLER_TOKENS:-}
+      ACTION_FIREWALL_APPROVER_TOKENS: ${ACTION_FIREWALL_APPROVER_TOKENS:-}
+      ACTION_FIREWALL_ALLOWED_ORIGIN: ${ACTION_FIREWALL_ALLOWED_ORIGIN:-}
+      ACTION_FIREWALL_POLICY_PATH: ${ACTION_FIREWALL_POLICY_PATH:-policies/refund.yaml}
+      ACTION_FIREWALL_DEFINITION_PATH: ${ACTION_FIREWALL_DEFINITION_PATH:-examples/refund-demo/action-definition.yaml}
+      ACTION_FIREWALL_AUDIT_PATH: /app/data/audit.jsonl
+    volumes:
+      - audit_data:/app/data
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  mysql_data:
+  audit_data:

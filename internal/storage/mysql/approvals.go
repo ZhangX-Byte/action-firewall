@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
 )
 
@@ -180,9 +181,12 @@ func (s *Store) Reject(ctx context.Context, in RejectInput) (staging.Intent, err
 	if in.ActionHash == "" || in.PolicyVersion == "" {
 		return staging.Intent{}, errors.New("rejection requires action hash and policy version binding")
 	}
-	reason := in.Reason
+	reason := redact.Text(strings.TrimSpace(in.Reason))
 	if reason == "" {
 		reason = "APPROVAL_REJECTED"
+	}
+	if len(reason) > 128 {
+		reason = reason[:128]
 	}
 	ts := now(in.Now)
 	var updated staging.Intent

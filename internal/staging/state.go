@@ -63,6 +63,16 @@ func ValidateManualResolution(from, to State) error {
 	return nil
 }
 
+// ValidateQuarantineReview governs manual disposition of a QUARANTINED intent:
+// it may be explicitly closed as REJECTED or released into RECHECKING for a
+// fresh fact fetch and full CEL re-evaluation (hard deny rules still apply).
+func ValidateQuarantineReview(from, to State) error {
+	if from != Quarantined || (to != Rejected && to != Rechecking) {
+		return ErrInvalidTransition
+	}
+	return nil
+}
+
 func IsTerminal(s State) bool {
 	switch s {
 	case Succeeded, Failed, Expired, Rejected, Quarantined, Unknown:

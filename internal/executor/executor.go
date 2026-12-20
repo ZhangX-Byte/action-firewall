@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"action-firewall/internal/envelope"
+	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
 )
 
@@ -68,7 +69,7 @@ func Run(ctx context.Context, ex Executor, req Request) Outcome {
 		if len(result) == 0 || !json.Valid(result) {
 			result = json.RawMessage(`{}`)
 		}
-		return Outcome{State: staging.Succeeded, Result: append(json.RawMessage(nil), result...)}
+		return Outcome{State: staging.Succeeded, Result: redact.JSON(result)}
 	}
 	if errors.Is(err, ErrVersionConflict) {
 		return Outcome{State: staging.Failed, FailureClass: staging.FailureDownstreamRejected, FailureReason: "DOWNSTREAM_VERSION_CONFLICT"}

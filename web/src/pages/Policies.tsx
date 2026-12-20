@@ -1,0 +1,248 @@
+import { CheckCircle2, Play, Upload, XCircle } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { api } from '../api';
+import { useAuth } from '../AuthContext';
+import { StatusBadge } from '../components/ui';
+import type { ActivePolicy, ReplayReport } from '../types';
+
+export function Policies() {
+  const { token } = useAuth();
+  const [policies, setPolicies] = useState<ActivePolicy[]>([]);
+  const [selectedTool, setSelectedTool] = useState('');
+  const [draftYAML, setDraftYAML] = useState('');
+  const [fixtureName, setFixtureName] = useState('refund_order');
+  const [uploadedJSONL, setUploadedJSONL] = useState('');
+  const [uploadName, setUploadName] = useState('');
+  const [validation, setValidation] = useState<{ valid: boolean; message: string; rules?: number } | null>(null);
+  const [report, setReport] = useState<ReplayReport | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    const res = await api.activePolicies(token);
+    setPolicies(res.policies || []);
+    if (res.policies?.length && !selectedTool) {
+      setSelectedTool(res.policies[0].tool);
+      setDraftYAML(res.policies[0].yaml);
+      setFixtureName(res.policies[0].tool);
+    }
+  }, [token, selectedTool]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const onSelectTool = (tool: string) => {
+    setSelectedTool(tool);
+    const p = policies.find((item) => item.tool === tool);
+    if (p) setDraftYAML(p.yaml);
+    setUploadedJSONL('');
+    setUploadName('');
+    setFixtureName(tool);
+    setValidation(null);
+    setReport(null);
+  };
+
+  const onValidate = async () => {
+    setBusy(true);
+    try {
+      const res = await api.validatePolicy(token, { tool: selectedTool, yaml: draftYAML });
+      setValidation({
+        valid: res.valid,
+        rules: res.rule_count,
+        message: `Compiled ${res.rule_count} rules (version ${res.policy_version?.slice(0, 12)})`,
+      });
+    } catch (e) {
+      setValidation({ valid: false, message: e instanceof Error ? e.message : 'Validation failed' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onReplay = async () => {
+    setBusy(true);
+    setReport(null);
+    try {
+      const res = await api.replay(token, {
+        tool: selectedTool,
+        draft_yaml: draftYAML,
+        ...(uploadedJSONL ? { cases_jsonl: uploadedJSONL } : { fixture_name: fixtureName }),
+      });
+      setReport(res);
+      setValidation({ valid: true, message: `Replay complete: ${res.changed} of ${res.total} cases changed.` });
+    } catch (e) {
+      setValidation({ valid: false, message: e instanceof Error ? e.message : 'Replay failed' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const onFileUpload = async (file?: File) => {
+    if (!file) return;
+    const text = await file.text();
+    setUploadedJSONL(text);
+    setUploadName(file.name);
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-lg font-semibold tracking-tight text-slate-900">Policy Studio &amp; Replay Diff</h1>
+          <p className="text-xs text-slate-500">Validate CEL drafts in a sandbox and compare decisions against the active policy.</p>
+        </div>
+        {policies.length > 1 && (
+          <select
+            value={selectedTool}
+            onChange={(e) => onSelectTool(e.target.value)}
+            className="rounded-md border border-border bg-white px-3 py-1.5 font-mono text-xs text-slate-800"
+          >
+            {policies.map((p) => (
+              <option key={p.tool} value={p.tool}>
+                {p.tool} ({p.rule_count} rules)
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+
+      {validation && (
+        <div
+          className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
+            validation.valid
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+              : 'border-rose-200 bg-rose-50 text-rose-700'
+          }`}
+        >
+          {validation.valid ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <XCircle className="h-4 w-4 shrink-0" />}
+          <span className="font-mono">{validation.message}</span>
+        </div>
+      )}
+
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* Left: YAML editor */}
+        <section className="flex flex-col rounded-lg border border-border bg-white shadow-sm overflow-hidden">
+          <div className="flex items-center justify-between border-b border-border bg-slate-50/70 px-4 py-2.5">
+            <span className="text-xs font-semibold text-slate-800">Draft Policy YAML</span>
+            <button
+              type="button"
+              disabled={busy || !draftYAML.trim()}
+              onClick={() => void onValidate()}
+              className="rounded-md border border-border bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+            >
+              Validate CEL
+            </button>
+          </div>
+          <textarea
+            value={draftYAML}
+            onChange={(e) => setDraftYAML(e.target.value)}
+            spellCheck={false}
+            rows={24}
+            className="w-full flex-1 resize-y bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none"
+          />
+        </section>
+
+        {/* Right: Replay Diff */}
+        <section className="flex flex-col rounded-lg border border-border bg-white shadow-sm overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-slate-50/70 px-4 py-2.5">
+            <span className="text-xs font-semibold text-slate-800">Visual Replay Diff</span>
+            <div className="flex items-center gap-2">
+              <select
+                value={uploadedJSONL ? 'upload' : fixtureName}
+                onChange={(e) => {
+                  setUploadedJSONL('');
+                  setUploadName('');
+                  setFixtureName(e.target.value);
+                }}
+                className="rounded border border-border bg-white px-2 py-1 text-[11px] text-slate-700"
+              >
+                <option value={selectedTool || 'refund_order'}>Built-in: {selectedTool || 'refund_order'}</option>
+                {uploadedJSONL && <option value="upload">File: {uploadName}</option>}
+              </select>
+              <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50">
+                <Upload className="h-3 w-3" />
+                <span>JSONL</span>
+                <input
+                  type="file"
+                  accept=".jsonl,.json,.txt"
+                  className="hidden"
+                  onChange={(e) => void onFileUpload(e.target.files?.[0])}
+                />
+              </label>
+              <button
+                type="button"
+                disabled={busy || !draftYAML.trim()}
+                onClick={() => void onReplay()}
+                className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
+              >
+                <Play className="h-3 w-3" />
+                <span>Run Replay Diff</span>
+              </button>
+            </div>
+          </div>
+
+          {!report ? (
+            <div className="flex flex-1 min-h-[280px] items-center justify-center p-8 text-center text-xs text-slate-400">
+              Edit the policy YAML on the left and run Replay Diff to highlight decision changes.
+            </div>
+          ) : (
+            <div className="flex-1 overflow-x-auto">
+              <div className="flex items-center gap-4 border-b border-border px-4 py-2 text-xs">
+                <span>
+                  Total: <strong className="font-mono">{report.total}</strong>
+                </span>
+                <span className={report.changed > 0 ? 'text-amber-700' : 'text-emerald-700'}>
+                  Changed: <strong className="font-mono">{report.changed}</strong>
+                </span>
+                {(() => {
+                  const invalidCount = report.results.filter(
+                    (r) =>
+                      r.baseline.reason_code === 'INVALID_ACTION' ||
+                      r.candidate?.reason_code === 'INVALID_ACTION' ||
+                      r.baseline.reason_code === 'EVALUATION_ERROR',
+                  ).length;
+                  return invalidCount > 0 ? (
+                    <span className="text-rose-700">
+                      Invalid / Skipped: <strong className="font-mono">{invalidCount}</strong>
+                    </span>
+                  ) : null;
+                })()}
+              </div>
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-border bg-slate-50 text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                  <tr>
+                    <th className="px-3 py-2">Case</th>
+                    <th className="px-3 py-2">Baseline</th>
+                    <th className="px-3 py-2">Draft</th>
+                    <th className="px-3 py-2">Cost</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100">
+                  {report.results.map((r) => (
+                    <tr key={r.case} className={r.changed ? 'bg-amber-50/70' : ''}>
+                      <td className="px-3 py-2 font-mono text-slate-800">
+                        <div>{r.case}</div>
+                        <div className="text-[10px] text-slate-500">
+                          {r.baseline.reason_code}
+                          {r.changed && r.candidate ? ` → ${r.candidate.reason_code}` : ''}
+                        </div>
+                      </td>
+                      <td className="px-3 py-2">
+                        <StatusBadge value={r.baseline.decision} />
+                      </td>
+                      <td className="px-3 py-2">
+                        {r.candidate ? <StatusBadge value={r.candidate.decision} /> : '—'}
+                      </td>
+                      <td className="px-3 py-2 font-mono text-slate-500">
+                        {r.candidate?.cel_cost ?? r.baseline.cel_cost}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
+      </div>
+    </div>
+  );
+}

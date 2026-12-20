@@ -1,0 +1,16 @@
+.git
+.github
+.idea
+.local
+.cache
+.env
+.env.*
+!.env.example
+bin/
+web/node_modules/
+web/dist/
+*.test
+*.out
+audit*.jsonl
+*.audit.jsonl
+.DS_Store

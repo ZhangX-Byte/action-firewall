@@ -14,6 +14,7 @@ import (
 	"action-firewall/internal/envelope"
 	"action-firewall/internal/firewall"
 	"action-firewall/internal/identity"
+	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -229,7 +230,7 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolInput) (*mcp.CallToolResult, ToolOutput, error) {
 		binding, err := bind(ctx, req)
 		if err != nil {
-			return nil, ToolOutput{}, err
+			return nil, ToolOutput{}, errors.New("unauthenticated request")
 		}
 		sub, err := svc.Submit(ctx, firewall.SubmitRequest{
 			Binding: binding,
@@ -238,18 +239,18 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 				Target:        envelope.TargetRef{Type: def.TargetType, ID: in.TargetID},
 				Arguments:     in.Arguments,
 				EvidenceRefs:  in.EvidenceRefs,
-				IntentSummary: in.IntentSummary,
+				IntentSummary: redact.Text(in.IntentSummary),
 			},
 		})
 		if err != nil {
-			return nil, ToolOutput{}, err
+			return nil, ToolOutput{}, safeMCPError(err)
 		}
 		out := ToolOutput{
 			Status:         string(sub.Intent.State),
 			ActionID:       sub.ActionID,
 			IdempotencyKey: sub.IdempotencyKey,
 			Decision:       string(sub.Evaluation.Decision),
-			Reason:         sub.Evaluation.Reason,
+			Reason:         redact.Text(sub.Evaluation.Reason),
 			ApprovalRoutes: sub.Evaluation.ApprovalRoutes,
 			Message:        sub.Message,
 		}
@@ -257,10 +258,21 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 			out.ExpiresAt = sub.Intent.ExpiresAt.UTC().Format(time.RFC3339)
 		}
 		if len(sub.ExecutionResult) > 0 {
-			_ = json.Unmarshal(sub.ExecutionResult, &out.ExecutionResult)
+			_ = json.Unmarshal(redact.JSON(sub.ExecutionResult), &out.ExecutionResult)
 		}
 		return nil, out, nil
 	})
+}
+
+func safeMCPError(err error) error {
+	switch {
+	case errors.Is(err, identity.ErrUnauthenticated):
+		return errors.New("unauthenticated request")
+	case errors.Is(err, firewall.ErrUnknownTool):
+		return errors.New("tool is not registered")
+	default:
+		return errors.New("action submission failed")
+	}
 }
 
 func resolveBinding(ctx context.Context, req *mcp.CallToolRequest, opts Options) (identity.Binding, error) {

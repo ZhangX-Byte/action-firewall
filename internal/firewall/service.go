@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
+	"sync"
 	"time"
 
 	"action-firewall/internal/audit"
@@ -20,6 +22,7 @@ import (
 	"action-firewall/internal/facts"
 	"action-firewall/internal/identity"
 	"action-firewall/internal/policy"
+	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/mysql"
 )
@@ -36,7 +39,11 @@ type Store interface {
 	Transition(context.Context, mysql.TransitionInput) (staging.Intent, error)
 	Approve(context.Context, mysql.ApproveInput) (mysql.ApproveResult, error)
 	Reject(context.Context, mysql.RejectInput) (staging.Intent, error)
+	ReviewQuarantine(context.Context, mysql.ReviewQuarantineInput) (staging.Intent, error)
+	ResolveUnknown(context.Context, mysql.ResolveUnknownInput) (staging.Intent, error)
 	ListGrants(context.Context, string, string) ([]staging.ApprovalGrant, error)
+	ListIntents(context.Context, mysql.ListIntentsFilter) ([]staging.Intent, int64, error)
+	CountByState(context.Context, string) (map[staging.State]int64, error)
 	CountIntents(ctx context.Context, specs []staging.CounterSpec, tenantID, actorID, subjectID, tool string,
 		ts time.Time, excludeActionID string) (map[string]int64, error)
 	SlotHolder(ctx context.Context, tenantID, key, selfActionID string) (*staging.Intent, bool, error)
@@ -45,9 +52,11 @@ type Store interface {
 // ActionRegistration binds one business tool's definition and compiled policy
 // to its L2 Fact Provider and downstream Executor.
 type ActionRegistration struct {
-	Engine   *policy.Engine
-	Facts    facts.Provider
-	Executor executor.Executor
+	Engine     *policy.Engine
+	Facts      facts.Provider
+	Executor   executor.Executor
+	PolicyPath string
+	PolicyYAML []byte
 }
 
 // ApprovalDispatch is sent to the customer's approval webhook/card system when
@@ -116,6 +125,14 @@ type Service struct {
 
 	order   []string
 	actions map[string]ActionRegistration
+
+	statsMu      sync.Mutex
+	evalByTenant map[string]*tenantEvalStats
+}
+
+type tenantEvalStats struct {
+	counts map[policy.Decision]int64
+	durUS  []int64
 }
 
 func New(cfg Config) (*Service, error) {
@@ -150,6 +167,7 @@ func New(cfg Config) (*Service, error) {
 		onAuditError:       cfg.OnAuditError,
 		now:                cfg.Now,
 		actions:            make(map[string]ActionRegistration),
+		evalByTenant:       make(map[string]*tenantEvalStats),
 	}
 	if s.onAuditError == nil {
 		s.onAuditError = func(ev audit.Event, err error) {
@@ -190,6 +208,87 @@ func (s *Service) Definitions() []envelope.ActionDefinition {
 	return out
 }
 
+// Registration returns the registered action configuration for a tool.
+func (s *Service) Registration(toolName string) (ActionRegistration, bool) {
+	reg, ok := s.actions[toolName]
+	return reg, ok
+}
+
+// EvalStats summarizes recent in-process policy evaluation metrics.
+type EvalStats struct {
+	TotalEvaluations int64            `json:"total_evaluations"`
+	ByDecision       map[string]int64 `json:"by_decision"`
+	P50US            float64          `json:"p50_us"`
+	P95US            float64          `json:"p95_us"`
+	P99US            float64          `json:"p99_us"`
+}
+
+func (s *Service) recordEval(tenantID string, decision policy.Decision, dur time.Duration) {
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	bucket, ok := s.evalByTenant[tenantID]
+	if !ok {
+		bucket = &tenantEvalStats{counts: make(map[policy.Decision]int64)}
+		s.evalByTenant[tenantID] = bucket
+	}
+	bucket.counts[decision]++
+	if len(bucket.durUS) >= 4096 {
+		copy(bucket.durUS, bucket.durUS[1:])
+		bucket.durUS[len(bucket.durUS)-1] = dur.Microseconds()
+	} else {
+		bucket.durUS = append(bucket.durUS, dur.Microseconds())
+	}
+}
+
+// EvalStats returns tenant-isolated evaluation metrics so tenant A can never
+// observe tenant B's activity.
+func (s *Service) EvalStats(tenantID string) EvalStats {
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	bucket, ok := s.evalByTenant[tenantID]
+	if !ok {
+		return EvalStats{ByDecision: map[string]int64{}}
+	}
+	byDec := make(map[string]int64, len(bucket.counts))
+	var total int64
+	for d, c := range bucket.counts {
+		byDec[string(d)] = c
+		total += c
+	}
+	out := EvalStats{TotalEvaluations: total, ByDecision: byDec}
+	if len(bucket.durUS) > 0 {
+		sorted := slices.Clone(bucket.durUS)
+		slices.Sort(sorted)
+		pct := func(p int) float64 {
+			idx := (p*len(sorted)+99)/100 - 1
+			if idx < 0 {
+				idx = 0
+			}
+			return float64(sorted[idx])
+		}
+		out.P50US = pct(50)
+		out.P95US = pct(95)
+		out.P99US = pct(99)
+	}
+	return out
+}
+
+// VerifyApprovalToken verifies signature, TTL, tenant, and action bindings,
+// returning the embedded claims so callers can enforce route-level RBAC.
+func (s *Service) VerifyApprovalToken(token, tenantID, actionID string) (staging.ApprovalClaims, error) {
+	claims, err := staging.VerifyApprovalToken(s.approvalSecret, token, s.now().UTC())
+	if err != nil {
+		return staging.ApprovalClaims{}, err
+	}
+	if claims.TenantID != tenantID || claims.ActionID != actionID {
+		return staging.ApprovalClaims{}, staging.ErrInvalidToken
+	}
+	return claims, nil
+}
+
+// Store returns the underlying Store for read-only console queries.
+func (s *Service) Store() Store { return s.store }
+
 // SubmitRequest combines transport-authenticated identity with untrusted
 // action input.
 type SubmitRequest struct {
@@ -224,6 +323,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 	if req.Action.Tool.Version == "" {
 		req.Action.Tool.Version = def.Tool.Version
 	}
+	req.Action.IntentSummary = redact.Text(req.Action.IntentSummary)
 	ts := s.now().UTC()
 	tc, err := identity.NewTrustedContext(req.Binding, ts, s.requestTTL)
 	if err != nil {
@@ -309,6 +409,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 		Now:      ts,
 		Decide: func(dc staging.DecisionContext) (staging.InitialDecision, error) {
 			seen := dc.KeySeen
+			evalStart := time.Now()
 			eval = reg.Engine.Evaluate(ctx, policy.EvaluationInput{
 				Envelope:           env,
 				Facts:              factMap,
@@ -320,6 +421,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 				eval.Reason = "DUPLICATE_ACTION"
 				eval.ApprovalRoutes = nil
 			}
+			s.recordEval(tc.TenantID, eval.Decision, time.Since(evalStart))
 			encoded, err := json.Marshal(eval)
 			if err != nil {
 				return staging.InitialDecision{}, err
@@ -545,6 +647,7 @@ func (s *Service) ApproveAndExecute(ctx context.Context, cb ApprovalCallback) (S
 
 // Reject marks a PENDING_APPROVAL intent as REJECTED.
 func (s *Service) Reject(ctx context.Context, tenantID, actionID, rejectedBy, reason string) (staging.Intent, error) {
+	reason = redact.Text(reason)
 	ts := s.now().UTC()
 	current, err := s.store.GetIntent(ctx, tenantID, actionID)
 	if err != nil {
@@ -598,7 +701,126 @@ func (s *Service) ExecuteApproved(ctx context.Context, tenantID, actionID string
 	if err != nil {
 		return Submission{ActionID: actionID, Intent: intent}, err
 	}
+	return s.recheckAndApply(ctx, reg, intent, env, false, nil, ts)
+}
 
+// ReleaseQuarantine handles manual disposition of a QUARANTINED intent:
+//   - mode == "reject": closes it as REJECTED with failure_class = MANUAL_RECONCILED.
+//   - mode == "recheck": moves it to RECHECKING, re-fetches authoritative facts,
+//     and re-evaluates all CEL rules. Quarantine rules are waived ONLY for this
+//     intent's bound action_hash + policy_version; any deny rule STILL rejects.
+func (s *Service) ReleaseQuarantine(ctx context.Context, tenantID, actionID, mode, reviewedBy, reason string) (Submission, error) {
+	ts := s.now().UTC()
+	intent, err := s.store.GetIntent(ctx, tenantID, actionID)
+	if err != nil {
+		return Submission{}, err
+	}
+	if mode != "reject" && mode != "recheck" {
+		return Submission{ActionID: actionID, Intent: intent}, fmt.Errorf("invalid quarantine disposition mode %q (expected reject or recheck)", mode)
+	}
+	target := staging.Rejected
+	if mode == "recheck" {
+		target = staging.Rechecking
+	}
+	reason = redact.Text(reason)
+	updated, err := s.store.ReviewQuarantine(ctx, mysql.ReviewQuarantineInput{
+		TenantID:        tenantID,
+		ActionID:        actionID,
+		To:              target,
+		ExpectedVersion: intent.Version,
+		ActionHash:      intent.ActionHash,
+		PolicyVersion:   intent.PolicyVersion,
+		ReviewedBy:      reviewedBy,
+		Reason:          reason,
+		Now:             ts,
+	})
+	if err != nil {
+		return Submission{ActionID: actionID, Intent: updated}, err
+	}
+	auditWarn := s.appendNonBlockingAudit(audit.Event{
+		OccurredAt:    ts,
+		EventType:     "quarantine.reviewed",
+		TenantID:      updated.TenantID,
+		ActionID:      updated.ActionID,
+		ActorID:       reviewedBy,
+		Tool:          updated.ToolName,
+		State:         string(updated.State),
+		Reason:        updated.FailureReason,
+		PolicyVersion: updated.PolicyVersion,
+		ActionHash:    updated.ActionHash,
+		Details: map[string]any{
+			"mode":          mode,
+			"review_reason": reason,
+			"failure_class": updated.FailureClass,
+		},
+	})
+	if target == staging.Rejected {
+		return Submission{
+			ActionID:       updated.ActionID,
+			IdempotencyKey: updated.IdempotencyKey,
+			Intent:         updated,
+			AuditError:     auditWarn,
+		}, nil
+	}
+	reg, ok := s.actions[updated.ToolName]
+	if !ok {
+		return s.quarantineRecheckFailure(ctx, updated, envelope.ActionEnvelope{}, "RECHECK_UNKNOWN_TOOL", ErrUnknownTool, ts)
+	}
+	var env envelope.ActionEnvelope
+	if err := json.Unmarshal(updated.ActionPayload, &env); err != nil {
+		return s.quarantineRecheckFailure(ctx, updated, envelope.ActionEnvelope{}, "RECHECK_ENVELOPE_ERROR", err, ts)
+	}
+	sub, err := s.recheckAndApply(ctx, reg, updated, env, true, []string{reviewedBy}, ts)
+	if sub.AuditError == "" {
+		sub.AuditError = auditWarn
+	}
+	return sub, err
+}
+
+// ResolveUnknown records manual operator reconciliation of an UNKNOWN intent.
+func (s *Service) ResolveUnknown(ctx context.Context, tenantID, actionID string, to staging.State, resolvedBy, reason string) (staging.Intent, error) {
+	ts := s.now().UTC()
+	current, err := s.store.GetIntent(ctx, tenantID, actionID)
+	if err != nil {
+		return staging.Intent{}, err
+	}
+	reason = redact.Text(reason)
+	updated, err := s.store.ResolveUnknown(ctx, mysql.ResolveUnknownInput{
+		TenantID:        tenantID,
+		ActionID:        actionID,
+		To:              to,
+		ExpectedVersion: current.Version,
+		ActionHash:      current.ActionHash,
+		PolicyVersion:   current.PolicyVersion,
+		ResolvedBy:      resolvedBy,
+		Reason:          reason,
+		Now:             ts,
+	})
+	if err != nil {
+		return updated, err
+	}
+	s.appendNonBlockingAudit(audit.Event{
+		OccurredAt:    ts,
+		EventType:     "unknown.resolved",
+		TenantID:      updated.TenantID,
+		ActionID:      updated.ActionID,
+		ActorID:       resolvedBy,
+		Tool:          updated.ToolName,
+		State:         string(updated.State),
+		Reason:        updated.FailureReason,
+		PolicyVersion: updated.PolicyVersion,
+		ActionHash:    updated.ActionHash,
+		Details: map[string]any{
+			"failure_class": updated.FailureClass,
+			"reason":        reason,
+		},
+	})
+	return updated, nil
+}
+
+func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, intent staging.Intent,
+	env envelope.ActionEnvelope, waiveQuarantine bool, reviewers []string, ts time.Time) (Submission, error) {
+	tenantID, actionID := intent.TenantID, intent.ActionID
 	def := reg.Engine.Definition()
 	factSnap, factMap, factErr := s.fetchFacts(ctx, reg, def, tenantID, env.Action.Target, actionID, ts)
 	if factErr != nil {
@@ -630,16 +852,26 @@ func (s *Service) ExecuteApproved(ctx context.Context, tenantID, actionID string
 			approvers = append(approvers, g.ApprovedBy)
 		}
 	}
+	approvers = append(approvers, reviewers...)
 
-	eval := reg.Engine.Recheck(ctx, policy.EvaluationInput{
+	evalInput := policy.EvaluationInput{
 		Envelope:           env,
 		Facts:              factMap,
 		Counters:           counters,
 		IdempotencyKeySeen: &blockedByOther,
-	}, policyGrants)
+	}
+	evalStart := time.Now()
+	var eval policy.Result
+	if waiveQuarantine {
+		waivedIDs := extractQuarantineRuleIDs(intent.ResultPayload)
+		eval = reg.Engine.RecheckAfterQuarantineRelease(ctx, evalInput, intent.ActionHash, intent.PolicyVersion, policyGrants, waivedIDs)
+	} else {
+		eval = reg.Engine.Recheck(ctx, evalInput, policyGrants)
+	}
 	if blockedByOther && eval.Decision != policy.Deny {
 		eval.Decision, eval.Reason, eval.ApprovalRoutes = policy.Deny, "DUPLICATE_ACTION", nil
 	}
+	s.recordEval(tenantID, eval.Decision, time.Since(evalStart))
 	evalJSON, err := json.Marshal(eval)
 	if err != nil {
 		return s.quarantineRecheckFailure(ctx, intent, env, "RECHECK_ENCODE_ERROR", err, ts)
@@ -956,6 +1188,23 @@ func (s *Service) baseEvent(ts time.Time, eventType string, env envelope.ActionE
 		FactHash:      factHash,
 		Details:       details,
 	}
+}
+
+func extractQuarantineRuleIDs(resultPayload json.RawMessage) []string {
+	if len(resultPayload) == 0 {
+		return nil
+	}
+	var prev policy.Result
+	if err := json.Unmarshal(resultPayload, &prev); err != nil {
+		return nil
+	}
+	var out []string
+	for _, h := range prev.Hits {
+		if h.Decision == policy.Quarantine && h.RuleID != "" {
+			out = append(out, h.RuleID)
+		}
+	}
+	return out
 }
 
 func resolveCounters(names []string) ([]staging.CounterSpec, error) {

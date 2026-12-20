@@ -896,4 +896,108 @@ func TestHighRiskBoundariesEndToEnd(t *testing.T) {
 			t.Fatalf("expected notification with both approvers, got %+v (ok=%v)", note, ok)
 		}
 	})
+
+	// -------------------------------------------------------------------------
+	// Boundary 5 (P0-1): 跨重启幂等回归测试 — 共享同一 MySQL 与相同密钥重建 Service 实例，
+	// 再次提交相同业务动作必须被 REJECTED，SUCCEEDED 数量严格为 1，下游余额仅扣减一次。
+	t.Run("Boundary5_CrossRestartIdempotencyWithSharedSecrets", func(t *testing.T) {
+		h.ledger.Put(h.tenantID, "order_restart", refunddemo.Order{
+			OwnerID: "u_restart", Currency: "CNY", PaidAmount: 900, RefundedAmount: 0, ReturnReceived: true, Version: 1,
+		})
+		idemSecret := []byte("0123456789abcdef0123456789abcdef")
+		apprSecret := []byte("fedcba9876543210fedcba9876543210")
+		credSecret := []byte("11223344556677889900aabbccddeeff")
+		const factToken = "short-lived-fact-provider-token"
+
+		defBytes, err := os.ReadFile("action-definition.yaml")
+		if err != nil {
+			t.Fatal(err)
+		}
+		def, err := envelope.LoadActionDefinition(defBytes, staging.IsKnownCounter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		polBytes, err := os.ReadFile(filepath.Join("..", "..", "policies", "refund.yaml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		engine, err := policy.Compile(polBytes, def)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		buildService := func() *firewall.Service {
+			aw, closeAW, err := audit.NewFile(filepath.Join(t.TempDir(), "restart-audit.jsonl"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = closeAW() })
+			s, err := firewall.New(firewall.Config{
+				Store:             mysql.New(h.db),
+				Audit:             aw,
+				IdempotencySecret: idemSecret,
+				ApprovalSecret:    apprSecret,
+				CredentialSecret:  credSecret,
+				ExecutorID:        "firewall-restart-it",
+				FactMaxAge:        time.Minute,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.RegisterAction(firewall.ActionRegistration{
+				Engine: engine,
+				Facts: facts.HTTPProvider{
+					Client:   handlerHTTPClient(h.ledger.FactHandler(factToken)),
+					Endpoint: "https://facts.customer.internal/facts",
+					Token:    factToken,
+					Rules:    facts.Rules{MaxAge: time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
+				},
+				Executor: executor.HTTPExecutor{
+					Endpoint: "https://refunds.customer.internal/refunds",
+					Client:   handlerHTTPClient(h.backend.Handler()),
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return s
+		}
+
+		req := firewall.SubmitRequest{
+			Binding: identity.Binding{TenantID: h.tenantID, Actor: envelope.Principal{Type: "user", ID: "u_restart"}},
+			Action: envelope.UntrustedAction{
+				Tool:      def.Tool,
+				Target:    envelope.TargetRef{Type: "order", ID: "order_restart"},
+				Arguments: json.RawMessage(`{"amount":300,"currency":"CNY"}`),
+			},
+		}
+		beforeCalls := h.backend.Calls()
+
+		svc1 := buildService()
+		first, err := svc1.Submit(ctx, req)
+		if err != nil || first.Intent.State != staging.Succeeded {
+			t.Fatalf("first submit failed: sub=%+v err=%v", first, err)
+		}
+
+		// Simulate process restart: brand-new Service instance with same MySQL & same secrets.
+		svc2 := buildService()
+		second, err := svc2.Submit(ctx, req)
+		if err != nil || second.Intent.State != staging.Rejected {
+			t.Fatalf("expected second submit after restart to be REJECTED, got sub=%+v err=%v", second, err)
+		}
+		if first.IdempotencyKey != second.IdempotencyKey {
+			t.Fatalf("idempotency key drifted across restart: %s vs %s", first.IdempotencyKey, second.IdempotencyKey)
+		}
+		if delta := h.backend.Calls() - beforeCalls; delta != 1 {
+			t.Fatalf("expected downstream balance deduction strictly once, got %d", delta)
+		}
+		var succeededCount int
+		if err := h.db.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM action_intents WHERE tenant_id = ? AND idempotency_key = ? AND state = 'SUCCEEDED'`,
+			h.tenantID, first.IdempotencyKey).Scan(&succeededCount); err != nil {
+			t.Fatal(err)
+		}
+		if succeededCount != 1 {
+			t.Fatalf("expected strictly 1 SUCCEEDED intent in MySQL, got %d", succeededCount)
+		}
+	})
 }

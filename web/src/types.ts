@@ -1,0 +1,183 @@
+export type IntentState =
+  | 'CREATED'
+  | 'PENDING_APPROVAL'
+  | 'APPROVED'
+  | 'RECHECKING'
+  | 'EXECUTING'
+  | 'SUCCEEDED'
+  | 'FAILED'
+  | 'EXPIRED'
+  | 'REJECTED'
+  | 'QUARANTINED'
+  | 'UNKNOWN';
+
+export type Decision = 'allow' | 'deny' | 'approve' | 'quarantine';
+
+export interface ApproverIdentity {
+  approver_id: string;
+  tenant_id: string;
+  allowed_routes: string[];
+  can_manage?: boolean;
+}
+
+export interface DemoRole {
+  id: string;
+  label: string;
+  kind: string;
+  tenant_id: string;
+  allowed_routes?: string[];
+  description?: string;
+  token?: string;
+}
+
+export interface PolicyMeta {
+  tool: string;
+  tool_version: string;
+  target_type: string;
+  policy_path: string;
+  policy_version: string;
+  rule_count: number;
+}
+
+export interface MetaResponse {
+  version: string;
+  demo_mode: boolean;
+  approver: ApproverIdentity;
+  policies: PolicyMeta[];
+  demo_roles?: DemoRole[];
+}
+
+export interface StatsResponse {
+  tenant_id: string;
+  total: number;
+  by_state: Record<string, number>;
+  eval: {
+    total_evaluations: number;
+    by_decision: Record<string, number>;
+    p50_us: number;
+    p95_us: number;
+    p99_us: number;
+  };
+}
+
+export interface UntrustedAction {
+  tool: { name: string; version: string };
+  target: { type: string; id: string };
+  arguments: Record<string, unknown>;
+  evidence_refs?: string[];
+  intent_summary?: string;
+}
+
+export interface PolicyHit {
+  rule_id: string;
+  decision: Decision;
+  reason_code: string;
+}
+
+export interface PolicyResult {
+  decision: Decision;
+  reason_code: string;
+  policy_version: string;
+  matched_rules: string[];
+  hits?: PolicyHit[];
+  approval_routes?: string[];
+  cel_cost: number;
+}
+
+export interface IntentSummary {
+  tenant_id: string;
+  action_id: string;
+  actor_id: string;
+  subject_id?: string;
+  tool_name: string;
+  idempotency_key: string;
+  action_hash: string;
+  policy_version: string;
+  state: IntentState;
+  failure_class?: string;
+  failure_reason?: string;
+  required_routes: string[];
+  fact_snapshot_hash?: string;
+  fact_source_version?: string;
+  executor_id?: string;
+  execution_attempt_id?: string;
+  approved_at?: string;
+  expires_at: string;
+  manual_resolved_by?: string;
+  manual_resolved_at?: string;
+  quarantine_reviewed_by?: string;
+  quarantine_review_reason?: string;
+  quarantine_reviewed_at?: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  action?: UntrustedAction;
+  result?: PolicyResult | Record<string, unknown>;
+}
+
+export interface GrantView {
+  route_id: string;
+  action_hash: string;
+  policy_version: string;
+  approved_by: string;
+  token_id?: string;
+  token_hash?: string;
+  approved_at: string;
+  expires_at: string;
+}
+
+export interface IntentDetailResponse {
+  intent: IntentSummary;
+  approval_grants: GrantView[];
+}
+
+export interface RuleSummary {
+  id: string;
+  decision: Decision;
+  reason_code: string;
+  approval_route?: string;
+  condition?: string;
+  require?: string[];
+}
+
+export interface ActivePolicy extends PolicyMeta {
+  rules: RuleSummary[];
+  yaml: string;
+}
+
+export interface ReplayDiffEntry {
+  case: string;
+  baseline: PolicyResult;
+  candidate?: PolicyResult;
+  changed: boolean;
+}
+
+export interface ReplayReport {
+  total: number;
+  changed: number;
+  results: ReplayDiffEntry[];
+}
+
+export interface AuditEvent {
+  event_id?: string;
+  occurred_at: string;
+  event_type: string;
+  tenant_id: string;
+  action_id: string;
+  actor_id?: string;
+  subject_id?: string;
+  agent_id?: string;
+  trace_id?: string;
+  tool?: string;
+  state?: string;
+  decision?: string;
+  reason_code?: string;
+  matched_rules?: string[];
+  token_id?: string;
+  token_hash?: string;
+  policy_version?: string;
+  action_hash?: string;
+  fact_snapshot_hash?: string;
+  details?: Record<string, unknown>;
+  event_hash?: string;
+}

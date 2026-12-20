@@ -1,8 +1,6 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -14,15 +12,15 @@ import (
 	"time"
 
 	"action-firewall/internal/envelope"
-	"action-firewall/internal/facts"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/staging"
 )
 
-const usage = `Usage: action-firewall eval|bench|replay [flags]
+const usage = `Usage: action-firewall eval|bench|replay|serve [flags]
   eval    Evaluate offline JSONL fixtures (-definition, -policy, -input, -case).
   bench   Measure policy compilation and warm evaluations (-n 10000).
-  replay  Compare two policy files on offline JSONL fixtures (-policy, -compare, -output).`
+  replay  Compare two policy files on offline JSONL fixtures (-policy, -compare, -output).
+  serve   Run the Action Firewall HTTP daemon (/healthz, /readyz, /mcp, /v1/actions/submit, /api/v1/*).`
 
 func main() {
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
@@ -31,17 +29,15 @@ func main() {
 	}
 }
 
-type fixture struct {
-	Name string `json:"case"`
-	policy.EvaluationInput
-}
-
 func run(args []string, stdin io.Reader, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(out, usage)
 		return nil
 	}
 	cmd := args[0]
+	if cmd == "serve" {
+		return runServe(args[1:], out)
+	}
 	if cmd != "eval" && cmd != "bench" && cmd != "replay" {
 		return errors.New(usage)
 	}
@@ -111,7 +107,7 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		out = f
 	}
 
-	fixtures, err := loadFixtures(stdin, *caseName)
+	fixtures, err := policy.LoadReplayFixtures(stdin, *caseName)
 	if err != nil {
 		return err
 	}
@@ -138,7 +134,7 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		}
 		return benchmark(ctx, enc, engine, compileTime, samples, *n)
 	default:
-		return replay(ctx, enc, engine, candidate, fixtures)
+		return enc.Encode(policy.Replay(ctx, engine, candidate, fixtures))
 	}
 }
 
@@ -149,70 +145,6 @@ func readBounded(path string, maxBytes int64) ([]byte, error) {
 	}
 	defer f.Close()
 	return io.ReadAll(io.LimitReader(f, maxBytes+1))
-}
-
-func loadFixtures(r io.Reader, only string) ([]fixture, error) {
-	var out []fixture
-	scanner := bufio.NewScanner(r)
-	for line := 1; scanner.Scan(); line++ {
-		if len(bytes.TrimSpace(scanner.Bytes())) == 0 {
-			continue
-		}
-		var f fixture
-		dec := json.NewDecoder(bytes.NewReader(scanner.Bytes()))
-		dec.DisallowUnknownFields()
-		dec.UseNumber()
-		if err := dec.Decode(&f); err != nil || dec.More() || f.Name == "" {
-			return nil, fmt.Errorf("invalid fixture on line %d", line)
-		}
-		var err error
-		if f.Facts != nil {
-			if f.Facts, err = facts.Normalize(f.Facts); err != nil {
-				return nil, fmt.Errorf("invalid facts on line %d: %w", line, err)
-			}
-		}
-		if only != "" && f.Name != only {
-			continue
-		}
-		out = append(out, f)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, err
-	}
-	if len(out) == 0 {
-		return nil, errors.New("no matching fixtures")
-	}
-	return out, nil
-}
-
-func replay(ctx context.Context, enc *json.Encoder, base, cand *policy.Engine, fixtures []fixture) error {
-	type diffEntry struct {
-		Case      string         `json:"case"`
-		Baseline  policy.Result  `json:"baseline"`
-		Candidate *policy.Result `json:"candidate,omitempty"`
-		Changed   bool           `json:"changed"`
-	}
-	var diffs []diffEntry
-	var changedCount int
-	for _, f := range fixtures {
-		bRes := base.Evaluate(ctx, f.EvaluationInput)
-		entry := diffEntry{Case: f.Name, Baseline: bRes}
-		if cand != nil {
-			cRes := cand.Evaluate(ctx, f.EvaluationInput)
-			entry.Candidate = &cRes
-			entry.Changed = bRes.Decision != cRes.Decision || bRes.Reason != cRes.Reason ||
-				!slices.Equal(bRes.ApprovalRoutes, cRes.ApprovalRoutes)
-			if entry.Changed {
-				changedCount++
-			}
-		}
-		diffs = append(diffs, entry)
-	}
-	return enc.Encode(map[string]any{
-		"total":   len(fixtures),
-		"changed": changedCount,
-		"results": diffs,
-	})
 }
 
 func benchmark(ctx context.Context, enc *json.Encoder, engine *policy.Engine, compileTime time.Duration,

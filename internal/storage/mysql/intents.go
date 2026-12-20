@@ -10,27 +10,31 @@ import (
 	"strings"
 	"time"
 
+	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
 )
 
 const intentColumns = `tenant_id, action_id, actor_id, subject_id, tool_name, idempotency_key, nonce_hash,
 action_hash, policy_version, state, failure_class, failure_reason, action_payload, required_routes,
 result_payload, fact_snapshot_hash, fact_source_version, executor_id, execution_attempt_id, approved_at,
-expires_at, manual_resolved_by, manual_resolved_at, version, created_at, updated_at`
+expires_at, manual_resolved_by, manual_resolved_at, quarantine_reviewed_by, quarantine_review_reason, quarantine_reviewed_at,
+version, created_at, updated_at`
 
 func scanIntent(row interface{ Scan(...any) error }) (staging.Intent, error) {
 	var (
 		in                                                     staging.Intent
 		subject, nonce, failureClass, failureReason            sql.NullString
 		factHash, factVersion, executorID, attemptID, manualBy sql.NullString
+		qrBy, qrReason                                         sql.NullString
 		payload, routes, result                                []byte
-		approvedAt, manualAt                                   sql.NullTime
+		approvedAt, manualAt, qrAt                             sql.NullTime
 		state                                                  string
 	)
 	err := row.Scan(&in.TenantID, &in.ActionID, &in.ActorID, &subject, &in.ToolName, &in.IdempotencyKey, &nonce,
 		&in.ActionHash, &in.PolicyVersion, &state, &failureClass, &failureReason, &payload, &routes,
 		&result, &factHash, &factVersion, &executorID, &attemptID, &approvedAt,
-		&in.ExpiresAt, &manualBy, &manualAt, &in.Version, &in.CreatedAt, &in.UpdatedAt)
+		&in.ExpiresAt, &manualBy, &manualAt, &qrBy, &qrReason, &qrAt,
+		&in.Version, &in.CreatedAt, &in.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return staging.Intent{}, ErrNotFound
 	}
@@ -42,6 +46,7 @@ func scanIntent(row interface{ Scan(...any) error }) (staging.Intent, error) {
 	in.FailureClass, in.FailureReason = failureClass.String, failureReason.String
 	in.FactSnapshotHash, in.FactSourceVersion = factHash.String, factVersion.String
 	in.ExecutorID, in.ExecutionAttemptID, in.ManualResolvedBy = executorID.String, attemptID.String, manualBy.String
+	in.QuarantineReviewedBy, in.QuarantineReviewReason = qrBy.String, qrReason.String
 	in.ActionPayload = json.RawMessage(payload)
 	if len(result) > 0 {
 		in.ResultPayload = json.RawMessage(result)
@@ -56,6 +61,10 @@ func scanIntent(row interface{ Scan(...any) error }) (staging.Intent, error) {
 	if manualAt.Valid {
 		t := manualAt.Time
 		in.ManualResolvedAt = &t
+	}
+	if qrAt.Valid {
+		t := qrAt.Time
+		in.QuarantineReviewedAt = &t
 	}
 	return in, nil
 }
@@ -358,14 +367,20 @@ func (s *Store) Transition(ctx context.Context, in TransitionInput) (staging.Int
 		sets = append(sets, column+" = ?")
 		args = append(args, value)
 	}
-	if in.FailureClass != "" {
-		add("failure_class", in.FailureClass)
-	}
-	if in.FailureReason != "" {
-		add("failure_reason", in.FailureReason)
+	if in.To == staging.Succeeded {
+		// Clear any prior transient/quarantine failure fields on successful completion.
+		// Historical quarantine context remains preserved in the append-only audit log.
+		sets = append(sets, "failure_class = NULL", "failure_reason = NULL")
+	} else {
+		if in.FailureClass != "" {
+			add("failure_class", in.FailureClass)
+		}
+		if in.FailureReason != "" {
+			add("failure_reason", redact.Text(in.FailureReason))
+		}
 	}
 	if len(in.Result) > 0 {
-		add("result_payload", string(in.Result))
+		add("result_payload", string(redact.JSON(in.Result)))
 	}
 	if in.RequiredRoutes != nil {
 		routes, err := json.Marshal(in.RequiredRoutes)
@@ -502,12 +517,148 @@ UPDATE action_intents SET state = ?, failure_class = 'MANUAL_RECONCILED', failur
   result_payload = COALESCE(?, result_payload), manual_resolved_by = ?, manual_resolved_at = ?,
   version = version + 1, updated_at = ?
 WHERE tenant_id = ? AND action_id = ? AND state = 'UNKNOWN' AND version = ? AND action_hash = ? AND policy_version = ?`,
-		string(in.To), nullString(in.Reason), nullJSON(in.Result), in.ResolvedBy, ts, ts,
+		string(in.To), nullString(redact.Text(in.Reason)), nullJSON(redact.JSON(in.Result)), in.ResolvedBy, ts, ts,
 		in.TenantID, in.ActionID, in.ExpectedVersion, in.ActionHash, in.PolicyVersion)
 	if err != nil {
 		return staging.Intent{}, err
 	}
 	return s.afterConditionalUpdate(ctx, res, in.TenantID, in.ActionID)
+}
+
+// ReviewQuarantineInput records an operator's disposition of a QUARANTINED
+// intent: either closing it as REJECTED or releasing it into RECHECKING.
+type ReviewQuarantineInput struct {
+	TenantID, ActionID string
+	To                 staging.State // staging.Rejected or staging.Rechecking
+	ExpectedVersion    uint64
+	ActionHash         string
+	PolicyVersion      string
+	ReviewedBy         string
+	Reason             string
+	Now                time.Time
+}
+
+// ReviewQuarantine performs a full CAS update out of QUARANTINED. Closing as
+// REJECTED records failure_class = 'MANUAL_RECONCILED'.
+func (s *Store) ReviewQuarantine(ctx context.Context, in ReviewQuarantineInput) (staging.Intent, error) {
+	if err := staging.ValidateQuarantineReview(staging.Quarantined, in.To); err != nil {
+		return staging.Intent{}, err
+	}
+	if in.ReviewedBy == "" || strings.TrimSpace(in.Reason) == "" {
+		return staging.Intent{}, fmt.Errorf("%w: quarantine review requires reviewer and reason", ErrInvalidInput)
+	}
+	if in.ActionHash == "" || in.PolicyVersion == "" {
+		return staging.Intent{}, errors.New("quarantine review requires action hash and policy version binding")
+	}
+	reason := redact.Text(strings.TrimSpace(in.Reason))
+	if len(reason) > 256 {
+		reason = reason[:256]
+	}
+	ts := now(in.Now)
+	var failureClass string
+	var failureReason string
+	if in.To == staging.Rejected {
+		failureClass = staging.FailureManualReconciled
+		failureReason = "QUARANTINE_REJECTED"
+	}
+	res, err := s.db.ExecContext(ctx, `
+UPDATE action_intents
+SET state = ?, failure_class = COALESCE(?, failure_class), failure_reason = COALESCE(?, failure_reason),
+  quarantine_reviewed_by = ?, quarantine_review_reason = ?, quarantine_reviewed_at = ?,
+  version = version + 1, updated_at = ?
+WHERE tenant_id = ? AND action_id = ? AND state = 'QUARANTINED' AND version = ? AND action_hash = ? AND policy_version = ?`,
+		string(in.To), nullString(failureClass), nullString(failureReason),
+		in.ReviewedBy, reason, ts, ts,
+		in.TenantID, in.ActionID, in.ExpectedVersion, in.ActionHash, in.PolicyVersion)
+	if err != nil {
+		return staging.Intent{}, fmt.Errorf("review quarantine -> %s: %w", in.To, err)
+	}
+	return s.afterConditionalUpdate(ctx, res, in.TenantID, in.ActionID)
+}
+
+// ListIntentsFilter filters paginated intent queries for the console API.
+type ListIntentsFilter struct {
+	TenantID string
+	State    staging.State
+	ToolName string
+	ActorID  string
+	Limit    int
+	Offset   int
+}
+
+// ListIntents returns matching intents ordered newest-first plus total count.
+func (s *Store) ListIntents(ctx context.Context, f ListIntentsFilter) ([]staging.Intent, int64, error) {
+	if !validUTF8ID(f.TenantID) {
+		return nil, 0, fmt.Errorf("%w: invalid tenant_id", ErrInvalidInput)
+	}
+	where := []string{"tenant_id = ?"}
+	args := []any{f.TenantID}
+	if f.State != "" {
+		where = append(where, "state = ?")
+		args = append(args, string(f.State))
+	}
+	if f.ToolName != "" {
+		where = append(where, "tool_name = ?")
+		args = append(args, f.ToolName)
+	}
+	if f.ActorID != "" {
+		where = append(where, "actor_id = ?")
+		args = append(args, f.ActorID)
+	}
+	clause := strings.Join(where, " AND ")
+	var total int64
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM action_intents WHERE `+clause, args...).Scan(&total); err != nil {
+		return nil, 0, fmt.Errorf("count intents: %w", err)
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	offset := max(f.Offset, 0)
+	queryArgs := append(append([]any(nil), args...), limit, offset)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+intentColumns+` FROM action_intents WHERE `+clause+
+		` ORDER BY created_at DESC, action_id DESC LIMIT ? OFFSET ?`, queryArgs...)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list intents: %w", err)
+	}
+	defer rows.Close()
+	out := make([]staging.Intent, 0)
+	for rows.Next() {
+		it, err := scanIntent(rows)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	return out, total, nil
+}
+
+// CountByState returns the number of intents per state for a tenant.
+func (s *Store) CountByState(ctx context.Context, tenantID string) (map[staging.State]int64, error) {
+	if !validUTF8ID(tenantID) {
+		return nil, fmt.Errorf("%w: invalid tenant_id", ErrInvalidInput)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT state, COUNT(*) FROM action_intents WHERE tenant_id = ? GROUP BY state`, tenantID)
+	if err != nil {
+		return nil, fmt.Errorf("count intents by state: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[staging.State]int64)
+	for rows.Next() {
+		var st string
+		var n int64
+		if err := rows.Scan(&st, &n); err != nil {
+			return nil, err
+		}
+		out[staging.State(st)] = n
+	}
+	return out, rows.Err()
 }
 
 func containsAll(have []string, want []string) bool {

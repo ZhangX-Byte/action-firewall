@@ -10,7 +10,7 @@ import (
 // Evaluate evaluates every rule (no first-match short circuit) and returns
 // the strictest decision. Any error, timeout or missing input yields deny.
 func (e *Engine) Evaluate(ctx context.Context, in EvaluationInput) Result {
-	return e.evaluate(ctx, in, nil)
+	return e.evaluate(ctx, in, nil, nil)
 }
 
 // Recheck re-evaluates after approval. Grants must be bound to the current
@@ -30,10 +30,29 @@ func (e *Engine) Recheck(ctx context.Context, in EvaluationInput, grants []Appro
 			return invalid
 		}
 	}
-	return e.evaluate(ctx, in, grants)
+	return e.evaluate(ctx, in, grants, nil)
 }
 
-func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []ApprovalGrant) Result {
+// RecheckAfterQuarantineRelease re-evaluates all rules after a human operator
+// releases a QUARANTINED intent. Only the specific quarantine rule IDs in
+// waivedRuleIDs are waived for this action_hash + policy_version; any deny rule
+// (or any newly triggered quarantine rule not in waivedRuleIDs) still blocks.
+func (e *Engine) RecheckAfterQuarantineRelease(ctx context.Context, in EvaluationInput, actionHash, policyVersion string,
+	grants []ApprovalGrant, waivedRuleIDs []string) Result {
+	invalid := Result{Decision: Deny, PolicyVersion: e.version, Reason: "QUARANTINE_RELEASE_INVALIDATED", Matched: []string{}}
+	currentHash, err := in.Envelope.ActionHash()
+	if err != nil || actionHash == "" || currentHash != actionHash || policyVersion != e.version {
+		return invalid
+	}
+	for _, g := range grants {
+		if g.ActionHash != currentHash || g.PolicyVersion != e.version || g.RouteID == "" {
+			return invalid
+		}
+	}
+	return e.evaluate(ctx, in, grants, waivedRuleIDs)
+}
+
+func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []ApprovalGrant, waivedQuarantineIDs []string) Result {
 	res := Result{PolicyVersion: e.version, Matched: []string{}}
 	deny := func(reason string) Result {
 		res.Decision, res.Reason, res.ApprovalRoutes = Deny, reason, nil
@@ -84,6 +103,12 @@ func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []A
 		res.Matched = append(res.Matched, r.ID)
 		res.Hits = append(res.Hits, Hit{RuleID: r.ID, Decision: r.Decision, Reason: r.Reason})
 		decision, reason := r.Decision, r.Reason
+		if r.Decision == Quarantine && slices.Contains(waivedQuarantineIDs, r.ID) {
+			// Manual quarantine release lifts only the specific quarantine rule
+			// IDs that were reviewed under the bound action_hash + policy_version.
+			// New quarantine rules and all deny rules still block.
+			decision, reason = Allow, "QUARANTINE_WAIVED"
+		}
 		if r.Decision == Approve {
 			if grantContains(grants, r.Route) {
 				decision, reason = Allow, "APPROVAL_SATISFIED"

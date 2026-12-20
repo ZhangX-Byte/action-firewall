@@ -8,6 +8,25 @@ migrations, unstructured disputes, cross-system reconciliations—where you
 already rely on AI to glue things together, and cannot afford to let AI grade
 its own homework before touching real money or production state.
 
+## 30-Second Quickstart (Docker Compose)
+
+Launch the full stack—MySQL 8.4, the demo downstream backend, the Action Firewall
+daemon (`serve`), and the embedded React Web Console—in one command:
+
+```sh
+docker compose up --build
+```
+
+Then open **http://localhost:8080**, click **Enter Demo Mode**, and explore:
+
+- **Overview (`/`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
+- **Action Inbox (`/inbox`)** — approve/reject `PENDING_APPROVAL`, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
+- **Policy Studio (`/policies`)** — edit YAML drafts, run sandbox `Validate CEL`, and view `Visual Replay Diff`.
+- **Audit Explorer (`/audit`)** — search hash-stamped, token-redacted JSONL events and export JSONL/CSV.
+- **Demo Playground (`/playground`)** — trigger real end-to-end scenarios through `/v1/actions/submit`.
+
+Copy `.env.example` to `.env` to customize ports, MySQL passwords, or production bearer-token maps.
+
 ## When NOT to Use
 
 - Fixed rules and structured deterministic flows such as standard order
@@ -69,18 +88,23 @@ The customer-service refund demonstration lives under
 
 [Watch the 40-second English demo on Bilibili](https://www.bilibili.com/video/BV1yjUVzUEAW/)
 
-## v0.1.0 Core Verification Release
+## v0.2.0 Full-Stack Control Plane
 
-This release is the core verification version. It provides the `eval`, `bench`,
-and `replay` CLI commands, the generic Action Intent state machine, MySQL 8.4
-integration, policy evaluation, MCP adaptation, and the refund demonstration.
-The production independent HTTP `serve` entry point, Dockerfile, and automated
-CI workflow are planned for v0.2.
+Building on the `v0.1.0` core verification release, `v0.2.0` adds:
+
+- Independent `action-firewall serve` daemon with automatic idempotent SQL migrations (`migrations/002_*.sql`, `migrations/003_*.sql`).
+- Generic REST submission (`POST /v1/actions/submit`) alongside Streamable HTTP MCP (`POST /mcp`).
+- Full `QUARANTINED` manual review lifecycle (`QUARANTINED → REJECTED / RECHECKING` without ever overriding hard `deny` rules).
+- Authenticated console & approval APIs (`/api/v1/*`) with route-scoped approver tokens and JSONL/CSV audit export.
+- Embedded React + TypeScript + Tailwind Web Console (`internal/webui`) served directly from the Go binary (zero separate Nginx/Node container).
+- Standalone `cmd/demo-backend` (`refund_order` & `settle_payee_balance`) and multi-stage `Dockerfile` + `docker-compose.yml`.
 
 ## Local checks
 
 ```sh
-go test ./...
+make test          # go vet ./... && go test -race ./...
+make build-ui      # compile web/ and copy dist into internal/webui/dist
+make build         # build bin/action-firewall and bin/demo-backend
 go run ./cmd/action-firewall eval
 go run ./cmd/action-firewall bench -n 10000
 go run ./cmd/action-firewall replay -policy policies/refund.yaml
@@ -106,6 +130,7 @@ docker run -d --name action-firewall-mysql -p 3306:3306 \
 
 until docker exec action-firewall-mysql mysqladmin ping -h 127.0.0.1 -uroot -ptest --silent; do sleep 2; done
 docker exec -i action-firewall-mysql mysql -uroot -ptest action_firewall < migrations/002_generic_intents_mysql.sql
+docker exec -i action-firewall-mysql mysql -uroot -ptest action_firewall < migrations/003_quarantine_review_mysql.sql
 ACTION_FIREWALL_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/action_firewall?parseTime=true' \
   REQUIRE_MYSQL_TESTS=1 go test -v -race ./...
 ```
