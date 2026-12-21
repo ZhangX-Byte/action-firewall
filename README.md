@@ -24,6 +24,16 @@ action-firewall demo
 >
 > Installing from source via `go install` only embeds the minimal placeholder HTML (so `go test ./...` stays Node-free). For the full Web Console in a single binary, use `scripts/install.sh` or download a prebuilt archive from GitHub Releases.
 
+#### Uninstall the standalone binary
+
+Stop the demo with `Ctrl+C`, then run the following command to remove the binary. Audit logs, configuration, and MySQL data are preserved.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/uninstall.sh | sh
+```
+
+The script checks `/usr/local/bin` and `$HOME/.local/bin`. If both contain a copy or you used a custom directory, replace the final `| sh` with `| INSTALL_DIR="/path/to/bin" sh` to select the directory. The script never invokes `sudo`.
+
 ### Option 2: Full Stack with MySQL 8.0+ (Docker Compose, verified on MySQL 8.4)
 
 Launch the full stack—MySQL 8.0+ (Compose ships MySQL 8.4), the demo downstream backend, the Action Firewall
