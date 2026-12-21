@@ -1,0 +1,268 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"action-firewall/internal/demobackend"
+	"action-firewall/internal/storage/mysql"
+)
+
+type scenarioReport struct {
+	Before, After demobackend.Ledger
+	Steps         []struct {
+		Method, Path string
+		Status       int `json:"http_status"`
+		Request      struct{ Target struct{ ID string } }
+		Checked      *checkedFacts
+		Response     struct {
+			Status  string
+			ID      string   `json:"action_id"`
+			Failure string   `json:"failure_reason"`
+			Matches []string `json:"matched_rules"`
+		}
+	}
+}
+
+func TestDemoGuidedLedger(t *testing.T) {
+	rt, err := buildDemoRuntime("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.close()
+	get := func(path, tok string) *httptest.ResponseRecorder {
+		return demoDoJSON(rt.handler, "GET", "/api/v1/"+path, tok, nil)
+	}
+	for _, path := range []string{"demo/state", "meta"} {
+		for _, key := range []string{"", "invalid"} {
+			if code := get(path, key).Code; code != 401 {
+				t.Fatalf("%s: %d", path, code)
+			}
+		}
+	}
+	boot := get("demo/bootstrap", "")
+	var info map[string]any
+	if boot.Code != 200 || json.Unmarshal(boot.Body.Bytes(), &info) != nil || len(info) != 2 || info["demo_mode"] != true || info["default_role"] != "finance_reviewer" {
+		t.Fatal("invalid bootstrap")
+	}
+	session := demoDoJSON(rt.handler, "POST", "/api/v1/demo/session", "", map[string]any{"role": info["default_role"]})
+	var login struct{ Token string }
+	if session.Code != 200 || json.Unmarshal(session.Body.Bytes(), &login) != nil || login.Token == "" {
+		t.Fatal("missing finance session")
+	}
+	if !strings.Contains(get("meta", login.Token).Body.String(), `"approver_id":"finance_reviewer"`) {
+		t.Fatal("incorrect identity")
+	}
+	order := func(l demobackend.Ledger, id string) demobackend.OrderView {
+		t.Helper()
+		for _, o := range l.Orders {
+			if o.ID == id {
+				return o
+			}
+		}
+		t.Fatalf("missing order %s", id)
+		return demobackend.OrderView{}
+	}
+	check := func(name string, n int) scenarioReport {
+		t.Helper()
+		rec := demoDoJSON(rt.handler, "POST", "/api/v1/demo/trigger", login.Token, map[string]string{"scenario_id": name})
+		var report scenarioReport
+		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &report) != nil || len(report.Steps) != n {
+			t.Fatalf("%s status=%d steps=%d", name, rec.Code, len(report.Steps))
+		}
+		for _, s := range report.Steps {
+			if s.Method != "POST" || s.Path != "/v1/actions/submit" || strings.Contains(rec.Body.String(), login.Token) || strings.Contains(rec.Body.String(), "demo-caller-") {
+				t.Fatal("invalid trace")
+			}
+		}
+		return report
+	}
+	a := check("allow_refund", 1)
+	pre, post := order(a.Before, "order_ok"), order(a.After, "order_ok")
+	if pre.Paid != 90000 || pre.Refunded != 0 || post.Refunded != 49900 || post.Remaining != 40100 || post.Version != 2 || a.Steps[0].Response.Status != "SUCCEEDED" {
+		t.Fatalf("before=%+v after=%+v", pre, post)
+	}
+	state := get("demo/state", login.Token)
+	var l demobackend.Ledger
+	if state.Code != 200 || json.Unmarshal(state.Body.Bytes(), &l) != nil || order(l, "order_ok") != post {
+		t.Fatal("live state differs from after")
+	}
+	for _, word := range []string{"token", "owner_id", "secret", "credential", "receipt", "attempt", "idempotency"} {
+		if strings.Contains(state.Body.String(), word) {
+			t.Fatalf("unexpected %s in ledger", word)
+		}
+	}
+	if next := check("allow_refund", 1); next.Steps[0].Response.Status != "REJECTED" || order(next.After, "order_ok") != post {
+		t.Fatal("duplicate changed ledger")
+	}
+	if bad := check("spoofed_identity_rejected", 1).Steps[0]; bad.Status != 400 || bad.Checked != nil {
+		t.Fatal("spoof evaluated")
+	}
+	conflict := check("if_match_conflict", 1)
+	s := conflict.Steps[0]
+	if s.Checked == nil || s.Checked.Version != "orders-api-v1" || s.Checked.Hash == "" || s.Checked.Values["paid_amount"] != float64(2000) || order(conflict.After, "order_conflict").Version != 2 || s.Response.Failure != "DOWNSTREAM_VERSION_CONFLICT" {
+		t.Fatalf("incorrect conflict trace: %+v", s)
+	}
+	settle := check("settlement_partial_allow", 1)
+	p0, p1 := settle.Before.Payees[0], settle.After.Payees[0]
+	if p0.ID != "payee_ok" || p0.Legacy != 30000 || p0.New != 70000 || p1.Legacy != 15000 || p1.New != 40000 || p1.Version != 2 {
+		t.Fatalf("settlement amounts %+v -> %+v", p0, p1)
+	}
+	live := get("demo/state", login.Token)
+	var liveLedger demobackend.Ledger
+	if live.Code != 200 || json.Unmarshal(live.Body.Bytes(), &liveLedger) != nil {
+		t.Fatal("demo state did not return a ledger snapshot")
+	}
+	var livePayee demobackend.PayeeView
+	for _, payee := range liveLedger.Payees {
+		if payee.ID == "payee_ok" {
+			livePayee = payee
+		}
+	}
+	if livePayee.Legacy != 15000 || livePayee.New != 40000 {
+		t.Fatalf("state units or settlement snapshot incorrect: %+v", livePayee)
+	}
+	burst := check("frequency_quarantine", 6)
+	seen := map[string]bool{}
+	for i, step := range burst.Steps {
+		want, amount := "SUCCEEDED", int64(10000)
+		if i == 5 {
+			want, amount = "QUARANTINED", 0
+		}
+		id := fmt.Sprintf("order_freq_%d", i+1)
+		if step.Status != 200 || step.Checked == nil || step.Request.Target.ID != id || step.Response.Status != want || len(step.Response.Matches) == 0 || step.Response.ID == "" || seen[step.Response.ID] || order(burst.After, id).Refunded != amount {
+			t.Fatalf("step %d: %+v", i+1, step)
+		}
+		seen[step.Response.ID] = true
+	}
+}
+
+// Run the same serve + HTTP backend combination as Compose. All writes are
+// scoped to fresh demo tenants, even on a shared MySQL integration database.
+func TestDockerDemoRoundIsolation(t *testing.T) {
+	dsn := os.Getenv("ACTION_FIREWALL_MYSQL_DSN")
+	if dsn == "" {
+		if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
+			t.Fatal("MySQL required")
+		}
+		t.Skip("no MySQL integration DSN")
+	}
+	db, err := mysql.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const factToken = "demo-fact-token-0123456789"
+	const secret = "demo-credential-secret-0123456789abcdef"
+	backend := demobackend.NewWithRounds(factToken, []byte(secret))
+	server := httptest.NewServer(backend.Handler())
+	defer server.Close()
+	first := backend.Snapshot().TenantID
+	defer func() {
+		for _, table := range []string{"approval_grants", "action_intents", "idempotency_slots"} {
+			if _, err := db.Exec("DELETE FROM "+table+" WHERE tenant_id IN (?, ?)", first, backend.Snapshot().TenantID); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.jsonl")
+	bin := filepath.Join(dir, "firewall")
+	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
+		t.Fatalf("build: %v %s", err, out)
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
+	cmd := exec.Command(bin, "serve", "-addr", addr, "-audit", path, "-definition", "../../examples/refund-demo/action-definition.yaml", "-policy", "../../policies/refund.yaml")
+	cmd.Env = append(os.Environ(), "ACTION_FIREWALL_AUTO_MIGRATE=false", "ACTION_FIREWALL_DEMO_MODE=true", "ACTION_FIREWALL_DEMO_BACKEND_URL="+server.URL,
+		"ACTION_FIREWALL_CREDENTIAL_SECRET="+secret, "ACTION_FIREWALL_FACT_TOKEN="+factToken, "ACTION_FIREWALL_FACT_ENDPOINT=", "ACTION_FIREWALL_EXEC_ENDPOINT=",
+		"ACTION_FIREWALL_APPROVAL_SECRET=", "ACTION_FIREWALL_IDEMPOTENCY_SECRET=")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() }()
+	client := http.Client{Timeout: 5 * time.Second}
+	base := "http://" + addr
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		if resp, e := client.Get(base + "/readyz"); e == nil {
+			resp.Body.Close()
+			if resp.StatusCode == 200 {
+				break
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("serve not ready")
+		}
+	}
+	var token string
+	call := func(endpoint, body string, status int) map[string]any {
+		t.Helper()
+		method := "GET"
+		if body != "" {
+			method = "POST"
+		}
+		req, err := http.NewRequest(method, base+"/api/v1/"+endpoint, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var data map[string]any
+		if res.StatusCode != status || json.NewDecoder(res.Body).Decode(&data) != nil {
+			t.Fatalf("%s returned HTTP %d", endpoint, res.StatusCode)
+		}
+		return data
+	}
+	token = call("demo/session", `{"role":"finance_reviewer"}`, 200)["token"].(string)
+	trigger := func() string {
+		res := call("demo/trigger", `{"scenario_id":"pending_approval"}`, 200)["response"].(map[string]any)
+		if res["status"] != "PENDING_APPROVAL" {
+			t.Fatalf("expected fresh approval, got %v", res["status"])
+		}
+		return res["action_id"].(string)
+	}
+	id := trigger()
+	if call("intents/"+id+"/approve", `{"route_id":"finance"}`, 200)["intent"].(map[string]any)["state"] != "SUCCEEDED" {
+		t.Fatal("failed approval")
+	}
+	if call("audit", "", 200)["total"].(float64) == 0 {
+		t.Fatal("missing initial audit")
+	}
+	call("demo/reset", "{}", 200)
+	newRound := call("demo/state", "", 200)
+	if newRound["tenant_id"] == first || newRound["round"] != float64(2) || newRound["tenant_id"] != backend.Snapshot().TenantID {
+		t.Fatal("tenant did not advance")
+	}
+	call("intents/"+id, "", 404)
+	for _, url := range []string{"intents", "audit", "stats"} {
+		data := call(url, "", 200)
+		if data["total"] != float64(0) || (url == "stats" && data["eval"].(map[string]any)["total_evaluations"] != float64(0)) {
+			t.Fatalf("old data visible in %s", url)
+		}
+	}
+	if trigger() == id {
+		t.Fatal("old action reused")
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM action_intents WHERE tenant_id=? AND action_id=? AND state='SUCCEEDED'", first, id).Scan(&count); err != nil || count != 1 {
+		t.Fatal("previous intent lost")
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Contains(data, []byte(id)) {
+		t.Fatal("previous audit lost")
+	}
+}

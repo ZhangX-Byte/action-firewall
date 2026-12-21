@@ -52,6 +52,8 @@ type Backend struct {
 	credSecret []byte
 
 	mu              sync.Mutex
+	prefix, tenant  string
+	round           uint64
 	orders          map[string]OrderRecord
 	payees          map[string]PayeeAccount
 	receipts        map[string]json.RawMessage
@@ -76,7 +78,12 @@ func key(tenantID, id string) string { return tenantID + "\x00" + id }
 func (b *Backend) Reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	const tenant = "demo"
+	b.round++
+	b.tenant = "demo"
+	if b.prefix != "" {
+		b.tenant = fmt.Sprintf("%s%d", b.prefix, b.round)
+	}
+	tenant := b.tenant
 	b.orders = map[string]OrderRecord{
 		key(tenant, "order_ok"): {
 			OwnerID: "user_alice", Currency: "CNY", PaidAmount: 900, RefundedAmount: 0, ReturnReceived: true, Version: 1,
@@ -127,10 +134,12 @@ func (b *Backend) Handler() http.Handler {
 	})
 	mux.Handle("POST /facts", facts.Handler(b.factToken, b.lookupFacts))
 	mux.HandleFunc("POST /execute", b.handleExecute)
-	mux.HandleFunc("POST /demo/reset", b.handleReset)
-	mux.HandleFunc("POST /demo/bump-version", b.handleBumpVersion)
-	mux.HandleFunc("POST /demo/bump-after-facts", b.handleBumpAfterFacts)
-	mux.HandleFunc("POST /demo/simulate-timeout", b.handleSimulateTimeout)
+	mux.HandleFunc("GET /demo/state", b.control(func(w http.ResponseWriter, _ *http.Request) { writeJSON(w, http.StatusOK, b.Snapshot()) }))
+	mux.HandleFunc("GET /demo/round", b.control(b.handleRound))
+	mux.HandleFunc("POST /demo/reset", b.control(b.handleReset))
+	mux.HandleFunc("POST /demo/bump-version", b.control(b.handleBumpVersion))
+	mux.HandleFunc("POST /demo/bump-after-facts", b.control(b.handleBumpAfterFacts))
+	mux.HandleFunc("POST /demo/simulate-timeout", b.control(b.handleSimulateTimeout))
 	return mux
 }
 
@@ -234,6 +243,11 @@ func (b *Backend) handleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 
 	b.mu.Lock()
+	if req.TenantID != b.tenant {
+		b.mu.Unlock()
+		http.Error(w, "inactive demo round", http.StatusForbidden)
+		return
+	}
 	if b.attempts[req.AttemptID] {
 		b.mu.Unlock()
 		http.Error(w, "one-time execution credential replayed", http.StatusForbidden)
@@ -364,14 +378,15 @@ func (b *Backend) handleBumpVersion(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "target_id is required", http.StatusBadRequest)
 		return
 	}
-	if body.TenantID == "" {
-		body.TenantID = "demo"
-	}
+
 	if body.TargetType == "" {
 		body.TargetType = "order"
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if body.TenantID == "" {
+		body.TenantID = b.tenant
+	}
 	k := key(body.TenantID, body.TargetID)
 	switch body.TargetType {
 	case "order":

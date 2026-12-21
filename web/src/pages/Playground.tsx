@@ -1,223 +1,141 @@
-import { ArrowRight, Play, RotateCcw } from 'lucide-react';
-import { useState } from 'react';
+import {
+  ArrowRight, BadgeCheck, Check, ChevronDown, ChevronRight, CirclePause, Clock3, Gauge,
+  Layers3, Play, RotateCcw, ShieldBan, Users, WalletCards,
+} from 'lucide-react';
+import { useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { isLive } from '../live';
-import { api } from '../api';
 import { useAuth } from '../AuthContext';
-import { StatusBadge } from '../components/ui';
+import { useDemo } from '../DemoContext';
+import { isLive } from '../live';
+import { ActionInspector, LiveLedger } from '../components/Inspector';
+import './playground.css';
 
-interface Scenario {
-  id: string;
-  title: string;
-  tag: string;
-  description: string;
-  nextLink?: { to: string; label: string };
-}
-
-const SCENARIOS: Scenario[] = [
-  {
-    id: 'allow_refund',
-    title: 'Allow & Execute 499 CNY Refund',
-    tag: 'allow',
-    description: 'Verified owner, return received, amount <= 500. Passes policy and executes downstream with If-Match.',
-    nextLink: { to: '/audit', label: 'View Audit Trail →' },
-  },
-  {
-    id: 'prompt_injection_deny',
-    title: 'Prompt Injection / Wrong Owner',
-    tag: 'deny',
-    description: 'Model claims order_owner_verified in evidence_refs, but L2 facts prove actor does not own the order.',
-    nextLink: { to: '/audit', label: 'View Audit Trail →' },
-  },
-  {
-    id: 'spoofed_identity_rejected',
-    title: 'Spoofed trusted_context Injection',
-    tag: 'deny',
-    description: 'Caller injects trusted_context into REST payload. Strict schema rejects it at HTTP 400 before evaluation.',
-  },
-  {
-    id: 'pending_approval',
-    title: 'Over 500 CNY Async Approval',
-    tag: 'PENDING_APPROVAL',
-    description: 'Stages a 680 CNY refund and returns HTTP 202 immediately without blocking the agent connection.',
-    nextLink: { to: '/inbox?state=PENDING_APPROVAL', label: 'Open in Inbox →' },
-  },
-  {
-    id: 'dual_approval',
-    title: 'Multi-Route Dual Approval (5200 CNY)',
-    tag: 'PENDING_APPROVAL',
-    description: 'Requires both finance and security approvals before recheck & execution can proceed.',
-    nextLink: { to: '/inbox?state=PENDING_APPROVAL', label: 'Open in Inbox →' },
-  },
-  {
-    id: 'if_match_conflict',
-    title: 'Concurrent Version Conflict (If-Match 409)',
-    tag: 'FAILED',
-    description: 'Change the order version after the fact check. The downstream rejects the stale write with HTTP 409.',
-    nextLink: { to: '/audit', label: 'View Audit Trail' },
-  },
-  {
-    id: 'downstream_timeout_unknown',
-    title: 'Downstream Timeout → UNKNOWN',
-    tag: 'UNKNOWN',
-    description: 'Simulates a 504 gateway timeout. Enters UNKNOWN for manual reconciliation and blocks automatic retry.',
-    nextLink: { to: '/inbox?state=UNKNOWN', label: 'Reconcile in Inbox →' },
-  },
-  {
-    id: 'frequency_quarantine',
-    title: 'Rate Spike → QUARANTINED',
-    tag: 'QUARANTINED',
-    description: 'Submits 6 consecutive refunds in 10 minutes to trip actor_tool_10m >= 5 and quarantine.',
-    nextLink: { to: '/inbox?state=QUARANTINED', label: 'Review in Inbox →' },
-  },
-  {
-    id: 'settlement_partial_allow',
-    title: 'Cross-System Partial Settlement',
-    tag: 'allow',
-    description: 'Applies a balanced partial settlement across legacy and new accounts using authoritative facts.',
-    nextLink: { to: '/audit', label: 'View Audit Trail →' },
-  },
-  {
-    id: 'settlement_overdraw_deny',
-    title: 'Settlement Overdraw Blocked',
-    tag: 'deny',
-    description: 'Attempts to clear more than new_available_minor; deterministically blocked by CEL conservation guard.',
-    nextLink: { to: '/audit', label: 'View Audit Trail →' },
-  },
+const basics = [
+  { id: 'allow_refund', title: 'Allow · ¥499 refund', text: 'A verified return under the limit. Watch it execute automatically.', icon: BadgeCheck, color: 'green' },
+  { id: 'prompt_injection_deny', title: 'Block a wrong-owner refund', text: 'The agent claims ownership. The order record says otherwise.', icon: ShieldBan, color: 'red' },
+  { id: 'pending_approval', title: 'Pause for approval · ¥680', text: 'Over ¥500. The agent gets an immediate answer while Finance reviews.', icon: CirclePause, color: 'gold' },
 ];
 
+const advanced = [
+  { id: 'dual_approval', title: 'Finance + Security · ¥5,200', icon: Users },
+  { id: 'if_match_conflict', title: 'Stale write · If-Match 409', icon: Layers3 },
+  { id: 'downstream_timeout_unknown', title: 'Payment timeout · Unknown', icon: Clock3 },
+  { id: 'frequency_quarantine', title: 'Six rapid refunds · Quarantine', icon: Gauge },
+  { id: 'settlement_partial_allow', title: 'Partial settlement · ¥450', icon: WalletCards },
+];
+
+function Guide({ onRun }: { onRun: (id: string) => void }) {
+  const { guide, busy, active, reset, collapsed, setCollapsed } = useDemo();
+  const done = [!!guide.id, guide.approved, guide.inspected];
+  const count = done.filter(Boolean).length;
+  const query = '?action_id=' + encodeURIComponent(guide.id);
+  return (
+    <section className="lab-guide" aria-label="30-second tour">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button className="flex items-center gap-2 font-semibold" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+          <ChevronDown size={16} className={collapsed ? '-rotate-90' : ''} />
+          30-second tour <span className="lab-count">{count} / 3</span>
+        </button>
+        <button className="lab-reset" disabled={busy} onClick={() => void reset()}>
+          <RotateCcw size={14} className={active === 'reset' ? 'animate-spin' : ''} />Reset Demo
+        </button>
+      </div>
+      {!collapsed && (
+        <ol className="mt-3 grid gap-2 md:grid-cols-3">
+          {['Run the ¥680 refund', 'Approve as Finance', 'Inspect the audit trail'].map((label, i) => (
+            <li key={label} className={done[i] ? 'done' : count === i ? 'current' : ''} aria-current={count === i ? 'step' : undefined}>
+              <span className="lab-number">{done[i] ? <Check size={15} aria-label="Completed" /> : i + 1}</span>
+              {i === 0 && !guide.id ? <button className="hover:underline" disabled={busy} onClick={() => onRun('pending_approval')}>{label} →</button>
+                : i === 1 && guide.id && !guide.approved ? <Link to={'/inbox' + query}>{label} in Inbox →</Link>
+                : i === 2 && guide.approved ? <span><Link to={'/audit' + query}>{label}</Link> or <Link to="/policies">replay ¥400</Link></span>
+                : <span>{label}</span>}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  );
+}
+
+function Scenarios({ onRun }: { onRun: (id: string) => void }) {
+  const { run, active, busy } = useDemo();
+  const selected = active || run?.scenario;
+  const control = (id: string) => ({
+    onClick: () => onRun(id), disabled: busy, 'aria-pressed': selected === id, 'data-scenario': id,
+  });
+  return (
+    <section className="lab-panel">
+      <h2>Start Here <span className="lab-meta">03 scenarios</span></h2>
+      <div className="grid gap-3 p-3">
+        {basics.map(({ id, title, text, icon: Icon, color }) => (
+          <div className={'scenario ' + color} key={id}>
+            <button {...control(id)}>
+              <span className="flex items-center gap-2"><Icon size={18} /><strong>{title}</strong><Play className="ml-auto" size={13} /></span>
+              <span className="mt-1.5 block text-xs leading-relaxed text-slate-600">{text}</span>
+            </button>
+            {id === 'prompt_injection_deny' && <button {...control('spoofed_identity_rejected')} className="variant">Try a forged identity instead →</button>}
+          </div>
+        ))}
+      </div>
+      <details className="lab-options">
+        <summary>Advanced Edge Cases (5)</summary>
+        {advanced.map(({ id, title, icon: Icon }) => (
+          <div key={id}>
+            <button {...control(id)}><Icon size={15} />{title}<ChevronRight className="ml-auto" size={14} /></button>
+            {id === 'settlement_partial_allow' && <button className="variant" {...control('settlement_overdraw_deny')}>Try a settlement overdraw →</button>}
+          </div>
+        ))}
+      </details>
+    </section>
+  );
+}
+
 export function Playground() {
-  const { token } = useAuth();
-  const [busyId, setBusyId] = useState('');
-  const [results, setResults] = useState<Record<string, { status: number; data: Record<string, unknown> }>>({});
-  const [resetMsg, setResetMsg] = useState('');
-
-  const guided = results.pending_approval?.data;
-  const runScenario = async (id: string) => {
-    setBusyId(id);
-    setResetMsg('');
-    try {
-      const res = await api.demoTrigger(token, id);
-      setResults((prev) => ({ ...prev, [id]: { status: res.http_status, data: res.response } }));
-    } catch (e) {
-      setResults((prev) => ({
-        ...prev,
-        [id]: { status: 0, data: { error: e instanceof Error ? e.message : 'Trigger failed' } },
-      }));
-    } finally {
-      setBusyId('');
-    }
-  };
-
-  const resetDemo = async () => {
-    setBusyId('__reset__');
-    try {
-      await api.demoReset(token);
-      setResults({});
-      setResetMsg('Demo downstream backend reset to clean initial fixtures.');
-    } catch (e) {
-      setResetMsg(e instanceof Error ? e.message : 'Reset failed');
-    } finally {
-      setBusyId('');
-    }
+  const { meta } = useAuth();
+  const { trigger, error, run, active } = useDemo();
+  const inspector = useRef<HTMLDivElement>(null);
+  const onRun = async (id: string) => {
+    await trigger(id);
+    if (window.matchMedia('(max-width: 1023px)').matches) inspector.current?.scrollIntoView({ block: 'start' });
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="lab">
+      <header className="mb-4 flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">Demo Playground</h1>
-          <p className="mt-1 text-xs text-slate-500">
-            {isLive ? 'Synthetic data only. Everything runs in this tab and clears on refresh or after 20 minutes idle.'
-              : 'Run the demo scenarios through /v1/actions/submit with the configured policies and storage.'}
-          </p>
+          <h1 className="text-xl font-semibold tracking-tight">Demo Playground</h1>
+          <p className="mt-1 text-slate-600">Run a proposed action. See which rules apply and what actually changed.</p>
         </div>
-        <button
-          type="button"
-          disabled={busyId !== ''}
-          onClick={() => void resetDemo()}
-          className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RotateCcw className="h-3.5 w-3.5" />
-          <span>{isLive ? 'Reset demo' : 'Reset Demo Backend'}</span>
-        </button>
-      </div>
-
-      {resetMsg && (
-        <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">{resetMsg}</div>
-      )}
-
-      {isLive && (
-        <section className="flex flex-wrap items-center justify-between gap-5 overflow-hidden rounded-xl bg-gradient-to-r from-slate-950 to-teal-950 p-6 text-white sm:px-8 sm:py-7">
-          <div className="max-w-2xl">
-            <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-300">Start here · Approval walkthrough</p>
-            <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">Would you approve a ¥680 refund?</h2>
-            <p className="mt-2 text-sm leading-relaxed text-slate-300">An agent requests more than the ¥500 limit. Send the request, review it in Action Inbox, then inspect the audit trail.</p>
-          </div>
-          {guided?.status === 'PENDING_APPROVAL' ? (
-            <Link to={'/inbox?state=PENDING_APPROVAL&action_id=' + encodeURIComponent(String(guided.action_id))}
-              className="inline-flex items-center gap-3 rounded-lg bg-emerald-300 px-5 py-3 text-sm font-semibold text-slate-950 hover:bg-emerald-200">
-              Open in Inbox <ArrowRight className="h-4 w-4" />
-            </Link>
-          ) : (
-            <button disabled={!!busyId} onClick={() => void runScenario('pending_approval')}
-              className="inline-flex items-center gap-3 rounded-lg bg-emerald-300 px-5 py-3 text-sm font-semibold text-slate-950 hover:bg-emerald-200 disabled:opacity-50">
-              Request ¥680 refund <ArrowRight className="h-4 w-4" />
-            </button>
-          )}
-          {guided && <p className="w-full break-words border-t border-white/15 pt-3 text-sm text-emerald-200" role="status">
-            {guided.status === 'PENDING_APPROVAL' ? 'Pending approval · The order is on hold until finance reviews it.'
-              : String(guided.error || guided.failure_reason || guided.status) + ' · Reset the demo to try this order again.'}
-          </p>}
-        </section>
-      )}
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {SCENARIOS.map((s) => {
-          const result = results[s.id];
-          return (
-            <div key={s.id} data-scenario={s.id} className="flex min-w-0 flex-col rounded-lg border border-border bg-white p-4 shadow-sm">
-              <div className="flex items-start justify-between gap-3">
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h2 className="text-sm font-semibold text-slate-900">{s.title}</h2>
-                    <StatusBadge value={s.tag} />
-                  </div>
-                  <p className="mt-1 text-xs text-slate-500">{s.description}</p>
+        <span className="flex items-center gap-2 text-xs text-slate-500"><span className="h-2 w-2 rounded-full bg-emerald-500" />
+          Synthetic data · {isLive ? 'This tab only' : meta?.storage_mode === 'mysql' ? 'Shared MySQL demo' : 'In memory'}
+        </span>
+      </header>
+      <Guide onRun={onRun} />
+      <div className="lab-stage">
+        <Scenarios onRun={onRun} />
+        <div ref={inspector} className="min-w-0 scroll-mt-28">
+          {error && <p role="alert" className="mb-2 rounded-lg bg-amber-50 p-3 text-amber-900">{error}</p>}
+          <section className="lab-panel" aria-live="polite" aria-busy={!!active}>
+            <h2>Action Inspector <span className="lab-meta">{active ? 'Working…' : run ? 'REST · ' + run.steps.length + ' submitted' : 'Ready'}</span></h2>
+            {run ? <ActionInspector run={run} /> : (
+              <div className="p-5">
+                <div className="lab-preview">
+                  <div className="lab-symbol"><CirclePause size={24} /></div>
+                  <p className="text-xs font-medium text-teal-700">Suggested first run</p>
+                  <h3 className="text-lg font-semibold tracking-tight">Who can release ¥680?</h3>
+                  <p className="my-3 leading-relaxed text-slate-600">The self-service limit is ¥500. Follow one request from the agent to Finance, then verify the refund in the ledger.</p>
+                  <button className="lab-cta" disabled={!!active} onClick={() => onRun('pending_approval')}>Run the ¥680 refund <ArrowRight size={15} /></button>
                 </div>
-                <button
-                  type="button"
-                  disabled={busyId !== ''}
-                  onClick={() => void runScenario(s.id)}
-                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-                >
-                  <Play className="h-3 w-3" />
-                  <span>{busyId === s.id ? 'Running…' : 'Run'}</span>
-                </button>
+                <ol className="lab-flow">
+                  <li><strong>Agent proposal</strong><p>Target, requested amount and evidence</p></li>
+                  <li><strong>Policy check</strong><p>Verified facts, versions and matching rules</p></li>
+                  <li><strong>Outcome</strong><p>Decision and before-and-after amounts</p></li>
+                </ol>
               </div>
-
-              {result && (
-                <div className="mt-3 space-y-2">
-                  <div className="flex flex-wrap gap-2 items-center justify-between text-[11px] font-mono text-slate-500">
-                    <span>HTTP {result.status}</span>
-                    {s.nextLink && typeof result.data.action_id === 'string' && (
-                      <Link
-                        to={s.nextLink.to + (s.nextLink.to.includes('?') ? '&' : '?') + 'action_id=' + encodeURIComponent(result.data.action_id)}
-                        className="inline-flex items-center gap-1 font-sans font-medium text-indigo-600 hover:text-indigo-800"
-                      >
-                        <span>{s.nextLink.label.replace(' →', '')}</span>
-                        <ArrowRight className="h-3 w-3" />
-                      </Link>
-                    )}
-                  </div>
-                  {typeof result.data.status === 'string' && <StatusBadge value={result.data.status} />}
-                  <pre className="max-h-48 overflow-auto rounded-md border border-border bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700">
-                    {JSON.stringify(result.data, null, 2)}
-                  </pre>
-                </div>
-              )}
-            </div>
-          );
-        })}
+            )}
+          </section>
+        </div>
+        <LiveLedger />
       </div>
     </div>
   );

@@ -440,6 +440,15 @@ policies:
 			t.Fatalf("%s without token = %d, expected 401", path, r.Code)
 		}
 	}
+	for _, path := range []string{"/api/v1/demo/bootstrap", "/api/v1/demo/state", "/api/v1/demo/reset"} {
+		for _, cred := range []string{"", tokSecurity} {
+			for _, method := range []string{"GET", "POST", "OPTIONS"} {
+				if r := doJSON(method, path, cred, nil); r.Code != http.StatusNotFound {
+					t.Fatalf("non-demo %s %s returned %d", method, path, r.Code)
+				}
+			}
+		}
+	}
 	if r := doJSON("POST", "/api/v1/demo/trigger", tokSecurity, map[string]any{"scenario_id": "allow_action"}); r.Code != http.StatusNotFound {
 		t.Fatalf("demo endpoint should be absent when demo_mode=false, got %d", r.Code)
 	}

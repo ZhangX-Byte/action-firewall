@@ -2,6 +2,7 @@ import { ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './AuthContext';
+import { DemoProvider } from './DemoContext';
 import { isLive } from './live';
 import { Layout } from './components/Layout';
 import { Audit } from './pages/Audit';
@@ -11,7 +12,7 @@ import { Playground } from './pages/Playground';
 import { Policies } from './pages/Policies';
 
 function LoginScreen() {
-  const { login, tryDemoMode, loading, error } = useAuth();
+  const { login, loading, error } = useAuth();
   const [input, setInput] = useState('');
 
   return (
@@ -23,7 +24,7 @@ function LoginScreen() {
           </div>
           <div>
             <h1 className="text-sm font-semibold text-slate-900">Action Firewall</h1>
-            <p className="text-xs text-slate-500">Approver &amp; Audit Console · v0.2.1</p>
+            <p className="text-xs text-slate-500">Approver &amp; Audit Console · v0.2.2</p>
           </div>
         </div>
 
@@ -64,14 +65,6 @@ function LoginScreen() {
         </form>
 
         <div className="mt-4 border-t border-border pt-4">
-          <button
-            type="button"
-            disabled={loading}
-            onClick={() => void tryDemoMode()}
-            className="w-full rounded-md border border-border bg-slate-50 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
-          >
-            Enter Demo Mode
-          </button>
           <p className="mt-2 text-center text-[11px] text-slate-400">
             Tokens are held only in sessionStorage and never logged.
           </p>
@@ -100,9 +93,11 @@ function AppRoutes() {
   if (!meta) return <LoginScreen />;
 
   return (
+    <DemoProvider>
     <Routes>
       <Route element={<Layout />}>
-        <Route index element={<Overview />} />
+        <Route index element={meta.demo_mode ? <Navigate to="/playground" replace /> : <Overview />} />
+        {meta.demo_mode && <Route path="/overview" element={<Overview />} />}
         <Route path="/inbox" element={<Inbox />} />
         <Route path="/policies" element={<Policies />} />
         <Route path="/audit" element={<Audit />} />
@@ -110,6 +105,7 @@ function AppRoutes() {
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
+    </DemoProvider>
   );
 }
 

@@ -130,11 +130,11 @@ func registerEmbeddedRefund(svc *firewall.Service, factEndpoint, factToken, exec
 		Engine:     engine,
 		PolicyPath: "embedded:policies/refund.yaml",
 		PolicyYAML: polBytes,
-		Facts: facts.HTTPProvider{
+		Facts: demoFacts{facts.HTTPProvider{
 			Endpoint: factEndpoint,
 			Token:    factToken,
 			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
-		},
+		}},
 		Executor: executor.HTTPExecutor{
 			Endpoint: execEndpoint,
 		},
@@ -282,10 +282,11 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 	var apiServer *api.Server
 	demoHandler := &httpDemoHandler{
 		backendURL: backendURL,
+		factToken:  factToken,
 		roles:      demoRoles,
 		client:     &http.Client{Timeout: 10 * time.Second},
 		// Internal Playground dispatch calls the raw apiServer.Handler()
-		// directly so we NEVER acquire lifecycleMu.RLock() re-entrantly.
+		// directly to avoid a second acquisition of the demo guard.
 		selfHandle: func() http.Handler { return apiServer.Handler() },
 		onReset: func() error {
 			memStore.Reset()
@@ -312,26 +313,8 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		return nil, err
 	}
 
-	// Outermost lifecycle RWMutex:
-	// - Normal business, audit, stats, and Playground trigger requests hold RLock once.
-	// - POST /api/v1/demo/reset holds exclusive Lock, draining all in-flight actions
-	//   before atomically resetting demobackend, memory store, audit log, and eval stats.
-	var lifecycleMu sync.RWMutex
-	rawHandler := apiServer.Handler()
-	guardedHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/demo/reset" {
-			lifecycleMu.Lock()
-			defer lifecycleMu.Unlock()
-			rawHandler.ServeHTTP(w, r)
-			return
-		}
-		lifecycleMu.RLock()
-		defer lifecycleMu.RUnlock()
-		rawHandler.ServeHTTP(w, r)
-	})
-
 	return &demoRuntime{
-		handler:    guardedHandler,
+		handler:    guardDemo(apiServer.Handler()),
 		auditPath:  opts.AuditPath,
 		apiVersion: apiVer,
 		backendURL: backendURL,
@@ -392,7 +375,7 @@ func runDemo(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "  REST API:   %s/v1/actions/submit\n", actualURL)
 	fmt.Fprintf(out, "  Audit Log:  %s\n", rt.auditPath)
 	fmt.Fprintf(out, "\n")
-	fmt.Fprintf(out, "  Click \"Enter Demo Mode\" in the Web UI to explore.\n")
+	fmt.Fprintf(out, "  Open the Playground and run the ¥680 refund as Finance Approver.\n")
 	fmt.Fprintf(out, "  Press Ctrl+C to stop and clean up temporary state.\n\n")
 
 	go func() {

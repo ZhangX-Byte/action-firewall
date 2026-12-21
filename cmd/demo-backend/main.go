@@ -30,7 +30,7 @@ func main() {
 		os.Exit(1)
 	}
 
-	backend := demobackend.New(factToken, credSecret)
+	backend := demobackend.NewWithRounds(factToken, credSecret)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           backend.Handler(),

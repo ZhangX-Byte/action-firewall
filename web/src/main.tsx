@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { api, setStoredToken } from './api';
+import { setStoredToken } from './api';
 import { isLive, startLive } from './live';
 import './index.css';
 
@@ -38,8 +38,6 @@ async function openDemo() {
   splash(0);
   try {
     await startLive(splash, reason => { setStoredToken(''); splash(0, reason); });
-    const session = await api.demoSession('platform_admin');
-    setStoredToken(session.token);
     showApp();
   } catch {
     splash(0, 'Could not start the browser demo. Check your connection or try a recent browser.');

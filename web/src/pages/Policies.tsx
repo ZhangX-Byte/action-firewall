@@ -1,12 +1,14 @@
 import { CheckCircle2, Play, Upload, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
+import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { StatusBadge } from '../components/ui';
 import type { ActivePolicy, ReplayReport } from '../types';
 
 export function Policies() {
-  const { token } = useAuth();
+  const { token, meta } = useAuth();
+  const { inspected } = useDemo();
   const [policies, setPolicies] = useState<ActivePolicy[]>([]);
   const [selectedTool, setSelectedTool] = useState('');
   const [draftYAML, setDraftYAML] = useState('');
@@ -68,6 +70,7 @@ export function Policies() {
         ...(uploadedJSONL ? { cases_jsonl: uploadedJSONL } : { fixture_name: fixtureName }),
       });
       setReport(res);
+      if (meta?.demo_mode && selectedTool === 'refund_order' && res.changed > 0 && /amount"\]\s*>\s*400\b/.test(draftYAML)) inspected();
       setValidation({ valid: true, message: `Replay complete: ${res.changed} of ${res.total} cases changed.` });
     } catch (e) {
       setValidation({ valid: false, message: e instanceof Error ? e.message : 'Replay failed' });
@@ -108,6 +111,19 @@ export function Policies() {
           </select>
         )}
       </div>
+
+      {meta?.demo_mode && selectedTool === 'refund_order' && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950">
+          <button type="button" disabled={busy || !/500\b/.test(draftYAML)}
+            className="rounded-md bg-indigo-700 px-3 py-2 font-medium text-white disabled:opacity-50"
+            onClick={() => {
+              setDraftYAML(draftYAML.replace(/(amount"\]\s*(?:>|<=)\s*)500\b/g, (_, prefix) => prefix + '400'));
+              setReport(null);
+              setValidation(null);
+            }}>Try a ¥400 limit</button>
+          Change the ¥500 threshold in this draft, then run Replay Diff. The live policy stays unchanged.
+        </div>
+      )}
 
       {validation && (
         <div

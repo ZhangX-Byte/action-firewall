@@ -29,7 +29,7 @@ import (
 	"action-firewall/internal/storage/mysql"
 )
 
-const Version = "0.2.1"
+const Version = "0.2.2"
 
 // DemoRole describes a selectable demo identity surfaced only when demo_mode=true.
 type DemoRole struct {
@@ -46,8 +46,9 @@ type DemoRole struct {
 type DemoHandler interface {
 	Roles() []DemoRole
 	IssueSession(roleID string) (DemoRole, string, error)
-	Trigger(ctx context.Context, scenarioID string) (any, error)
-	Reset(ctx context.Context) (any, error)
+	State(ctx context.Context, tenantID string) (any, error)
+	Trigger(ctx context.Context, tenantID, scenarioID string) (any, error)
+	Reset(ctx context.Context, tenantID string) (any, error)
 }
 
 // FixtureLoader returns named built-in JSONL replay fixtures (for /api/v1/replay).
@@ -132,6 +133,10 @@ func New(opts Options) (*Server, error) {
 
 	if opts.DemoMode && opts.Demo != nil {
 		// Demo-only session switcher (strictly 404 when DEMO_MODE=false).
+		s.mux.HandleFunc("GET /api/v1/demo/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(w, http.StatusOK, map[string]any{"demo_mode": true, "default_role": "finance_reviewer"})
+		})
+		s.mux.Handle("GET /api/v1/demo/state", s.requireApprover(s.handleDemoState))
 		s.mux.HandleFunc("POST /api/v1/demo/session", s.handleDemoSession)
 		s.mux.Handle("POST /api/v1/demo/trigger", s.requireApprover(s.handleDemoTrigger))
 		s.mux.Handle("POST /api/v1/demo/reset", s.requireApprover(s.handleDemoReset))
@@ -150,6 +155,13 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v1/demo/") {
+			w.Header().Set("Cache-Control", "no-store")
+			if !s.opts.DemoMode || s.opts.Demo == nil {
+				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+				return
+			}
+		}
 		if origin := s.opts.AllowedOrigin; origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, X-API-Key, Content-Type, Mcp-Session-Id")
@@ -331,6 +343,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request, approver ide
 		roles := s.opts.Demo.Roles()
 		sanitized := make([]DemoRole, 0, len(roles))
 		for _, r := range roles {
+			r.TenantID = approver.TenantID
 			r.Token = "" // Never return reusable tokens from /api/v1/meta.
 			sanitized = append(sanitized, r)
 		}
@@ -868,7 +881,7 @@ func (s *Server) handleDemoSession(w http.ResponseWriter, r *http.Request) {
 	}
 	roleID := strings.TrimSpace(body.Role)
 	if roleID == "" {
-		roleID = "platform_admin"
+		roleID = "finance_reviewer"
 	}
 	role, token, err := s.opts.Demo.IssueSession(roleID)
 	if err != nil {
@@ -882,7 +895,16 @@ func (s *Server) handleDemoSession(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleDemoTrigger(w http.ResponseWriter, r *http.Request, _ identity.ApproverIdentity) {
+func (s *Server) handleDemoState(w http.ResponseWriter, r *http.Request, a identity.ApproverIdentity) {
+	state, err := s.opts.Demo.State(r.Context(), a.TenantID)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "demo_state_unavailable"})
+		return
+	}
+	writeJSON(w, http.StatusOK, state)
+}
+
+func (s *Server) handleDemoTrigger(w http.ResponseWriter, r *http.Request, a identity.ApproverIdentity) {
 	var body struct {
 		ScenarioID string `json:"scenario_id"`
 	}
@@ -890,7 +912,7 @@ func (s *Server) handleDemoTrigger(w http.ResponseWriter, r *http.Request, _ ide
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "scenario_id is required"})
 		return
 	}
-	result, err := s.opts.Demo.Trigger(r.Context(), body.ScenarioID)
+	result, err := s.opts.Demo.Trigger(r.Context(), a.TenantID, body.ScenarioID)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "demo_trigger_failed"})
 		return
@@ -898,8 +920,8 @@ func (s *Server) handleDemoTrigger(w http.ResponseWriter, r *http.Request, _ ide
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (s *Server) handleDemoReset(w http.ResponseWriter, r *http.Request, _ identity.ApproverIdentity) {
-	result, err := s.opts.Demo.Reset(r.Context())
+func (s *Server) handleDemoReset(w http.ResponseWriter, r *http.Request, a identity.ApproverIdentity) {
+	result, err := s.opts.Demo.Reset(r.Context(), a.TenantID)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "demo_reset_failed"})
 		return

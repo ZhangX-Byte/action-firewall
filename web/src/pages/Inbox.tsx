@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, Clock, RefreshCw, ShieldAlert, XCircle } f
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
+import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { CopyHash, formatMoney, formatTime, StatusBadge } from '../components/ui';
 import type { IntentDetailResponse, IntentSummary, PolicyResult } from '../types';
@@ -15,7 +16,9 @@ const TABS: { state: TabState; label: string }[] = [
 ];
 
 export function Inbox() {
-  const { token, meta } = useAuth();
+  const { token, meta, switchDemoRole, loading: changingRole } = useAuth();
+  const demo = useDemo();
+  const listSeq = useRef(0);
   const [searchParams, setSearchParams] = useSearchParams();
   const initialTab = (searchParams.get('state') as TabState) || 'PENDING_APPROVAL';
   const [tab, setTab] = useState<TabState>(
@@ -37,12 +40,14 @@ export function Inbox() {
   const [confirmUnknown, setConfirmUnknown] = useState<'SUCCEEDED' | 'FAILED' | null>(null);
 
   const loadList = useCallback(async () => {
+    const seq = ++listSeq.current;
     setLoading(true);
     try {
       const [statsRes, listRes] = await Promise.all([
         api.stats(token),
         api.listIntents(token, { state: tab, limit: 50 }),
       ]);
+      if (seq !== listSeq.current) return;
       setCounts(statsRes.by_state || {});
       setItems(listRes.items || []);
       if (listRes.items?.length && !listRes.items.some((i) => i.action_id === selectedId)) {
@@ -52,9 +57,9 @@ export function Inbox() {
         setDetail(null);
       }
     } catch (e) {
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : 'Failed to load inbox' });
+      if (seq === listSeq.current) setNotice({ kind: 'err', text: e instanceof Error ? e.message : 'Failed to load inbox' });
     } finally {
-      setLoading(false);
+      if (seq === listSeq.current) setLoading(false);
     }
   }, [token, tab, selectedId]);
 
@@ -78,7 +83,9 @@ export function Inbox() {
       if (seq !== detailSeqRef.current || ctrl.signal.aborted) return;
       setDetail(d);
       const granted = new Set(d.approval_grants.map((g) => g.route_id));
-      const pendingRoute = d.intent.required_routes.find((r) => !granted.has(r)) || '';
+      const pending = d.intent.required_routes.filter(r => !granted.has(r));
+      const routes = meta?.approver.allowed_routes || [];
+      const pendingRoute = pending.find(r => routes.includes(r)) || pending[0] || '';
       setRouteId(pendingRoute);
     } catch (e) {
       if (ctrl.signal.aborted || seq !== detailSeqRef.current) return;
@@ -88,10 +95,11 @@ export function Inbox() {
         setDetailLoading(false);
       }
     }
-  }, [token]);
+  }, [token, meta]);
 
   useEffect(() => {
     void loadList();
+    return () => { listSeq.current++; };
   }, [tab, loadList]);
 
   useEffect(() => {
@@ -112,7 +120,7 @@ export function Inbox() {
 
   const runAction = async (fn: (targetActionId: string) => Promise<string>) => {
     // Guard against submitting against a stale detail pane during rapid switching.
-    if (!detail || detailLoading || !selectedId || selectedId !== detail.intent.action_id) {
+    if (busy || changingRole || !detail || detailLoading || !selectedId || selectedId !== detail.intent.action_id) {
       setNotice({ kind: 'err', text: 'Intent detail is still loading; please wait before taking action.' });
       return;
     }
@@ -121,6 +129,7 @@ export function Inbox() {
     setNotice(null);
     try {
       const msg = await fn(targetActionId);
+      if (meta?.demo_mode) await demo.refresh();
       setNotice({ kind: 'ok', text: msg, actionId: targetActionId });
       setReason('');
       setConfirmUnknown(null);
@@ -135,11 +144,23 @@ export function Inbox() {
 
   const intentReady = Boolean(detail && !detailLoading && selectedId && detail.intent.action_id === selectedId);
   const intent = intentReady ? detail!.intent : null;
-  const actionDisabled = busy || !intentReady;
+  const actionDisabled = busy || changingRole || loading || !intentReady;
   const evalResult = (intent?.result || null) as PolicyResult | null;
   const grantedSet = new Set((detail?.approval_grants || []).map((g) => g.route_id));
   const allowedRoutes = meta?.approver.allowed_routes || [];
   const canApproveRoute = (r: string) => allowedRoutes.includes('*') || allowedRoutes.includes(r);
+
+  const remaining = (intent?.required_routes || []).filter(r => !grantedSet.has(r));
+  const managing = !!meta?.approver.can_manage || canApproveRoute('*');
+  const pending = intent?.state === 'PENDING_APPROVAL';
+  const review = intent?.state === 'QUARANTINED';
+  const missing = pending && !remaining.some(canApproveRoute) ? remaining[0]
+    : review && !managing && !canApproveRoute('quarantine') ? 'quarantine'
+    : intent?.state === 'UNKNOWN' && !managing ? '*' : undefined;
+  const nextRole = meta?.demo_mode && missing
+    ? meta.demo_roles?.find(r => r.allowed_routes?.includes(missing))
+    : undefined;
+  const routeLabel = (id: string) => id.charAt(0).toUpperCase() + id.slice(1);
 
   return (
     <div className="space-y-4">
@@ -150,7 +171,8 @@ export function Inbox() {
         </div>
         <button
           type="button"
-          onClick={() => void loadList()}
+          disabled={busy || changingRole}
+          onClick={() => { void loadList(); void loadDetail(selectedId); }}
           className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -166,6 +188,7 @@ export function Inbox() {
             <button
               key={t.state}
               type="button"
+              disabled={busy || changingRole}
               onClick={() => switchTab(t.state)}
               className={`inline-flex items-center gap-2 border-b-2 px-2 sm:px-3 py-2 text-xs font-medium transition-colors ${
                 active
@@ -195,6 +218,7 @@ export function Inbox() {
           }`}
         >
           {notice.text}
+          {notice.actionId && meta?.demo_mode && <Link className="ml-2 inline-block font-semibold underline" to="/playground">Back to Live Ledger →</Link>}
           {notice.actionId && (
             <Link className="ml-2 inline-block font-semibold underline" to={'/audit?action_id=' + encodeURIComponent(notice.actionId)}>View audit trail →</Link>
           )}
@@ -203,7 +227,7 @@ export function Inbox() {
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         {/* Left list */}
-        <div className="lg:col-span-4 rounded-lg border border-border bg-white shadow-sm overflow-hidden">
+        <div className="min-w-0 lg:col-span-4 rounded-lg border border-border bg-white shadow-sm overflow-hidden">
           <div className="border-b border-border bg-slate-50/70 px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-slate-500">
             Queue ({items.length})
           </div>
@@ -219,6 +243,7 @@ export function Inbox() {
                   <button
                     key={it.action_id}
                     type="button"
+                    disabled={busy || changingRole}
                     onClick={() => setSelectedId(it.action_id)}
                     className={`w-full text-left px-3.5 py-3 transition-colors ${
                       selected ? 'bg-indigo-50/60 ring-1 ring-inset ring-indigo-200' : 'hover:bg-slate-50'
@@ -244,7 +269,7 @@ export function Inbox() {
         </div>
 
         {/* Right detail workspace */}
-        <div className="min-w-0 lg:col-span-8 rounded-lg border border-border bg-white shadow-sm">
+        <div className="min-w-0 [overflow-wrap:anywhere] lg:col-span-8 rounded-lg border border-border bg-white shadow-sm">
           {!intent ? (
             <div className="flex h-full min-h-[320px] items-center justify-center p-8 text-xs text-slate-400">
               Select an intent from the queue to inspect facts, policy hits, and take action.
@@ -294,7 +319,7 @@ export function Inbox() {
                   <dl className="mt-2 space-y-1 font-mono text-xs text-slate-700">
                     <div className="flex justify-between">
                       <dt className="text-slate-500">tenant_id</dt>
-                      <dd>{intent.tenant_id}</dd>
+                      <dd className="ml-2 break-all">{intent.tenant_id}</dd>
                     </div>
                     <div className="flex justify-between">
                       <dt className="text-slate-500">actor_id</dt>
@@ -392,6 +417,25 @@ export function Inbox() {
 
               {/* Action controls */}
               <div className="bg-slate-50/60 p-5 space-y-3">
+                {meta?.demo_mode && (pending || nextRole) && (
+                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950">
+                    <div role="status">
+                      {pending ? (
+                        <><strong>{grantedSet.size} of {intent.required_routes.length} approvals.</strong>{' '}
+                          {[...grantedSet].map(routeLabel).join(', ')}{grantedSet.size > 0 && ' approved. '}
+                          Awaiting {remaining.map(routeLabel).join(' and ')}.</>
+                      ) : review ? 'Quarantine review requires Security or an administrator.'
+                        : 'Only a Platform Admin can record a verified payment outcome.'}
+                      {nextRole && <p className="mt-1">Switching roles does not submit a decision.</p>}
+                    </div>
+                    {nextRole && (
+                      <button type="button" disabled={actionDisabled} className="rounded-md bg-indigo-700 px-3 py-2 font-medium text-white disabled:opacity-50"
+                        onClick={() => { setNotice(null); void switchDemoRole(nextRole.id); }}>
+                        Switch to {nextRole.label}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {intent.state === 'PENDING_APPROVAL' && (
                   <>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -403,7 +447,7 @@ export function Inbox() {
                           className="mt-1 w-full rounded-md border border-border bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
                         >
                           {intent.required_routes.map((r) => (
-                            <option key={r} value={r} disabled={grantedSet.has(r)}>
+                            <option key={r} value={r} disabled={grantedSet.has(r) || !canApproveRoute(r)}>
                               {r} {grantedSet.has(r) ? '(approved)' : canApproveRoute(r) ? '' : '(unauthorized role)'}
                             </option>
                           ))}
@@ -422,7 +466,7 @@ export function Inbox() {
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={actionDisabled || !routeId || grantedSet.has(routeId)}
+                        disabled={actionDisabled || !routeId || !canApproveRoute(routeId) || grantedSet.has(routeId)}
                         onClick={() =>
                           void runAction(async (aid) => {
                             const res = await api.approve(token, aid, { route_id: routeId, comment: reason });
@@ -436,7 +480,7 @@ export function Inbox() {
                       </button>
                       <button
                         type="button"
-                        disabled={actionDisabled || !reason.trim()}
+                        disabled={actionDisabled || (!managing && !intent.required_routes.some(canApproveRoute)) || !reason.trim()}
                         onClick={() =>
                           void runAction(async (aid) => {
                             const res = await api.reject(token, aid, reason.trim());
@@ -472,7 +516,7 @@ export function Inbox() {
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={actionDisabled || !reason.trim()}
+                        disabled={actionDisabled || !!missing || !reason.trim()}
                         onClick={() =>
                           void runAction(async (aid) => {
                             const res = await api.releaseQuarantine(token, aid, { mode: 'recheck', reason: reason.trim() });
@@ -486,7 +530,7 @@ export function Inbox() {
                       </button>
                       <button
                         type="button"
-                        disabled={actionDisabled || !reason.trim()}
+                        disabled={actionDisabled || !!missing || !reason.trim()}
                         onClick={() =>
                           void runAction(async (aid) => {
                             const res = await api.releaseQuarantine(token, aid, { mode: 'reject', reason: reason.trim() });
@@ -523,7 +567,7 @@ export function Inbox() {
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          disabled={actionDisabled || !reason.trim()}
+                          disabled={actionDisabled || !!missing || !reason.trim()}
                           onClick={() => setConfirmUnknown('SUCCEEDED')}
                           className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                         >
@@ -531,7 +575,7 @@ export function Inbox() {
                         </button>
                         <button
                           type="button"
-                          disabled={actionDisabled || !reason.trim()}
+                          disabled={actionDisabled || !!missing || !reason.trim()}
                           onClick={() => setConfirmUnknown('FAILED')}
                           className="rounded-md bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
                         >
@@ -545,7 +589,7 @@ export function Inbox() {
                         </span>
                         <button
                           type="button"
-                          disabled={actionDisabled}
+                          disabled={actionDisabled || !managing}
                           onClick={() =>
                             void runAction(async (aid) => {
                               const res = await api.resolveUnknown(token, aid, { outcome: confirmUnknown, reason: reason.trim() });

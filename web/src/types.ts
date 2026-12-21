@@ -182,3 +182,51 @@ export interface AuditEvent {
   details?: Record<string, unknown>;
   event_hash?: string;
 }
+
+export interface DemoOrder {
+  order_id: string;
+  paid_minor: number;
+  refunded_minor: number;
+  remaining_refundable_minor: number;
+  status: string;
+  version: number;
+}
+
+export interface DemoPayee {
+  payee_id: string;
+  legacy_available_minor: number;
+  new_available_minor: number;
+  version: number;
+}
+
+export interface Ledger {
+  tenant_id: string;
+  round: number;
+  orders: DemoOrder[];
+  payees: DemoPayee[];
+}
+
+export interface DemoStep {
+  method: 'POST';
+  path: '/v1/actions/submit';
+  request: UntrustedAction;
+  checked?: {
+    source_version: string;
+    snapshot_hash: string;
+    facts: Record<string, string | number | boolean>;
+  };
+  http_status: number;
+  response: Partial<PolicyResult> & {
+    status?: IntentState;
+    action_id?: string;
+    failure_reason?: string;
+    error?: string;
+  };
+}
+
+export interface DemoRun {
+  scenario: string;
+  steps: DemoStep[];
+  before: Ledger;
+  after?: Ledger;
+}

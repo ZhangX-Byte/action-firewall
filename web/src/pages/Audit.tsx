@@ -2,12 +2,14 @@ import { ChevronDown, ChevronRight, Download, Search } from 'lucide-react';
 import { Fragment, useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
+import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { CopyHash, formatTime, StatusBadge } from '../components/ui';
 import type { AuditEvent } from '../types';
 
 export function Audit() {
-  const { token } = useAuth();
+  const { token, meta } = useAuth();
+  const { inspected } = useDemo();
   const [searchParams] = useSearchParams();
   const [actionId, setActionId] = useState(searchParams.get('action_id') || '');
   const [actorId, setActorId] = useState('');
@@ -29,11 +31,12 @@ export function Audit() {
         limit: 100,
       });
       setEvents(res.events || []);
+      if (meta?.demo_mode) inspected(res.events || []);
       setTotal(res.total || 0);
     } finally {
       setLoading(false);
     }
-  }, [token, actionId, actorId, tool, decision]);
+  }, [token, actionId, actorId, tool, decision, inspected, meta?.demo_mode]);
 
   useEffect(() => {
     void load();

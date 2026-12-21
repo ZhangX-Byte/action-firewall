@@ -1,6 +1,8 @@
 import { isLive, liveRequest } from './live';
 import type {
   ActivePolicy,
+  DemoRun,
+  Ledger,
   AuditEvent,
   IntentDetailResponse,
   IntentSummary,
@@ -161,13 +163,15 @@ export const api = {
     a.click();
     URL.revokeObjectURL(url);
   },
+  demoBootstrap: () => request<{ demo_mode: boolean; default_role: string }>('/api/v1/demo/bootstrap', ''),
+  demoState: (token: string) => request<Ledger>('/api/v1/demo/state', token),
   demoSession: (role: string) =>
     request<{ role: { id: string; label: string }; token: string }>('/api/v1/demo/session', '', {
       method: 'POST',
       body: JSON.stringify({ role }),
     }),
   demoTrigger: (token: string, scenarioId: string) =>
-    request<{ scenario: string; http_status: number; response: Record<string, unknown> }>('/api/v1/demo/trigger', token, {
+    request<DemoRun>('/api/v1/demo/trigger', token, {
       method: 'POST',
       body: JSON.stringify({ scenario_id: scenarioId }),
     }),

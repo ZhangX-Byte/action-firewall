@@ -13,11 +13,11 @@ import { isLive } from '../live';
 import { useAuth } from '../AuthContext';
 
 export function Layout() {
-  const { meta, switchDemoRole, logout } = useAuth();
+  const { meta, switchDemoRole, logout, loading, error } = useAuth();
   const primaryPolicy = meta?.policies?.[0];
 
   const navItems = [
-    { to: '/', label: 'Overview', icon: Activity, end: true },
+    { to: meta?.demo_mode ? '/overview' : '/', label: 'Overview', icon: Activity, end: true },
     { to: '/inbox', label: 'Action Inbox', icon: Inbox },
     { to: '/policies', label: 'Policy Studio', icon: FileCode2 },
     { to: '/audit', label: 'Audit Explorer', icon: ScrollText },
@@ -35,7 +35,7 @@ export function Layout() {
               </div>
               <span className="hidden min-[370px]:inline text-sm font-semibold tracking-tight text-slate-900">Action Firewall</span>
               <span className="hidden md:inline rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                v{meta?.version || '0.2.1'}
+                v{meta?.version || '0.2.2'}
               </span>
               {meta?.storage_mode === 'memory' && (
                 <span
@@ -86,6 +86,7 @@ export function Layout() {
                 <UserCheck className="h-3.5 w-3.5 text-indigo-600" />
                 <select
                   aria-label="Switch demo role"
+                  disabled={loading}
                   value={meta.approver.approver_id}
                   onChange={(e) => {
                     void switchDemoRole(e.target.value);
@@ -138,6 +139,7 @@ export function Layout() {
       </header>
 
       <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 py-6 sm:px-6">
+        {error && <p role="alert" className="mb-4 text-sm text-rose-700">{error}</p>}
         <Outlet />
       </main>
     </div>

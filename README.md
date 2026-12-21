@@ -49,7 +49,11 @@ daemon (`serve`), and the embedded React Web Console—in one command:
 docker compose up --build
 ```
 
-Then open **http://127.0.0.1:8080**, click **Enter Demo Mode**, and explore:
+Open **http://127.0.0.1:8080**. Demo mode starts in the Playground as Finance Approver. Run the ¥680 refund, approve it, and compare the Live Ledger with the audit trail. For a dual approval, switch to Security in the Inbox and approve separately.
+
+**Reset Demo** starts a fresh round for everyone on this server. Compose preserves previous MySQL rows and audit records under their original demo tenant. Restarting only the firewall keeps the current round. Replacing the in-memory demo backend starts a new one. Browser demos are isolated per tab.
+
+Explore the console:
 
 - **Overview (`/`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
 - **Action Inbox (`/inbox`)** — approve/reject `PENDING_APPROVAL`, review/release `QUARANTINED`, and reconcile `UNKNOWN`.

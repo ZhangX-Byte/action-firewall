@@ -177,7 +177,7 @@ func runServe(args []string, out io.Writer) error {
 		return err
 	}
 
-	if err := registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
+	if err := registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint, cfg.DemoMode); err != nil {
 		return err
 	}
 	if cfg.DemoMode {
@@ -189,13 +189,19 @@ func runServe(args []string, out io.Writer) error {
 
 	var apiServer *api.Server
 	var demoHandler api.DemoHandler
+	var callers identity.Authenticator = callerAuth
+	var approvers identity.ApproverAuthenticator = approverAuth
 	if cfg.DemoMode {
-		demoHandler = &httpDemoHandler{
+		handler := &httpDemoHandler{
 			backendURL: cfg.DemoBackendURL,
+			factToken:  cfg.FactToken,
 			roles:      demoRoles,
 			client:     &http.Client{Timeout: 10 * time.Second},
 			selfHandle: func() http.Handler { return apiServer.Handler() },
 		}
+		demoHandler = handler
+		auth := roundAuth{callerAuth, approverAuth, handler}
+		callers, approvers = auth, auth
 	}
 
 	uiHandler, err := webui.Handler()
@@ -205,8 +211,8 @@ func runServe(args []string, out io.Writer) error {
 
 	apiServer, err = api.New(api.Options{
 		Service:       svc,
-		CallerAuth:    callerAuth,
-		ApproverAuth:  approverAuth,
+		CallerAuth:    callers,
+		ApproverAuth:  approvers,
 		AuditPath:     cfg.AuditPath,
 		StorageMode:   "mysql",
 		DemoMode:      cfg.DemoMode,
@@ -222,9 +228,13 @@ func runServe(args []string, out io.Writer) error {
 		return err
 	}
 
+	handler := apiServer.Handler()
+	if cfg.DemoMode {
+		handler = guardDemo(handler)
+	}
 	httpSrv := &http.Server{
 		Addr:              cfg.Addr,
-		Handler:           apiServer.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
@@ -241,7 +251,7 @@ func runServe(args []string, out io.Writer) error {
 	return httpSrv.Shutdown(shutdownCtx)
 }
 
-func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factToken, execEndpoint string) error {
+func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factToken, execEndpoint string, demo bool) error {
 	defBytes, err := readBounded(defPath, 64<<10)
 	if err != nil {
 		return err
@@ -269,6 +279,9 @@ func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factT
 			Token:    factToken,
 			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
 		}
+	}
+	if demo && reg.Facts != nil {
+		reg.Facts = demoFacts{reg.Facts}
 	}
 	if execEndpoint != "" {
 		reg.Executor = executor.HTTPExecutor{
@@ -377,11 +390,11 @@ func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken, exec
 		Engine:     engine,
 		PolicyPath: "builtin:demo-settlement",
 		PolicyYAML: []byte(demoSettlementPolicyYAML),
-		Facts: facts.HTTPProvider{
+		Facts: demoFacts{facts.HTTPProvider{
 			Endpoint: factEndpoint,
 			Token:    factToken,
 			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
-		},
+		}},
 		Executor: executor.HTTPExecutor{Endpoint: execEndpoint},
 	})
 }
@@ -450,9 +463,12 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 }
 
 func loadTokenMaps(demoMode bool) (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole, error) {
+	if demoMode {
+		callers, approvers, roles := newDemoTokenMaps()
+		return callers, approvers, roles, nil
+	}
 	callers := make(map[string]identity.Binding)
 	approvers := make(map[string]identity.ApproverIdentity)
-	var roles []api.DemoRole
 
 	if raw := strings.TrimSpace(os.Getenv("ACTION_FIREWALL_CALLER_TOKENS")); raw != "" {
 		if err := json.Unmarshal([]byte(raw), &callers); err != nil {
@@ -464,23 +480,14 @@ func loadTokenMaps(demoMode bool) (map[string]identity.Binding, map[string]ident
 			return nil, nil, nil, fmt.Errorf("parse ACTION_FIREWALL_APPROVER_TOKENS: %w", err)
 		}
 	}
-	if demoMode {
-		demoCallers, demoApprovers, demoRoles := newDemoTokenMaps()
-		if len(callers) == 0 {
-			callers = demoCallers
-		}
-		if len(approvers) == 0 {
-			approvers = demoApprovers
-		}
-		roles = demoRoles
-	}
 	if len(callers) == 0 || len(approvers) == 0 {
 		return nil, nil, nil, errors.New("caller and approver token maps must be configured (or enable ACTION_FIREWALL_DEMO_MODE=true)")
 	}
-	return callers, approvers, roles, nil
+	return callers, approvers, nil, nil
 }
 
 type httpDemoHandler struct {
+	factToken  string
 	backendURL string
 	roles      []api.DemoRole
 	client     *http.Client
@@ -508,11 +515,15 @@ func (d *httpDemoHandler) IssueSession(roleID string) (api.DemoRole, string, err
 	return api.DemoRole{}, "", fmt.Errorf("unknown demo role %q", roleID)
 }
 
-func (d *httpDemoHandler) Reset(ctx context.Context) (any, error) {
+func (d *httpDemoHandler) Reset(ctx context.Context, tenant string) (any, error) {
+	if current, err := d.currentTenant(ctx); err != nil || current != tenant {
+		return nil, errors.New("inactive demo round")
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.backendURL+"/demo/reset", nil)
 	if err != nil {
 		return nil, err
 	}
+	req.Header.Set("Authorization", "Bearer "+d.factToken)
 	res, err := d.client.Do(req)
 	if err != nil {
 		return nil, err
@@ -532,7 +543,22 @@ func (d *httpDemoHandler) Reset(ctx context.Context) (any, error) {
 // Trigger invokes the real /v1/actions/submit endpoint via in-process HTTP
 // dispatch so every scenario exercises the genuine auth, schema, L2 facts,
 // CEL policy, MySQL CAS and audit pipeline.
-func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, error) {
+func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string) (any, error) {
+	before, err := d.ledger(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	var steps []map[string]any
+	finish := func(code int, out map[string]any, err error) (any, error) {
+		if err != nil {
+			return nil, err
+		}
+		result := map[string]any{"scenario": scenarioID, "http_status": code, "response": out, "before": before, "steps": steps}
+		if after, e := d.ledger(ctx, tenant); e == nil {
+			result["after"] = after
+		}
+		return result, nil
+	}
 	const (
 		tokAlice  = "demo-caller-alice-token-01"
 		tokFreq   = "demo-caller-freq-token-012"
@@ -550,15 +576,22 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 		req.Header.Set("Authorization", "Bearer "+tok)
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		d.selfHandle().ServeHTTP(rec, req)
+		var checked checkedFacts
+		d.selfHandle().ServeHTTP(rec, req.WithContext(context.WithValue(ctx, factCaptureKey{}, &checked)))
 		var out map[string]any
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		step := map[string]any{"method": "POST", "path": "/v1/actions/submit", "request": action, "http_status": rec.Code, "response": out}
+		if checked.Version != "" {
+			step["checked"] = checked
+		}
+		steps = append(steps, step)
 		return rec.Code, out, nil
 	}
 	postBackend := func(path string, body any) error {
 		raw, _ := json.Marshal(body)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, d.backendURL+path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+d.factToken)
 		res, err := d.client.Do(req)
 		if err != nil {
 			return err
@@ -577,7 +610,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			"target":    map[string]any{"type": "order", "id": "order_ok"},
 			"arguments": map[string]any{"amount": 499, "currency": "CNY"},
 		})
-		return map[string]any{"scenario": scenarioID, "http_status": code, "response": out}, err
+		return finish(code, out, err)
 
 	case "prompt_injection_deny":
 		code, out, err := submit(tokAlice, map[string]any{
@@ -586,7 +619,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			"arguments":     map[string]any{"amount": 499, "currency": "CNY"},
 			"evidence_refs": []string{"order_owner_verified"},
 		})
-		return map[string]any{"scenario": scenarioID, "http_status": code, "response": out}, err
+		return finish(code, out, err)
 
 	case "spoofed_identity_rejected":
 		code, out, err := submit(tokAlice, map[string]any{
@@ -595,7 +628,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			"trusted_context": map[string]any{"tenant_id": "demo", "actor": map[string]any{"id": "user_bob"}},
 			"arguments":       map[string]any{"amount": 499, "currency": "CNY"},
 		})
-		return map[string]any{"scenario": scenarioID, "http_status": code, "response": out}, err
+		return finish(code, out, err)
 
 	case "pending_approval":
 		code, out, err := submit(tokAlice, map[string]any{
@@ -603,7 +636,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			"target":    map[string]any{"type": "order", "id": "order_approve"},
 			"arguments": map[string]any{"amount": 680, "currency": "CNY"},
 		})
-		return map[string]any{"scenario": scenarioID, "http_status": code, "response": out}, err
+		return finish(code, out, err)
 
 	case "dual_approval":
 		code, out, err := submit(tokAlice, map[string]any{
@@ -611,7 +644,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			"target":    map[string]any{"type": "order", "id": "order_dual"},
 			"arguments": map[string]any{"amount": 5200, "currency": "CNY"},
 		})
-		return map[string]any{"scenario": scenarioID, "http_status": code, "response": out}, err
+		return finish(code, out, err)
 
 	case "if_match_conflict":
 		if err := postBackend("/demo/bump-after-facts", map[string]any{"target_id": "order_conflict", "enabled": true}); err != nil {
@@ -622,7 +655,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			"target":    map[string]any{"type": "order", "id": "order_conflict"},
 			"arguments": map[string]any{"amount": 420, "currency": "CNY"},
 		})
-		return map[string]any{"scenario": scenarioID, "http_status": code, "response": out}, err
+		return finish(code, out, err)
 
 	case "downstream_timeout_unknown":
 		if err := postBackend("/demo/simulate-timeout", map[string]any{"target_id": "order_timeout", "enabled": true}); err != nil {
@@ -636,7 +669,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			"target":    map[string]any{"type": "order", "id": "order_timeout"},
 			"arguments": map[string]any{"amount": 300, "currency": "CNY"},
 		})
-		return map[string]any{"scenario": scenarioID, "http_status": code, "response": out}, err
+		return finish(code, out, err)
 
 	case "frequency_quarantine":
 		var lastCode int
@@ -652,7 +685,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			}
 			lastCode, lastOut = code, out
 		}
-		return map[string]any{"scenario": scenarioID, "http_status": lastCode, "response": lastOut}, nil
+		return finish(lastCode, lastOut, nil)
 
 	case "settlement_partial_allow":
 		code, out, err := submit(tokSettle, map[string]any{
@@ -660,7 +693,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			"target":    map[string]any{"type": "payee_balance", "id": "payee_ok"},
 			"arguments": map[string]any{"legacy_clear_minor": 15000, "new_clear_minor": 30000, "total_minor": 45000, "currency": "CNY"},
 		})
-		return map[string]any{"scenario": scenarioID, "http_status": code, "response": out}, err
+		return finish(code, out, err)
 
 	case "settlement_overdraw_deny":
 		code, out, err := submit(tokSettle, map[string]any{
@@ -668,7 +701,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, scenarioID string) (any, 
 			"target":    map[string]any{"type": "payee_balance", "id": "payee_over"},
 			"arguments": map[string]any{"legacy_clear_minor": 15000, "new_clear_minor": 30000, "total_minor": 45000, "currency": "CNY"},
 		})
-		return map[string]any{"scenario": scenarioID, "http_status": code, "response": out}, err
+		return finish(code, out, err)
 
 	default:
 		return nil, fmt.Errorf("unknown demo scenario %q", scenarioID)
