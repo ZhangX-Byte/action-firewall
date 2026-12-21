@@ -1,0 +1,158 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#080d10">
+  <title>Action Firewall – Policy controls for AI agent actions</title>
+  <meta name="description" content="Check MCP and REST tool calls against trusted facts and deterministic policies before AI agents move money or change production data. Try the open-source Go binary locally.">
+  <link rel="canonical" href="https://zhangx-byte.github.io/action-firewall/">
+  <meta property="og:title" content="Action Firewall – Control what AI agents can do">
+  <meta property="og:description" content="Try four policy decisions in your browser, explore YAML blueprints, or run the local demo with a single binary.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://zhangx-byte.github.io/action-firewall/">
+  <link rel="icon" href="./mark.svg" type="image/svg+xml">
+  <link rel="preload" href="./fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./site.js"></script>
+</head>
+<body id="top">
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+    <symbol id="external" viewBox="0 0 24 24"><path d="M5 19 19 5M6 5h13v13"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="M6 4a1 1 0 0 1 1.5-.87l13 8a1 1 0 0 1 0 1.74l-13 8A1 1 0 0 1 6 20Z"/></symbol>
+    <symbol id="github" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M12 .7a11.6 11.6 0 0 0-3.67 22.6c.58.11.8-.25.8-.56v-2.17c-3.23.7-3.91-1.37-3.91-1.37-.53-1.35-1.29-1.7-1.29-1.7-1.05-.72.08-.71.08-.71 1.17.08 1.78 1.19 1.78 1.19 1.03 1.77 2.71 1.26 3.37.96.11-.75.41-1.26.74-1.55-2.58-.3-5.29-1.29-5.29-5.74 0-1.27.45-2.31 1.19-3.13-.12-.29-.51-1.48.11-3.08 0 0 .98-.31 3.19 1.19a11.1 11.1 0 0 1 5.81 0c2.21-1.5 3.19-1.19 3.19-1.19.63 1.6.23 2.79.12 3.08.74.82 1.19 1.86 1.19 3.13 0 4.46-2.72 5.44-5.3 5.73.42.36.79 1.06.79 2.15v3.21c0 .31.21.68.8.56A11.6 11.6 0 0 0 12 .7Z"/></symbol>
+    <symbol id="allow" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8 12 2.7 2.7L16 9.5"/></symbol>
+    <symbol id="deny" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m-6 0 6-6"/></symbol>
+    <symbol id="approve" viewBox="0 0 24 24"><circle cx="9" cy="7.5" r="4"/><path d="M2 20v-1a5 5 0 0 1 5-5h4a5 5 0 0 1 4.5 2.8M16 10l2 2 4-4"/></symbol>
+    <symbol id="quarantine" viewBox="0 0 24 24"><path d="m8 3-5 5v8l5 5h8l5-5V8l-5-5Z M10 9v6m4-6v6"/></symbol>
+    <symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zM14 3v6h5M9 13h6m-6 4h4"/></symbol>
+    <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2"/></symbol>
+    <symbol id="receipt" viewBox="0 0 24 24"><path d="M5 3l3 2 4-2 4 2 3-2v18l-3-2-4 2-4-2-3 2zM9 9h6m-6 5h3"/></symbol>
+    <symbol id="database" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3.5"/><path d="M4 6v12c0 4.6 16 4.6 16 0V6M4 12c0 4.6 16 4.6 16 0"/></symbol>
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m12 2 10 5-10 5L2 7zm-10 10 10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="swap" viewBox="0 0 24 24"><path d="M3 7h17l-4-4m5 14H4l4 4M20 7l-4 4M4 17l4-4"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+  </svg>
+  <a class="skip" href="#main">Skip to content</a>
+  <header>
+    <div class="wrap bar">
+      <a class="brand" href="#top"><img src="./mark.svg" width="31" height="35" alt="">Action Firewall</a>
+      <nav id="menu" aria-label="Main">
+        <a href="#playground">Playground</a><a href="#how">How it works</a><a href="#blueprints">Blueprints</a><a href="#quickstart">Quickstart</a>
+      </nav>
+      <a class="button github" href="https://github.com/ZhangX-Byte/action-firewall"><svg><use href="#github"/></svg>GitHub<svg class="small"><use href="#external"/></svg></a>
+      <button id="menu-toggle" aria-label="Toggle navigation" aria-controls="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M3 7h18M3 17h18"/></svg></button>
+    </div>
+  </header>
+  <main id="main">
+    <div class="hero">
+      <div class="wrap hero-inner">
+        <div class="intro">
+          <a class="release" href="https://github.com/ZhangX-Byte/action-firewall/releases/tag/v0.2.1">
+            <span>v0.2.1</span> Single-binary demo now available <svg class="small" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg>
+          </a>
+          <h1>Control what<br><em>AI agents can do.</em></h1>
+          <p>Action Firewall checks MCP and REST tool calls against deterministic rules before agents move money or change production data.</p>
+          <div class="actions">
+            <a class="button primary" href="#quickstart">Get started <svg><use href="#arrow"/></svg></a>
+            <a class="button" href="https://www.bilibili.com/video/BV1yjUVzUEAW/" target="_blank" rel="noopener noreferrer"><svg class="play"><use href="#play"/></svg>Watch demo</a>
+          </div>
+          <div class="fineprint"><span><svg><use href="#terminal"/></svg>Written in Go</span><i></i><a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE">Apache 2.0</a><i></i>Open source</div>
+        </div>
+        <div class="diagram" aria-label="Explore a policy decision">
+          <img src="./firewall.svg" alt="" width="740" height="560" fetchpriority="high">
+          <a class="signal" data-decision="allow" href="#example" aria-label="Try the allow example"><svg><use href="#allow"/></svg>Allow</a>
+          <a class="signal" data-decision="deny" href="#example" aria-label="Try the deny example"><svg><use href="#deny"/></svg>Deny</a>
+          <a class="signal" data-decision="approve" href="#example" aria-label="Try the approval example"><svg><use href="#approve"/></svg>Approve</a>
+          <a class="signal" data-decision="quarantine" href="#example" aria-label="Try the quarantine example"><svg><use href="#quarantine"/></svg>Quarantine</a>
+        </div>
+      </div>
+    </div>
+    <section id="playground" class="block">
+      <div class="wrap">
+        <div class="section-head">
+          <div><p class="eyebrow">Interactive playground</p><h2>One tool call. Four outcomes.</h2></div>
+          <a class="source" href="https://github.com/ZhangX-Byte/action-firewall/blob/v0.2.1/policies/refund.yaml"><svg><use href="#file"/></svg>refund.yaml<svg class="small"><use href="#external"/></svg></a>
+        </div>
+        <p class="lead">Change the refund request to see which rule wins. This simulation uses synthetic data and sends no requests to a business API.</p>
+        <noscript>Enable JavaScript for interactive examples or run the local demo below.</noscript>
+        <div class="sandbox" id="example">
+          <div class="inputs">
+            <div class="panel-head"><h3>Refund request</h3><button type="button" id="reset"><svg viewBox="0 0 24 24"><path d="M3 4v6h6M3 10a9 9 0 1 1 .6 6"/></svg>Reset</button></div>
+            <div class="control amount"><label for="amount">Amount</label><output for="amount" id="value">¥499</output></div>
+            <input id="amount" type="range" min="1" max="900" value="499" aria-describedby="threshold">
+            <div class="scale" id="threshold"><span>¥1</span><span>Finance review above ¥500</span><span>¥900</span></div>
+            <label class="control switch">Order belongs to the caller<input type="checkbox" id="owner" checked><span></span></label>
+            <label class="control switch">5 prior requests in 10 minutes<input type="checkbox" id="frequent"><span></span></label>
+          </div>
+          <div class="result" data-decision="allow" aria-live="polite" aria-atomic="true">
+            <div class="panel-head"><span><svg><use href="#terminal"/></svg>refund_order</span><span>CEL</span></div>
+            <h3><svg><use id="verdict-icon" href="#allow"/></svg><span id="verdict">Allow</span></h3>
+            <p id="explain">The caller owns the order and the amount is within the self-service limit.</p>
+            <dl><dt>Reason</dt><dd id="reason">SELF_SERVICE_REFUND</dd><dt>Matched rules</dt><dd id="rules">refund-small-amount</dd></dl>
+          </div>
+        </div>
+        <p class="annotation">Results follow the v0.2.1 sample policy for a returned order worth ¥900. Priority runs from <strong>deny</strong> to <strong>quarantine</strong>, <strong>approve</strong>, then <strong>allow</strong>.</p>
+      </div>
+    </section>
+    <section id="how" class="block">
+      <div class="wrap">
+        <p class="eyebrow">How it works</p>
+        <h2>Between your agent and your API.</h2>
+        <p class="lead">Keep fixed workflows in application code. Use the firewall where an agent interprets messy input and proposes a write that needs independent checks.</p>
+        <ol class="steps">
+          <li><div><span>01</span> MCP / REST</div><h3>Bind the caller</h3><p>The transport maps the caller’s token to a tenant and actor. The agent supplies the proposed action and its arguments.</p></li>
+          <li><div><span>02</span> YAML / CEL</div><h3>Check trusted facts</h3><p>The firewall fetches current facts and evaluates every rule. An approval request returns immediately while a reviewer decides.</p></li>
+          <li><div><span>03</span> EXECUTOR</div><h3>Guard the write</h3><p>After approval, the firewall checks again. An idempotency key and a version precondition protect the write. A timeout goes to manual review.</p></li>
+        </ol>
+        <div class="security"><svg><use href="#allow"/></svg><p><strong>Deployment boundary.</strong> Give downstream write credentials only to the firewall and restrict direct API access. Inspect decisions in the redacted JSONL audit log.</p></div>
+      </div>
+    </section>
+    <section id="blueprints" class="block">
+      <div class="wrap">
+        <div class="section-head">
+          <div><p class="eyebrow">Policy blueprints</p><h2>Start with a real workflow.</h2></div>
+          <a href="https://github.com/ZhangX-Byte/action-firewall/tree/main/blueprints" class="source">Blueprint guide <svg class="small"><use href="#external"/></svg></a>
+        </div>
+        <p class="lead">Adapt these YAML examples to your action schema, trusted identity and fact provider before deployment.</p>
+        <div class="blueprints">
+          <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/cross-system-settlement.yaml"><svg><use href="#layers"/></svg><h3>Cross-system settlement</h3><p>Match partial settlements to a bank receipt and check each system’s available balance.</p><svg><use href="#external"/></svg></a>
+          <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/customer-refund.yaml"><svg><use href="#receipt"/></svg><h3>Customer refunds</h3><p>Verify ownership and prior refunds before an agent acts on a customer dispute.</p><svg><use href="#external"/></svg></a>
+          <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/reconciliation-writeback.yaml"><svg><use href="#swap"/></svg><h3>Reconciliation</h3><p>Write exact matches back to the ledger and isolate discrepancies for review.</p><svg><use href="#external"/></svg></a>
+          <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/ops-data-fix.yaml"><svg><use href="#database"/></svg><h3>Production data fixes</h3><p>Require a valid work order, limit affected rows and route production writes for approval.</p><svg><use href="#external"/></svg></a>
+        </div>
+      </div>
+    </section>
+    <section class="block" id="quickstart">
+      <div class="wrap">
+        <p class="eyebrow">Quickstart</p>
+        <h2>Run it locally.</h2>
+        <p class="lead">Try the embedded web console on macOS or Linux. The standalone demo keeps state in memory and runs without Docker or MySQL.</p>
+        <div class="commands">
+          <div class="command-head">
+            <div class="modes" role="group" aria-label="Setup instructions">
+              <button aria-pressed="true" data-command="install">Install</button>
+              <button aria-pressed="false" data-command="docker">Docker Compose</button>
+              <button aria-pressed="false" data-command="uninstall">Uninstall</button>
+            </div>
+            <button id="copy" aria-label="Copy commands"><svg><use href="#copy-icon"/></svg><span>Copy</span></button>
+          </div>
+          <div id="install" class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.sh | sh
+action-firewall demo</code></pre><p>Open <a href="http://127.0.0.1:8080" target="_blank" rel="noopener noreferrer">127.0.0.1:8080</a> and choose <strong>Enter Demo Mode</strong>. Press Ctrl+C to stop. <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/scripts/install.sh">Inspect installer</a></p></div>
+          <div id="docker" class="command"><pre><code>git clone https://github.com/ZhangX-Byte/action-firewall.git
+cd action-firewall
+docker compose up --build</code></pre><p>Compose starts the firewall, demo backend and MySQL 8.4. Visit <a href="http://127.0.0.1:8080" target="_blank" rel="noopener noreferrer">127.0.0.1:8080</a>. Stop the stack with <code>docker compose down</code>.</p></div>
+          <div id="uninstall" class="command"><pre><code>curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/uninstall.sh | sh</code></pre><p>Stop the demo first. This removes the standalone binary and keeps configuration, audit logs and MySQL data. <a href="https://github.com/ZhangX-Byte/action-firewall#uninstall-the-standalone-binary">Custom paths</a></p></div>
+          <span id="copy-status" role="status"></span>
+        </div>
+        <p class="annotation">Both setups are for local evaluation. For production, use <code>action-firewall serve</code> with MySQL and your own credentials.</p>
+        <div class="downloads"><a href="https://github.com/ZhangX-Byte/action-firewall/releases/latest">Binaries &amp; checksums <svg class="small"><use href="#external"/></svg></a><a href="https://github.com/ZhangX-Byte/action-firewall#readme">Read the docs <svg class="small"><use href="#external"/></svg></a></div>
+      </div>
+    </section>
+  </main>
+  <footer><div class="wrap"><a class="brand" href="#top"><img src="./mark.svg" width="25" height="28" alt="">Action Firewall</a>
+    <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE">Apache 2.0</a><a href="https://github.com/ZhangX-Byte/action-firewall/issues">Issues</a><a href="https://github.com/ZhangX-Byte/action-firewall">GitHub <svg class="small"><use href="#external"/></svg></a>
+  </div></footer>
+</body>
+</html>

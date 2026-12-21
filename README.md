@@ -1,5 +1,7 @@
 # Action Firewall
 
+[Website](https://zhangx-byte.github.io/action-firewall/) · [Interactive playground](https://zhangx-byte.github.io/action-firewall/#playground) · [Downloads](https://github.com/ZhangX-Byte/action-firewall/releases/latest)
+
 Go implementation of the v1.0 Action Firewall: a business-agnostic control layer
 for agent tool calls.
 
