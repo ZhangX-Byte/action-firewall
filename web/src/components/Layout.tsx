@@ -9,6 +9,7 @@ import {
   UserCheck,
 } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
+import { isLive } from '../live';
 import { useAuth } from '../AuthContext';
 
 export function Layout() {
@@ -27,26 +28,26 @@ export function Layout() {
     <div className="min-h-screen flex flex-col bg-canvas">
       <header className="sticky top-0 z-30 border-b border-border bg-white/95 backdrop-blur">
         <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-4 sm:px-6">
-          <div className="flex items-center gap-6 min-w-0">
+          <div className="flex items-center gap-4 min-w-0">
             <div className="flex items-center gap-2 shrink-0">
               <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white">
                 <ShieldCheck className="h-4 w-4" />
               </div>
-              <span className="text-sm font-semibold tracking-tight text-slate-900">Action Firewall</span>
-              <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+              <span className="hidden min-[370px]:inline text-sm font-semibold tracking-tight text-slate-900">Action Firewall</span>
+              <span className="hidden md:inline rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
                 v{meta?.version || '0.2.1'}
               </span>
               {meta?.storage_mode === 'memory' && (
                 <span
-                  title="Local in-memory trial mode — no Docker/MySQL required, not for production"
-                  className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800"
+                  title={isLive ? 'In this tab only. Refresh to start over.' : 'Local in-memory trial mode'}
+                  className="hidden sm:inline rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800"
                 >
-                  In-Memory Demo
+                  {isLive ? 'Live Demo' : 'In-Memory Demo'}
                 </span>
               )}
             </div>
 
-            <nav className="hidden md:flex items-center gap-1">
+            <nav className="hidden xl:flex items-center gap-1">
               {navItems.map(({ to, label, icon: Icon, end }) => (
                 <NavLink
                   key={to}
@@ -71,7 +72,7 @@ export function Layout() {
             {primaryPolicy && (
               <div
                 title={primaryPolicy.policy_version}
-                className="hidden lg:inline-flex items-center gap-1.5 rounded-md border border-border bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-600"
+                className="hidden min-[1400px]:inline-flex items-center gap-1.5 rounded-md border border-border bg-slate-50 px-2 py-1 font-mono text-[11px] text-slate-600"
               >
                 <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                 <span>{primaryPolicy.tool}</span>
@@ -89,7 +90,7 @@ export function Layout() {
                   onChange={(e) => {
                     void switchDemoRole(e.target.value);
                   }}
-                  className="bg-transparent text-xs font-medium text-slate-800 focus:outline-none cursor-pointer"
+                  className="max-w-[118px] sm:max-w-none bg-transparent text-xs font-medium text-slate-800 focus:outline-none cursor-pointer"
                 >
                   {meta.demo_roles.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -107,8 +108,8 @@ export function Layout() {
 
             <button
               type="button"
-              onClick={logout}
-              title="Sign out"
+              onClick={isLive ? () => location.assign('../') : logout}
+              title={isLive ? 'Exit demo' : 'Sign out'}
               className="inline-flex items-center justify-center rounded-md border border-border p-1.5 text-slate-500 hover:bg-slate-50 hover:text-slate-800 transition-colors"
             >
               <LogOut className="h-3.5 w-3.5" />
@@ -117,7 +118,7 @@ export function Layout() {
         </div>
 
         {/* Mobile navigation */}
-        <nav className="flex md:hidden items-center gap-1 overflow-x-auto border-t border-border px-3 py-1.5">
+        <nav className="flex xl:hidden items-center gap-1 overflow-x-auto border-t border-border px-3 py-1.5">
           {navItems.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}
@@ -136,7 +137,7 @@ export function Layout() {
         </nav>
       </header>
 
-      <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 py-6 sm:px-6">
+      <main className="mx-auto w-full min-w-0 max-w-[1440px] flex-1 px-4 py-6 sm:px-6">
         <Outlet />
       </main>
     </div>

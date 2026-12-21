@@ -1,6 +1,6 @@
 import { AlertTriangle, CheckCircle2, Clock, RefreshCw, ShieldAlert, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import { CopyHash, formatMoney, formatTime, StatusBadge } from '../components/ui';
@@ -28,7 +28,7 @@ export function Inbox() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string; actionId?: string } | null>(null);
   const detailSeqRef = useRef(0);
   const detailAbortRef = useRef<AbortController | null>(null);
 
@@ -121,7 +121,7 @@ export function Inbox() {
     setNotice(null);
     try {
       const msg = await fn(targetActionId);
-      setNotice({ kind: 'ok', text: msg });
+      setNotice({ kind: 'ok', text: msg, actionId: targetActionId });
       setReason('');
       setConfirmUnknown(null);
       await loadList();
@@ -158,7 +158,7 @@ export function Inbox() {
         </button>
       </div>
 
-      <div className="flex items-center gap-1 border-b border-border">
+      <div className="flex items-center gap-1 border-b border-border overflow-x-auto">
         {TABS.map((t) => {
           const count = counts[t.state] || 0;
           const active = tab === t.state;
@@ -167,7 +167,7 @@ export function Inbox() {
               key={t.state}
               type="button"
               onClick={() => switchTab(t.state)}
-              className={`inline-flex items-center gap-2 border-b-2 px-3 py-2 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-2 border-b-2 px-2 sm:px-3 py-2 text-xs font-medium transition-colors ${
                 active
                   ? 'border-slate-900 text-slate-900'
                   : 'border-transparent text-slate-500 hover:text-slate-800'
@@ -195,6 +195,9 @@ export function Inbox() {
           }`}
         >
           {notice.text}
+          {notice.actionId && (
+            <Link className="ml-2 inline-block font-semibold underline" to={'/audit?action_id=' + encodeURIComponent(notice.actionId)}>View audit trail →</Link>
+          )}
         </div>
       )}
 
@@ -241,7 +244,7 @@ export function Inbox() {
         </div>
 
         {/* Right detail workspace */}
-        <div className="lg:col-span-8 rounded-lg border border-border bg-white shadow-sm">
+        <div className="min-w-0 lg:col-span-8 rounded-lg border border-border bg-white shadow-sm">
           {!intent ? (
             <div className="flex h-full min-h-[320px] items-center justify-center p-8 text-xs text-slate-400">
               Select an intent from the queue to inspect facts, policy hits, and take action.
@@ -252,7 +255,7 @@ export function Inbox() {
               <div className="p-5">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h2 className="font-mono text-sm font-semibold text-slate-900">{intent.tool_name}</h2>
                       <StatusBadge value={intent.state} />
                       <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
@@ -346,9 +349,9 @@ export function Inbox() {
                 <div>
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Policy Evaluation</div>
                   <div className="mt-2 space-y-1.5 text-xs">
-                    <div className="flex items-center justify-between">
+                    <div className="flex flex-wrap gap-1 items-center justify-between">
                       <span className="text-slate-500">reason_code</span>
-                      <span className="font-mono text-slate-800">{evalResult?.reason_code || intent.failure_reason || '—'}</span>
+                      <span className="text-right break-all font-mono text-slate-800">{evalResult?.reason_code || intent.failure_reason || '—'}</span>
                     </div>
                     <div className="flex flex-wrap gap-1 pt-1">
                       {(evalResult?.matched_rules || []).map((rule) => (

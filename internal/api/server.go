@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -58,6 +59,7 @@ type Options struct {
 	CallerAuth    identity.Authenticator
 	ApproverAuth  identity.ApproverAuthenticator
 	AuditPath     string
+	ReadAudit     func(audit.Query) ([]audit.Event, int, error) // optional in-memory JSONL reader
 	Version       string
 	StorageMode   string // "mysql" (default) or "memory"
 	DemoMode      bool
@@ -85,22 +87,30 @@ func New(opts Options) (*Server, error) {
 	if opts.ApproverAuth == nil {
 		return nil, errors.New("approver authenticator is required")
 	}
+	if opts.ReadAudit == nil {
+		path := opts.AuditPath
+		opts.ReadAudit = func(q audit.Query) ([]audit.Event, int, error) {
+			return audit.ReadFileEvents(path, q)
+		}
+	}
 	s := &Server{opts: opts, mux: http.NewServeMux()}
 
 	// Health & readiness probes
 	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
 	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
 
-	// MCP Streamable HTTP endpoint (per-request bearer auth; no default binding)
-	mcpHandler, err := afmcp.NewStreamableHTTPHandler(afmcp.HTTPOptions{
-		Service:       opts.Service,
-		Authenticator: opts.CallerAuth,
-		Version:       Version,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("mount /mcp handler: %w", err)
+	// Only the native HTTP server exposes the streaming MCP transport.
+	if runtime.GOOS != "js" {
+		mcpHandler, err := afmcp.NewStreamableHTTPHandler(afmcp.HTTPOptions{
+			Service:       opts.Service,
+			Authenticator: opts.CallerAuth,
+			Version:       Version,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("mount /mcp handler: %w", err)
+		}
+		s.mux.Handle("/mcp", mcpHandler)
 	}
-	s.mux.Handle("/mcp", mcpHandler)
 
 	// Generic REST action submit endpoint
 	s.mux.HandleFunc("POST /v1/actions/submit", s.handleSubmit)
@@ -194,6 +204,8 @@ type restSubmitResponse struct {
 	IdempotencyKey  string          `json:"idempotency_key"`
 	Decision        string          `json:"decision"`
 	Reason          string          `json:"reason_code,omitempty"`
+	FailureClass    string          `json:"failure_class,omitempty"`
+	FailureReason   string          `json:"failure_reason,omitempty"`
 	PolicyVersion   string          `json:"policy_version"`
 	MatchedRules    []string        `json:"matched_rules,omitempty"`
 	ApprovalRoutes  []string        `json:"approval_routes,omitempty"`
@@ -248,6 +260,8 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		IdempotencyKey:  sub.IdempotencyKey,
 		Decision:        string(sub.Evaluation.Decision),
 		Reason:          redact.Text(sub.Evaluation.Reason),
+		FailureClass:    redact.Text(sub.Intent.FailureClass),
+		FailureReason:   redact.Text(sub.Intent.FailureReason),
 		PolicyVersion:   sub.Evaluation.PolicyVersion,
 		MatchedRules:    sub.Evaluation.Matched,
 		ApprovalRoutes:  sub.Evaluation.ApprovalRoutes,
@@ -779,7 +793,7 @@ func (s *Server) pickRegistration(tool string) (firewall.ActionRegistration, boo
 
 func (s *Server) handleAuditSearch(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
 	q := auditQueryFromRequest(r, approver.TenantID)
-	events, total, err := audit.ReadFileEvents(s.opts.AuditPath, q)
+	events, total, err := s.opts.ReadAudit(q)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "audit_read_failed"})
 		return
@@ -801,7 +815,7 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request, appro
 	q := auditQueryFromRequest(r, approver.TenantID)
 	q.Limit = 1000
 	q.Offset = 0
-	events, _, err := audit.ReadFileEvents(s.opts.AuditPath, q)
+	events, _, err := s.opts.ReadAudit(q)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "audit_export_failed"})
 		return

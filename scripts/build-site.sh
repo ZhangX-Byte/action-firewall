@@ -1,0 +1,29 @@
+#!/bin/sh
+# Build a fresh Pages artifact. Requires Go 1.25+, Node 22 and npm ci in web/.
+set -eu
+cd "$(dirname "$0")/.."
+out=${1:-.local/site}
+mkdir -p "$(dirname "$out")"
+mkdir "$out"
+out=$(cd "$out" && pwd)
+cp -R docs/. "$out/"
+build=$(mktemp -d)
+trap 'rm -rf "$build"' EXIT
+GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$build/engine.wasm" ./cmd/action-firewall
+gzip -9n "$build/engine.wasm"
+cp "$(go env GOROOT)/lib/wasm/wasm_exec.js" web/live/worker.js "$build/"
+license=$(go env GOROOT)/LICENSE
+if [ ! -f "$license" ]; then license=$(go env GOROOT)/../LICENSE; fi
+cp "$license" "$build/GO-LICENSE.txt"
+# Content-address the worker, loader and engine as one unit across releases.
+if command -v sha256sum >/dev/null 2>&1; then
+  digest=$(cat "$build/worker.js" "$build/wasm_exec.js" "$build/engine.wasm.gz" | sha256sum | cut -c1-16)
+else
+  digest=$(cat "$build/worker.js" "$build/wasm_exec.js" "$build/engine.wasm.gz" | shasum -a 256 | cut -c1-16)
+fi
+export VITE_LIVE_PATH="runtime-$digest"
+(cd web && npm run build -- --mode live --base ./ --outDir "$out/demo")
+mkdir "$out/demo/$VITE_LIVE_PATH"
+cp "$build/"* "$out/demo/$VITE_LIVE_PATH/"
+test -s "$out/demo/index.html"
+test -s "$out/demo/$VITE_LIVE_PATH/engine.wasm.gz"

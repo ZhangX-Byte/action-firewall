@@ -1,6 +1,6 @@
 # Action Firewall
 
-[Website](https://zhangx-byte.github.io/action-firewall/) · [Interactive playground](https://zhangx-byte.github.io/action-firewall/#playground) · [Downloads](https://github.com/ZhangX-Byte/action-firewall/releases/latest)
+[Website](https://zhangx-byte.github.io/action-firewall/) · [Try Live Demo](https://zhangx-byte.github.io/action-firewall/demo/) · [Interactive playground](https://zhangx-byte.github.io/action-firewall/#playground) · [Downloads](https://github.com/ZhangX-Byte/action-firewall/releases/latest)
 
 Go implementation of the v1.0 Action Firewall: a business-agnostic control layer
 for agent tool calls.
@@ -11,6 +11,10 @@ already rely on AI to glue things together, and cannot afford to let AI grade
 its own homework before touching real money or production state.
 
 ## Quickstart
+
+**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)** · Run the 680 CNY refund, open it in Action Inbox, approve it, then check Audit Explorer.
+
+The live demo runs the Go engine and synthetic backend in a dedicated WebAssembly worker per tab. It uses in-memory storage and in-process request handling. Refreshing, closing the tab or leaving it idle for 20 minutes clears the session. Use sample data only. For HTTP and MCP clients, run the local demo below.
 
 ### Option 1: 5-Second Local Trial (No Docker, No MySQL)
 

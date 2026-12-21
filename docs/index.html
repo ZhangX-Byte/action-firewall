@@ -8,7 +8,7 @@
   <meta name="description" content="Check MCP and REST tool calls against trusted facts and deterministic policies before AI agents move money or change production data. Try the open-source Go binary locally.">
   <link rel="canonical" href="https://zhangx-byte.github.io/action-firewall/">
   <meta property="og:title" content="Action Firewall – Control what AI agents can do">
-  <meta property="og:description" content="Try four policy decisions in your browser, explore YAML blueprints, or run the local demo with a single binary.">
+  <meta property="og:description" content="Run the live console in your browser. Approve a refund, inspect the audit trail and replay a policy with synthetic data.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zhangx-byte.github.io/action-firewall/">
   <link rel="icon" href="./mark.svg" type="image/svg+xml">
@@ -55,7 +55,7 @@
           <h1>Control what<br><em>AI agents can do.</em></h1>
           <p>Action Firewall checks MCP and REST tool calls against deterministic rules before agents move money or change production data.</p>
           <div class="actions">
-            <a class="button primary" href="#quickstart">Get started <svg><use href="#arrow"/></svg></a>
+            <a class="button primary" href="./demo/">Try Live Demo <svg><use href="#arrow"/></svg></a>
             <a class="button" href="https://www.bilibili.com/video/BV1yjUVzUEAW/" target="_blank" rel="noopener noreferrer"><svg class="play"><use href="#play"/></svg>Watch demo</a>
           </div>
           <div class="fineprint"><span><svg><use href="#terminal"/></svg>Written in Go</span><i></i><a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE">Apache 2.0</a><i></i>Open source</div>
@@ -93,7 +93,7 @@
             <dl><dt>Reason</dt><dd id="reason">SELF_SERVICE_REFUND</dd><dt>Matched rules</dt><dd id="rules">refund-small-amount</dd></dl>
           </div>
         </div>
-        <p class="annotation">Results follow the v0.2.1 sample policy for a returned order worth ¥900. Priority runs from <strong>deny</strong> to <strong>quarantine</strong>, <strong>approve</strong>, then <strong>allow</strong>.</p>
+        <p class="annotation">Results follow the v0.2.1 sample policy for a returned order worth ¥900. Priority runs from <strong>deny</strong> to <strong>quarantine</strong>, <strong>approve</strong>, then <strong>allow</strong>. <a href="./demo/">Open the live console →</a></p>
       </div>
     </section>
     <section id="how" class="block">

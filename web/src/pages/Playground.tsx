@@ -1,6 +1,7 @@
 import { ArrowRight, Play, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { isLive } from '../live';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import { StatusBadge } from '../components/ui';
@@ -51,15 +52,15 @@ const SCENARIOS: Scenario[] = [
   {
     id: 'if_match_conflict',
     title: 'Concurrent Version Conflict (If-Match 409)',
-    tag: 'PENDING_APPROVAL',
-    description: 'Bumps the downstream order version to simulate concurrent modification before approval execution.',
-    nextLink: { to: '/inbox?state=PENDING_APPROVAL', label: 'Open in Inbox →' },
+    tag: 'FAILED',
+    description: 'Change the order version after the fact check. The downstream rejects the stale write with HTTP 409.',
+    nextLink: { to: '/audit', label: 'View Audit Trail' },
   },
   {
     id: 'downstream_timeout_unknown',
     title: 'Downstream Timeout → UNKNOWN',
     tag: 'UNKNOWN',
-    description: 'Simulates a 504 gateway timeout. Enters terminal UNKNOWN state and blocks automatic retry.',
+    description: 'Simulates a 504 gateway timeout. Enters UNKNOWN for manual reconciliation and blocks automatic retry.',
     nextLink: { to: '/inbox?state=UNKNOWN', label: 'Reconcile in Inbox →' },
   },
   {
@@ -88,9 +89,10 @@ const SCENARIOS: Scenario[] = [
 export function Playground() {
   const { token } = useAuth();
   const [busyId, setBusyId] = useState('');
-  const [results, setResults] = useState<Record<string, { status: number; data: unknown }>>({});
+  const [results, setResults] = useState<Record<string, { status: number; data: Record<string, unknown> }>>({});
   const [resetMsg, setResetMsg] = useState('');
 
+  const guided = results.pending_approval?.data;
   const runScenario = async (id: string) => {
     setBusyId(id);
     setResetMsg('');
@@ -125,7 +127,10 @@ export function Playground() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold tracking-tight text-slate-900">Demo Playground</h1>
-          <p className="text-xs text-slate-500">Every button sends a real request through /v1/actions/submit, CEL policy, MySQL CAS, and audit logging.</p>
+          <p className="mt-1 text-xs text-slate-500">
+            {isLive ? 'Synthetic data only. Everything runs in this tab and clears on refresh or after 20 minutes idle.'
+              : 'Run the demo scenarios through /v1/actions/submit with the configured policies and storage.'}
+          </p>
         </div>
         <button
           type="button"
@@ -134,7 +139,7 @@ export function Playground() {
           className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          <span>Reset Demo Backend</span>
+          <span>{isLive ? 'Reset demo' : 'Reset Demo Backend'}</span>
         </button>
       </div>
 
@@ -142,14 +147,38 @@ export function Playground() {
         <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-800">{resetMsg}</div>
       )}
 
+      {isLive && (
+        <section className="flex flex-wrap items-center justify-between gap-5 overflow-hidden rounded-xl bg-gradient-to-r from-slate-950 to-teal-950 p-6 text-white sm:px-8 sm:py-7">
+          <div className="max-w-2xl">
+            <p className="mb-2 text-[11px] font-semibold uppercase tracking-[0.16em] text-emerald-300">Start here · Approval walkthrough</p>
+            <h2 className="text-xl font-semibold tracking-tight sm:text-2xl">Would you approve a ¥680 refund?</h2>
+            <p className="mt-2 text-sm leading-relaxed text-slate-300">An agent requests more than the ¥500 limit. Send the request, review it in Action Inbox, then inspect the audit trail.</p>
+          </div>
+          {guided?.status === 'PENDING_APPROVAL' ? (
+            <Link to={'/inbox?state=PENDING_APPROVAL&action_id=' + encodeURIComponent(String(guided.action_id))}
+              className="inline-flex items-center gap-3 rounded-lg bg-emerald-300 px-5 py-3 text-sm font-semibold text-slate-950 hover:bg-emerald-200">
+              Open in Inbox <ArrowRight className="h-4 w-4" />
+            </Link>
+          ) : (
+            <button disabled={!!busyId} onClick={() => void runScenario('pending_approval')}
+              className="inline-flex items-center gap-3 rounded-lg bg-emerald-300 px-5 py-3 text-sm font-semibold text-slate-950 hover:bg-emerald-200 disabled:opacity-50">
+              Request ¥680 refund <ArrowRight className="h-4 w-4" />
+            </button>
+          )}
+          {guided && <p className="w-full break-words border-t border-white/15 pt-3 text-sm text-emerald-200" role="status">
+            {guided.status === 'PENDING_APPROVAL' ? 'Pending approval · The order is on hold until finance reviews it.'
+              : String(guided.error || guided.failure_reason || guided.status) + ' · Reset the demo to try this order again.'}
+          </p>}
+        </section>
+      )}
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
         {SCENARIOS.map((s) => {
           const result = results[s.id];
           return (
-            <div key={s.id} className="flex flex-col rounded-lg border border-border bg-white p-4 shadow-sm">
-              <div className="flex items-start justify-between gap-2">
+            <div key={s.id} data-scenario={s.id} className="flex min-w-0 flex-col rounded-lg border border-border bg-white p-4 shadow-sm">
+              <div className="flex items-start justify-between gap-3">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-sm font-semibold text-slate-900">{s.title}</h2>
                     <StatusBadge value={s.tag} />
                   </div>
@@ -168,18 +197,19 @@ export function Playground() {
 
               {result && (
                 <div className="mt-3 space-y-2">
-                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-500">
+                  <div className="flex flex-wrap gap-2 items-center justify-between text-[11px] font-mono text-slate-500">
                     <span>HTTP {result.status}</span>
-                    {s.nextLink && (
+                    {s.nextLink && typeof result.data.action_id === 'string' && (
                       <Link
-                        to={s.nextLink.to}
+                        to={s.nextLink.to + (s.nextLink.to.includes('?') ? '&' : '?') + 'action_id=' + encodeURIComponent(result.data.action_id)}
                         className="inline-flex items-center gap-1 font-sans font-medium text-indigo-600 hover:text-indigo-800"
                       >
-                        <span>{s.nextLink.label}</span>
+                        <span>{s.nextLink.label.replace(' →', '')}</span>
                         <ArrowRight className="h-3 w-3" />
                       </Link>
                     )}
                   </div>
+                  {typeof result.data.status === 'string' && <StatusBadge value={result.data.status} />}
                   <pre className="max-h-48 overflow-auto rounded-md border border-border bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700">
                     {JSON.stringify(result.data, null, 2)}
                   </pre>

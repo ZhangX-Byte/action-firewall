@@ -1,7 +1,8 @@
 import { ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
-import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './AuthContext';
+import { isLive } from './live';
 import { Layout } from './components/Layout';
 import { Audit } from './pages/Audit';
 import { Inbox } from './pages/Inbox';
@@ -90,6 +91,12 @@ function AppRoutes() {
       </div>
     );
   }
+  if (!meta && isLive) return (
+    <div className="mx-auto max-w-lg p-8">
+      <p>Could not start this demo session.</p>
+      <button className="underline" onClick={() => location.reload()}>Restart demo</button>
+    </div>
+  );
   if (!meta) return <LoginScreen />;
 
   return (
@@ -107,11 +114,12 @@ function AppRoutes() {
 }
 
 export default function App() {
+  const Router = isLive ? HashRouter : BrowserRouter;
   return (
     <AuthProvider>
-      <BrowserRouter>
+      <Router>
         <AppRoutes />
-      </BrowserRouter>
+      </Router>
     </AuthProvider>
   );
 }

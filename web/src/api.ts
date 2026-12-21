@@ -1,3 +1,4 @@
+import { isLive, liveRequest } from './live';
 import type {
   ActivePolicy,
   AuditEvent,
@@ -20,9 +21,13 @@ export class ApiError extends Error {
   }
 }
 
+const transport = isLive ? liveRequest : fetch;
+let tabToken = '';
+
 const TOKEN_STORAGE_KEY = 'af_console_bearer_token';
 
 export function getStoredToken(): string {
+  if (isLive) return tabToken;
   try {
     return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
   } catch {
@@ -31,6 +36,10 @@ export function getStoredToken(): string {
 }
 
 export function setStoredToken(token: string): void {
+  if (isLive) {
+    tabToken = token;
+    return;
+  }
   try {
     if (token) {
       sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
@@ -50,7 +59,7 @@ async function request<T>(path: string, token: string, init: RequestInit = {}): 
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(path, { ...init, headers });
+  const res = await transport(path, { ...init, headers });
   const text = await res.text();
   let data: unknown = null;
   if (text) {
@@ -140,7 +149,7 @@ export const api = {
     if (params.actor_id) q.set('actor_id', params.actor_id);
     if (params.tool) q.set('tool', params.tool);
     if (params.decision) q.set('decision', params.decision);
-    const res = await fetch(`/api/v1/audit/export?${q.toString()}`, {
+    const res = await transport(`/api/v1/audit/export?${q.toString()}`, {
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!res.ok) throw new ApiError(res.status, `Export failed (HTTP ${res.status})`);

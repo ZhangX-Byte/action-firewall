@@ -128,8 +128,8 @@ dd{font-family:var(--mono);color:#c9d8dd;white-space:pre-line;overflow-wrap:anyw
 .modes button[aria-pressed=true]:after{position:absolute;bottom:-1px;left:0;right:0;content:"";height:2px;background:currentColor}
 pre{font:14px/2 var(--mono);padding:26px;white-space:pre-wrap;overflow-wrap:anywhere;color:#d4f8ed;background:#080e10;border-block:1px solid var(--line)}
 .command p{padding:16px 24px}
-.command a,.downloads a{color:var(--mint)}
-.command a:hover,.downloads a:hover{text-decoration:underline}
+.annotation a,.command a,.downloads a{color:var(--mint)}
+.annotation a:hover,.command a:hover,.downloads a:hover{text-decoration:underline}
 .downloads{gap:28px;margin-top:30px;flex-wrap:wrap;font-size:14px}
 .downloads a,footer a{gap:7px}
 footer{border-top:1px solid var(--line)}

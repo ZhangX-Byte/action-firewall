@@ -78,6 +78,10 @@ export function Policies() {
 
   const onFileUpload = async (file?: File) => {
     if (!file) return;
+    if (file.size > 1 << 20) {
+      setValidation({ valid: false, message: 'Choose a JSONL file smaller than 1 MiB.' });
+      return;
+    }
     const text = await file.text();
     setUploadedJSONL(text);
     setUploadName(file.name);
@@ -94,7 +98,7 @@ export function Policies() {
           <select
             value={selectedTool}
             onChange={(e) => onSelectTool(e.target.value)}
-            className="rounded-md border border-border bg-white px-3 py-1.5 font-mono text-xs text-slate-800"
+            className="max-w-full rounded-md border border-border bg-white px-3 py-1.5 font-mono text-xs text-slate-800"
           >
             {policies.map((p) => (
               <option key={p.tool} value={p.tool}>
@@ -145,7 +149,7 @@ export function Policies() {
         <section className="flex flex-col rounded-lg border border-border bg-white shadow-sm overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-slate-50/70 px-4 py-2.5">
             <span className="text-xs font-semibold text-slate-800">Visual Replay Diff</span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <select
                 value={uploadedJSONL ? 'upload' : fixtureName}
                 onChange={(e) => {
@@ -153,7 +157,7 @@ export function Policies() {
                   setUploadName('');
                   setFixtureName(e.target.value);
                 }}
-                className="rounded border border-border bg-white px-2 py-1 text-[11px] text-slate-700"
+                className="max-w-full rounded border border-border bg-white px-2 py-1 text-[11px] text-slate-700"
               >
                 <option value={selectedTool || 'refund_order'}>Built-in: {selectedTool || 'refund_order'}</option>
                 {uploadedJSONL && <option value="upload">File: {uploadName}</option>}

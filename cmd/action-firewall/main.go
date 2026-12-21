@@ -30,13 +30,6 @@ const usage = `Usage: action-firewall demo|serve|eval|bench|replay|version [flag
   replay   Compare two policy files on offline JSONL fixtures (-policy, -compare, -output).
   version  Print Action Firewall build version information.`
 
-func main() {
-	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-}
-
 func run(args []string, stdin io.Reader, out io.Writer) error {
 	if len(args) == 0 || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprintln(out, usage)

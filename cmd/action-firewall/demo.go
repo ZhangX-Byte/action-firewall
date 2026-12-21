@@ -159,14 +159,6 @@ type demoRuntime struct {
 //     against all normal requests without re-entrant RLocking on internal
 //     Playground dispatch.
 func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
-	idemHex, err := randomBytesHex(32)
-	if err != nil {
-		return nil, err
-	}
-	approvalHex, err := randomBytesHex(32)
-	if err != nil {
-		return nil, err
-	}
 	credHex, err := randomBytesHex(32)
 	if err != nil {
 		return nil, err
@@ -220,18 +212,47 @@ func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
 			_ = os.RemoveAll(tempDir)
 		}
 	}
-	backendURL := "http://" + backendLn.Addr().String()
+	uiHandler, err := webui.Handler()
+	if err != nil {
+		cleanup()
+		return nil, fmt.Errorf("init web ui: %w", err)
+	}
 
-	// Strictly use isolated local demo identities (ignore production token env vars).
-	callerTokens, approverTokens, demoRoles := newDemoTokenMaps()
-	callerAuth, err := identity.NewStaticAPIKeys(callerTokens)
+	rt, err := assembleDemo("http://"+backendLn.Addr().String(), factToken, credHex, auditMgr, api.Options{
+		UI: uiHandler, AuditPath: resolvedAudit,
+	})
 	if err != nil {
 		cleanup()
 		return nil, err
 	}
+	rt.close = cleanup
+	return rt, nil
+}
+
+type demoAudit interface {
+	audit.Sink
+	Reset() error
+}
+
+// assembleDemo wires both the standalone and per-tab browser demos to the
+// same policies, approval pipeline, memory store and reset boundary.
+func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opts api.Options) (*demoRuntime, error) {
+	idemHex, err := randomBytesHex(32)
+	if err != nil {
+		return nil, err
+	}
+	approvalHex, err := randomBytesHex(32)
+	if err != nil {
+		return nil, err
+	}
+	// Strictly use isolated local demo identities (ignore production token env vars).
+	callerTokens, approverTokens, demoRoles := newDemoTokenMaps()
+	callerAuth, err := identity.NewStaticAPIKeys(callerTokens)
+	if err != nil {
+		return nil, err
+	}
 	approverAuth, err := identity.NewStaticApproverTokens(approverTokens)
 	if err != nil {
-		cleanup()
 		return nil, err
 	}
 
@@ -246,18 +267,15 @@ func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
 		FactMaxAge:        2 * time.Minute,
 	})
 	if err != nil {
-		cleanup()
 		return nil, err
 	}
 
 	factEndpoint := backendURL + "/facts"
 	execEndpoint := backendURL + "/execute"
 	if err := registerEmbeddedRefund(svc, factEndpoint, factToken, execEndpoint); err != nil {
-		cleanup()
 		return nil, err
 	}
 	if err := registerDemoSettlement(svc, factEndpoint, factToken, execEndpoint); err != nil {
-		cleanup()
 		return nil, err
 	}
 
@@ -276,31 +294,21 @@ func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
 		},
 	}
 
-	uiHandler, err := webui.Handler()
-	if err != nil {
-		cleanup()
-		return nil, fmt.Errorf("init web ui: %w", err)
-	}
-
 	apiVer := api.Version
 	if version != "" && version != "dev" {
 		apiVer = strings.TrimPrefix(version, "v")
 	}
-	apiServer, err = api.New(api.Options{
-		Service:      svc,
-		CallerAuth:   callerAuth,
-		ApproverAuth: approverAuth,
-		AuditPath:    resolvedAudit,
-		Version:      apiVer,
-		StorageMode:  "memory",
-		DemoMode:     true,
-		Demo:         demoHandler,
-		UI:           uiHandler,
-		Readiness:    func(context.Context) error { return nil },
-		Fixtures:     loadBuiltinFixture,
-	})
+	opts.Service = svc
+	opts.CallerAuth = callerAuth
+	opts.ApproverAuth = approverAuth
+	opts.Version = apiVer
+	opts.StorageMode = "memory"
+	opts.DemoMode = true
+	opts.Demo = demoHandler
+	opts.Readiness = func(context.Context) error { return nil }
+	opts.Fixtures = loadBuiltinFixture
+	apiServer, err = api.New(opts)
 	if err != nil {
-		cleanup()
 		return nil, err
 	}
 
@@ -324,13 +332,12 @@ func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
 
 	return &demoRuntime{
 		handler:    guardedHandler,
-		auditPath:  resolvedAudit,
+		auditPath:  opts.AuditPath,
 		apiVersion: apiVer,
 		backendURL: backendURL,
 		factToken:  factToken,
 		store:      memStore,
 		svc:        svc,
-		close:      cleanup,
 	}, nil
 }
 
