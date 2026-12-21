@@ -34,8 +34,16 @@ export function Layout() {
               </div>
               <span className="text-sm font-semibold tracking-tight text-slate-900">Action Firewall</span>
               <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                v{meta?.version || '0.2.0'}
+                v{meta?.version || '0.2.1'}
               </span>
+              {meta?.storage_mode === 'memory' && (
+                <span
+                  title="Local in-memory trial mode — no Docker/MySQL required, not for production"
+                  className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] font-medium text-amber-800"
+                >
+                  In-Memory Demo
+                </span>
+              )}
             </div>
 
             <nav className="hidden md:flex items-center gap-1">

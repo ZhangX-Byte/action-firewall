@@ -42,6 +42,7 @@ export interface PolicyMeta {
 export interface MetaResponse {
   version: string;
   demo_mode: boolean;
+  storage_mode?: 'memory' | 'mysql';
   approver: ApproverIdentity;
   policies: PolicyMeta[];
   demo_roles?: DemoRole[];

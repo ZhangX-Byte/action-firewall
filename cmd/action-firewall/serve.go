@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	actionfirewall "action-firewall"
 	"action-firewall/internal/api"
 	"action-firewall/internal/audit"
 	"action-firewall/internal/envelope"
@@ -207,6 +208,7 @@ func runServe(args []string, out io.Writer) error {
 		CallerAuth:    callerAuth,
 		ApproverAuth:  approverAuth,
 		AuditPath:     cfg.AuditPath,
+		StorageMode:   "mysql",
 		DemoMode:      cfg.DemoMode,
 		Demo:          demoHandler,
 		AllowedOrigin: cfg.AllowedOrigin,
@@ -392,12 +394,59 @@ const demoSettlementFixturesJSONL = `{"case":"partial-allow","envelope":{"contra
 func loadBuiltinFixture(name string) ([]byte, error) {
 	switch name {
 	case "refund_order", "refund":
-		return os.ReadFile("examples/refund-demo/cases.jsonl")
+		if data, err := os.ReadFile("examples/refund-demo/cases.jsonl"); err == nil {
+			return data, nil
+		}
+		return actionfirewall.DefaultAssets.ReadFile("examples/refund-demo/cases.jsonl")
 	case "settle_payee_balance", "settlement":
 		return []byte(demoSettlementFixturesJSONL), nil
 	default:
 		return nil, fmt.Errorf("no built-in fixture registered for %q", name)
 	}
+}
+
+// newDemoTokenMaps constructs isolated local demo identities without reading
+// any production caller/approver environment variables.
+func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole) {
+	const (
+		tokAlice    = "demo-caller-alice-token-01"
+		tokFreq     = "demo-caller-freq-token-012"
+		tokFinance  = "demo-approver-finance-0123"
+		tokSecurity = "demo-approver-security-012"
+		tokAdmin    = "demo-approver-admin-012345"
+		tokSettle   = "demo-caller-settle-token-1"
+	)
+	callers := map[string]identity.Binding{
+		tokAlice: {
+			TenantID: "demo", Actor: envelope.Principal{Type: "user", ID: "user_alice"},
+			Agent: &envelope.Principal{Type: "agent", ID: "support-agent"},
+		},
+		tokFreq: {
+			TenantID: "demo", Actor: envelope.Principal{Type: "user", ID: "user_freq"},
+			Agent: &envelope.Principal{Type: "agent", ID: "support-agent"},
+		},
+		tokSettle: {
+			TenantID: "demo", Actor: envelope.Principal{Type: "user", ID: "finance_ops"},
+			Agent: &envelope.Principal{Type: "agent", ID: "settlement-agent"},
+		},
+	}
+	approvers := map[string]identity.ApproverIdentity{
+		tokFinance: {
+			ApproverID: "finance_reviewer", TenantID: "demo", AllowedRoutes: []string{"finance"},
+		},
+		tokSecurity: {
+			ApproverID: "security_reviewer", TenantID: "demo", AllowedRoutes: []string{"security", "quarantine"},
+		},
+		tokAdmin: {
+			ApproverID: "platform_admin", TenantID: "demo", AllowedRoutes: []string{"*"}, CanManage: true,
+		},
+	}
+	roles := []api.DemoRole{
+		{ID: "finance_reviewer", Label: "Finance Approver", Kind: "approver", TenantID: "demo", AllowedRoutes: []string{"finance"}, Token: tokFinance, Description: "Approves finance route only"},
+		{ID: "security_reviewer", Label: "Security Approver", Kind: "approver", TenantID: "demo", AllowedRoutes: []string{"security", "quarantine"}, Token: tokSecurity, Description: "Approves security & quarantine reviews"},
+		{ID: "platform_admin", Label: "Platform Admin", Kind: "approver", TenantID: "demo", AllowedRoutes: []string{"*"}, Token: tokAdmin, Description: "Full demo admin (all routes, UNKNOWN reconciliation, quarantine review)"},
+	}
+	return callers, approvers, roles
 }
 
 func loadTokenMaps(demoMode bool) (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole, error) {
@@ -416,44 +465,14 @@ func loadTokenMaps(demoMode bool) (map[string]identity.Binding, map[string]ident
 		}
 	}
 	if demoMode {
-		const (
-			tokAlice    = "demo-caller-alice-token-01"
-			tokFreq     = "demo-caller-freq-token-012"
-			tokFinance  = "demo-approver-finance-0123"
-			tokSecurity = "demo-approver-security-012"
-			tokAdmin    = "demo-approver-admin-012345"
-			tokSettle   = "demo-caller-settle-token-1"
-		)
+		demoCallers, demoApprovers, demoRoles := newDemoTokenMaps()
 		if len(callers) == 0 {
-			callers[tokAlice] = identity.Binding{
-				TenantID: "demo", Actor: envelope.Principal{Type: "user", ID: "user_alice"},
-				Agent: &envelope.Principal{Type: "agent", ID: "support-agent"},
-			}
-			callers[tokFreq] = identity.Binding{
-				TenantID: "demo", Actor: envelope.Principal{Type: "user", ID: "user_freq"},
-				Agent: &envelope.Principal{Type: "agent", ID: "support-agent"},
-			}
-			callers[tokSettle] = identity.Binding{
-				TenantID: "demo", Actor: envelope.Principal{Type: "user", ID: "finance_ops"},
-				Agent: &envelope.Principal{Type: "agent", ID: "settlement-agent"},
-			}
+			callers = demoCallers
 		}
 		if len(approvers) == 0 {
-			approvers[tokFinance] = identity.ApproverIdentity{
-				ApproverID: "finance_reviewer", TenantID: "demo", AllowedRoutes: []string{"finance"},
-			}
-			approvers[tokSecurity] = identity.ApproverIdentity{
-				ApproverID: "security_reviewer", TenantID: "demo", AllowedRoutes: []string{"security", "quarantine"},
-			}
-			approvers[tokAdmin] = identity.ApproverIdentity{
-				ApproverID: "platform_admin", TenantID: "demo", AllowedRoutes: []string{"*"}, CanManage: true,
-			}
+			approvers = demoApprovers
 		}
-		roles = []api.DemoRole{
-			{ID: "finance_reviewer", Label: "Finance Approver", Kind: "approver", TenantID: "demo", AllowedRoutes: []string{"finance"}, Token: tokFinance, Description: "Approves finance route only"},
-			{ID: "security_reviewer", Label: "Security Approver", Kind: "approver", TenantID: "demo", AllowedRoutes: []string{"security", "quarantine"}, Token: tokSecurity, Description: "Approves security & quarantine reviews"},
-			{ID: "platform_admin", Label: "Platform Admin", Kind: "approver", TenantID: "demo", AllowedRoutes: []string{"*"}, Token: tokAdmin, Description: "Full demo admin (all routes, UNKNOWN reconciliation, quarantine review)"},
-		}
+		roles = demoRoles
 	}
 	if len(callers) == 0 || len(approvers) == 0 {
 		return nil, nil, nil, errors.New("caller and approver token maps must be configured (or enable ACTION_FIREWALL_DEMO_MODE=true)")
@@ -466,6 +485,7 @@ type httpDemoHandler struct {
 	roles      []api.DemoRole
 	client     *http.Client
 	selfHandle func() http.Handler
+	onReset    func() error
 }
 
 func (d *httpDemoHandler) Roles() []api.DemoRole {
@@ -500,6 +520,11 @@ func (d *httpDemoHandler) Reset(ctx context.Context) (any, error) {
 	defer res.Body.Close()
 	if res.StatusCode/100 != 2 {
 		return nil, fmt.Errorf("demo backend reset returned HTTP %d", res.StatusCode)
+	}
+	if d.onReset != nil {
+		if err := d.onReset(); err != nil {
+			return nil, err
+		}
 	}
 	return map[string]any{"status": "reset"}, nil
 }

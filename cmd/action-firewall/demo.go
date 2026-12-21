@@ -1,0 +1,402 @@
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	actionfirewall "action-firewall"
+	"action-firewall/internal/api"
+	"action-firewall/internal/audit"
+	"action-firewall/internal/demobackend"
+	"action-firewall/internal/envelope"
+	"action-firewall/internal/executor"
+	"action-firewall/internal/facts"
+	"action-firewall/internal/firewall"
+	"action-firewall/internal/identity"
+	"action-firewall/internal/policy"
+	"action-firewall/internal/staging"
+	"action-firewall/internal/storage/memory"
+	"action-firewall/internal/webui"
+)
+
+func isLoopbackAddr(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
+func randomBytesHex(n int) (string, error) {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+type resettableAuditFile struct {
+	mu     sync.Mutex
+	path   string
+	writer *audit.Writer
+	closer func() error
+}
+
+func newResettableAuditFile(path string) (*resettableAuditFile, error) {
+	w, c, err := audit.NewFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return &resettableAuditFile{path: path, writer: w, closer: c}, nil
+}
+
+func (r *resettableAuditFile) Append(ev audit.Event) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.writer == nil {
+		return errors.New("audit file is closed")
+	}
+	return r.writer.Append(ev)
+}
+
+func (r *resettableAuditFile) Reset() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closer != nil {
+		_ = r.closer()
+		r.closer = nil
+	}
+	if err := os.WriteFile(r.path, nil, 0o600); err != nil {
+		return fmt.Errorf("truncate demo audit file: %w", err)
+	}
+	w, c, err := audit.NewFile(r.path)
+	if err != nil {
+		return err
+	}
+	r.writer = w
+	r.closer = c
+	return nil
+}
+
+func (r *resettableAuditFile) Close() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.closer != nil {
+		err := r.closer()
+		r.closer = nil
+		r.writer = nil
+		return err
+	}
+	return nil
+}
+
+func registerEmbeddedRefund(svc *firewall.Service, factEndpoint, factToken, execEndpoint string) error {
+	defBytes, err := actionfirewall.DefaultAssets.ReadFile("examples/refund-demo/action-definition.yaml")
+	if err != nil {
+		return fmt.Errorf("read embedded action definition: %w", err)
+	}
+	def, err := envelope.LoadActionDefinition(defBytes, staging.IsKnownCounter)
+	if err != nil {
+		return fmt.Errorf("parse embedded action definition: %w", err)
+	}
+	polBytes, err := actionfirewall.DefaultAssets.ReadFile("policies/refund.yaml")
+	if err != nil {
+		return fmt.Errorf("read embedded refund policy: %w", err)
+	}
+	engine, err := policy.Compile(polBytes, def)
+	if err != nil {
+		return fmt.Errorf("compile embedded refund policy: %w", err)
+	}
+	return svc.RegisterAction(firewall.ActionRegistration{
+		Engine:     engine,
+		PolicyPath: "embedded:policies/refund.yaml",
+		PolicyYAML: polBytes,
+		Facts: facts.HTTPProvider{
+			Endpoint: factEndpoint,
+			Token:    factToken,
+			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
+		},
+		Executor: executor.HTTPExecutor{
+			Endpoint: execEndpoint,
+		},
+	})
+}
+
+type demoRuntime struct {
+	handler    http.Handler
+	auditPath  string
+	apiVersion string
+	backendURL string
+	factToken  string
+	store      *memory.Store
+	svc        *firewall.Service
+	close      func()
+}
+
+// buildDemoRuntime constructs the complete standalone in-memory demo runtime:
+//   - isolated demo-only token maps (never reads ACTION_FIREWALL_*_TOKENS env vars)
+//   - loopback HTTP demobackend on 127.0.0.1:0
+//   - outermost sync.RWMutex serializing POST /api/v1/demo/reset exclusively
+//     against all normal requests without re-entrant RLocking on internal
+//     Playground dispatch.
+func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
+	idemHex, err := randomBytesHex(32)
+	if err != nil {
+		return nil, err
+	}
+	approvalHex, err := randomBytesHex(32)
+	if err != nil {
+		return nil, err
+	}
+	credHex, err := randomBytesHex(32)
+	if err != nil {
+		return nil, err
+	}
+	factToken, err := randomBytesHex(16)
+	if err != nil {
+		return nil, err
+	}
+
+	resolvedAudit := strings.TrimSpace(auditPath)
+	var tempDir string
+	if resolvedAudit == "" {
+		tempDir, err = os.MkdirTemp("", "action-firewall-demo-*")
+		if err != nil {
+			return nil, fmt.Errorf("create temp demo dir: %w", err)
+		}
+		resolvedAudit = filepath.Join(tempDir, "audit.jsonl")
+	}
+	auditMgr, err := newResettableAuditFile(resolvedAudit)
+	if err != nil {
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
+		}
+		return nil, fmt.Errorf("open demo audit log: %w", err)
+	}
+
+	backend := demobackend.New(factToken, []byte(credHex))
+	backendLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		_ = auditMgr.Close()
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
+		}
+		return nil, fmt.Errorf("listen demo backend: %w", err)
+	}
+	backendSrv := &http.Server{
+		Handler:           backend.Handler(),
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		if err := backendSrv.Serve(backendLn); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("demo backend error", "error", err)
+		}
+	}()
+	cleanup := func() {
+		shutCtx, shutCancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer shutCancel()
+		_ = backendSrv.Shutdown(shutCtx)
+		_ = auditMgr.Close()
+		if tempDir != "" {
+			_ = os.RemoveAll(tempDir)
+		}
+	}
+	backendURL := "http://" + backendLn.Addr().String()
+
+	// Strictly use isolated local demo identities (ignore production token env vars).
+	callerTokens, approverTokens, demoRoles := newDemoTokenMaps()
+	callerAuth, err := identity.NewStaticAPIKeys(callerTokens)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+	approverAuth, err := identity.NewStaticApproverTokens(approverTokens)
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	memStore := memory.New()
+	svc, err := firewall.New(firewall.Config{
+		Store:             memStore,
+		Audit:             auditMgr,
+		IdempotencySecret: []byte(idemHex),
+		ApprovalSecret:    []byte(approvalHex),
+		CredentialSecret:  []byte(credHex),
+		ExecutorID:        "action-firewall-demo",
+		FactMaxAge:        2 * time.Minute,
+	})
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	factEndpoint := backendURL + "/facts"
+	execEndpoint := backendURL + "/execute"
+	if err := registerEmbeddedRefund(svc, factEndpoint, factToken, execEndpoint); err != nil {
+		cleanup()
+		return nil, err
+	}
+	if err := registerDemoSettlement(svc, factEndpoint, factToken, execEndpoint); err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	var apiServer *api.Server
+	demoHandler := &httpDemoHandler{
+		backendURL: backendURL,
+		roles:      demoRoles,
+		client:     &http.Client{Timeout: 10 * time.Second},
+		// Internal Playground dispatch calls the raw apiServer.Handler()
+		// directly so we NEVER acquire lifecycleMu.RLock() re-entrantly.
+		selfHandle: func() http.Handler { return apiServer.Handler() },
+		onReset: func() error {
+			memStore.Reset()
+			svc.ResetEvalStats("demo")
+			return auditMgr.Reset()
+		},
+	}
+
+	uiHandler, err := webui.Handler()
+	if err != nil {
+		cleanup()
+		return nil, fmt.Errorf("init web ui: %w", err)
+	}
+
+	apiVer := api.Version
+	if version != "" && version != "dev" {
+		apiVer = strings.TrimPrefix(version, "v")
+	}
+	apiServer, err = api.New(api.Options{
+		Service:      svc,
+		CallerAuth:   callerAuth,
+		ApproverAuth: approverAuth,
+		AuditPath:    resolvedAudit,
+		Version:      apiVer,
+		StorageMode:  "memory",
+		DemoMode:     true,
+		Demo:         demoHandler,
+		UI:           uiHandler,
+		Readiness:    func(context.Context) error { return nil },
+		Fixtures:     loadBuiltinFixture,
+	})
+	if err != nil {
+		cleanup()
+		return nil, err
+	}
+
+	// Outermost lifecycle RWMutex:
+	// - Normal business, audit, stats, and Playground trigger requests hold RLock once.
+	// - POST /api/v1/demo/reset holds exclusive Lock, draining all in-flight actions
+	//   before atomically resetting demobackend, memory store, audit log, and eval stats.
+	var lifecycleMu sync.RWMutex
+	rawHandler := apiServer.Handler()
+	guardedHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/api/v1/demo/reset" {
+			lifecycleMu.Lock()
+			defer lifecycleMu.Unlock()
+			rawHandler.ServeHTTP(w, r)
+			return
+		}
+		lifecycleMu.RLock()
+		defer lifecycleMu.RUnlock()
+		rawHandler.ServeHTTP(w, r)
+	})
+
+	return &demoRuntime{
+		handler:    guardedHandler,
+		auditPath:  resolvedAudit,
+		apiVersion: apiVer,
+		backendURL: backendURL,
+		factToken:  factToken,
+		store:      memStore,
+		svc:        svc,
+		close:      cleanup,
+	}, nil
+}
+
+func runDemo(args []string, out io.Writer) error {
+	flags := flag.NewFlagSet("demo", flag.ContinueOnError)
+	addr := flags.String("addr", "127.0.0.1:8080", "HTTP listen address (must be loopback unless --allow-remote is set)")
+	allowRemote := flags.Bool("allow-remote", false, "allow binding demo mode to a non-loopback address (NOT recommended)")
+	auditPath := flags.String("audit-path", "", "optional JSONL audit log path (defaults to a temporary file removed on exit)")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
+		return err
+	}
+
+	listenAddr := strings.TrimSpace(*addr)
+	if listenAddr == "" {
+		listenAddr = "127.0.0.1:8080"
+	}
+	if !isLoopbackAddr(listenAddr) {
+		if !*allowRemote {
+			return fmt.Errorf("refusing to bind demo mode to non-loopback address %q (pass --allow-remote to override)", listenAddr)
+		}
+		fmt.Fprintf(out, "WARNING: binding in-memory demo mode to non-loopback address %q. Demo mode is NOT for production!\n", listenAddr)
+	}
+
+	rt, err := buildDemoRuntime(*auditPath)
+	if err != nil {
+		return err
+	}
+	defer rt.close()
+
+	ln, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return fmt.Errorf("listen %s: %w", listenAddr, err)
+	}
+	httpSrv := &http.Server{
+		Handler:           rt.handler,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer cancel()
+
+	actualURL := "http://" + ln.Addr().String()
+	fmt.Fprintf(out, "\n")
+	fmt.Fprintf(out, "  Action Firewall %s\n", rt.apiVersion)
+	fmt.Fprintf(out, "  In-memory trial mode — no Docker/MySQL required, not for production\n")
+	fmt.Fprintf(out, "\n")
+	fmt.Fprintf(out, "  Web UI:     %s\n", actualURL)
+	fmt.Fprintf(out, "  MCP HTTP:   %s/mcp\n", actualURL)
+	fmt.Fprintf(out, "  REST API:   %s/v1/actions/submit\n", actualURL)
+	fmt.Fprintf(out, "  Audit Log:  %s\n", rt.auditPath)
+	fmt.Fprintf(out, "\n")
+	fmt.Fprintf(out, "  Click \"Enter Demo Mode\" in the Web UI to explore.\n")
+	fmt.Fprintf(out, "  Press Ctrl+C to stop and clean up temporary state.\n\n")
+
+	go func() {
+		if err := httpSrv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Error("demo server error", "error", err)
+			cancel()
+		}
+	}()
+
+	<-ctx.Done()
+	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer shutdownCancel()
+	return httpSrv.Shutdown(shutdownCtx)
+}

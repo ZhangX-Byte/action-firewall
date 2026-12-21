@@ -16,11 +16,19 @@ import (
 	"action-firewall/internal/staging"
 )
 
-const usage = `Usage: action-firewall eval|bench|replay|serve [flags]
-  eval    Evaluate offline JSONL fixtures (-definition, -policy, -input, -case).
-  bench   Measure policy compilation and warm evaluations (-n 10000).
-  replay  Compare two policy files on offline JSONL fixtures (-policy, -compare, -output).
-  serve   Run the Action Firewall HTTP daemon (/healthz, /readyz, /mcp, /v1/actions/submit, /api/v1/*).`
+var (
+	version   = "dev"
+	commit    = "none"
+	buildDate = "unknown"
+)
+
+const usage = `Usage: action-firewall demo|serve|eval|bench|replay|version [flags]
+  demo     Run the zero-dependency in-memory trial mode (no Docker/MySQL required, not for production).
+  serve    Run the Action Firewall HTTP daemon backed by MySQL 8.4 (/healthz, /readyz, /mcp, /v1/actions/submit, /api/v1/*).
+  eval     Evaluate offline JSONL fixtures (-definition, -policy, -input, -case).
+  bench    Measure policy compilation and warm evaluations (-n 10000).
+  replay   Compare two policy files on offline JSONL fixtures (-policy, -compare, -output).
+  version  Print Action Firewall build version information.`
 
 func main() {
 	if err := run(os.Args[1:], os.Stdin, os.Stdout); err != nil {
@@ -35,7 +43,13 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		return nil
 	}
 	cmd := args[0]
-	if cmd == "serve" {
+	switch cmd {
+	case "version":
+		fmt.Fprintf(out, "action-firewall %s (commit: %s, built: %s)\n", version, commit, buildDate)
+		return nil
+	case "demo":
+		return runDemo(args[1:], out)
+	case "serve":
 		return runServe(args[1:], out)
 	}
 	if cmd != "eval" && cmd != "bench" && cmd != "replay" {

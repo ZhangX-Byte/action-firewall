@@ -28,7 +28,7 @@ import (
 	"action-firewall/internal/storage/mysql"
 )
 
-const Version = "0.2.0"
+const Version = "0.2.1"
 
 // DemoRole describes a selectable demo identity surfaced only when demo_mode=true.
 type DemoRole struct {
@@ -58,6 +58,8 @@ type Options struct {
 	CallerAuth    identity.Authenticator
 	ApproverAuth  identity.ApproverAuthenticator
 	AuditPath     string
+	Version       string
+	StorageMode   string // "mysql" (default) or "memory"
 	DemoMode      bool
 	Demo          DemoHandler
 	Readiness     func(context.Context) error
@@ -151,8 +153,22 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
+func (s *Server) storageMode() string {
+	if s.opts.StorageMode == "memory" {
+		return "memory"
+	}
+	return "mysql"
+}
+
+func (s *Server) version() string {
+	if s.opts.Version != "" {
+		return s.opts.Version
+	}
+	return Version
+}
+
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": Version})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": s.version()})
 }
 
 func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
@@ -166,7 +182,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "version": Version})
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "version": s.version()})
 }
 
 // ---------------------------------------------------------------------------
@@ -291,10 +307,11 @@ func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request, approver ide
 		})
 	}
 	resp := map[string]any{
-		"version":   Version,
-		"demo_mode": s.opts.DemoMode,
-		"approver":  approver,
-		"policies":  policies,
+		"version":      s.version(),
+		"demo_mode":    s.opts.DemoMode,
+		"storage_mode": s.storageMode(),
+		"approver":     approver,
+		"policies":     policies,
 	}
 	if s.opts.DemoMode && s.opts.Demo != nil {
 		roles := s.opts.Demo.Roles()

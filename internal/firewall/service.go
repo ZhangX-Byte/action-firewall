@@ -240,6 +240,19 @@ func (s *Service) recordEval(tenantID string, decision policy.Decision, dur time
 	}
 }
 
+// ResetEvalStats clears in-memory policy evaluation counts and latency samples
+// for a single tenant (or all tenants when tenantID is empty). Used by demo
+// mode reset so stats stay synchronized with cleared intent state.
+func (s *Service) ResetEvalStats(tenantID string) {
+	s.statsMu.Lock()
+	defer s.statsMu.Unlock()
+	if tenantID == "" {
+		s.evalByTenant = make(map[string]*tenantEvalStats)
+		return
+	}
+	delete(s.evalByTenant, tenantID)
+}
+
 // EvalStats returns tenant-isolated evaluation metrics so tenant A can never
 // observe tenant B's activity.
 func (s *Service) EvalStats(tenantID string) EvalStats {

@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+jobs:
+  frontend:
+    name: Frontend (typecheck & build)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web/package-lock.json
+
+      - name: Install, typecheck, and build
+        working-directory: web
+        run: |
+          npm ci --no-audit --no-fund
+          npm run typecheck
+          npm run build
+
+  go-mysql:
+    name: Go & MySQL 8.4 Tests
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-root-password
+          MYSQL_DATABASE: action_firewall
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -pci-root-password --silent"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Apply SQL migrations
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq default-mysql-client
+          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/002_generic_intents_mysql.sql
+          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/003_quarantine_review_mysql.sql
+
+      - name: Check gofmt and go vet
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+
+      - name: Run full race tests against MySQL 8.4
+        env:
+          ACTION_FIREWALL_MYSQL_DSN: "root:ci-root-password@tcp(127.0.0.1:3306)/action_firewall?parseTime=true&loc=UTC"
+          REQUIRE_MYSQL_TESTS: '1'
+        run: go test -count=1 -race ./...
+
+  install-script:
+    name: Install script syntax
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate POSIX sh syntax
+        run: sh -n scripts/install.sh
+
+  docker-build:
+    name: Docker Build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t action-firewall:ci .

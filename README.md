@@ -8,16 +8,32 @@ migrations, unstructured disputes, cross-system reconciliations—where you
 already rely on AI to glue things together, and cannot afford to let AI grade
 its own homework before touching real money or production state.
 
-## 30-Second Quickstart (Docker Compose)
+## Quickstart
 
-Launch the full stack—MySQL 8.4, the demo downstream backend, the Action Firewall
+### Option 1: 5-Second Local Trial (No Docker, No MySQL)
+
+Download the single static binary (with the full React Web Console embedded) and launch the in-memory trial mode:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.sh | sh
+action-firewall demo
+# Open http://127.0.0.1:8080
+```
+
+> **Note:** `action-firewall demo` uses a thread-safe in-memory store and a local loopback demo backend—ideal for evaluating the full workflow in seconds, **not for production**. Production deployments must use `action-firewall serve` backed by MySQL 8.0+ (fully verified on MySQL 8.4).
+>
+> Installing from source via `go install` only embeds the minimal placeholder HTML (so `go test ./...` stays Node-free). For the full Web Console in a single binary, use `scripts/install.sh` or download a prebuilt archive from GitHub Releases.
+
+### Option 2: Full Stack with MySQL 8.0+ (Docker Compose, verified on MySQL 8.4)
+
+Launch the full stack—MySQL 8.0+ (Compose ships MySQL 8.4), the demo downstream backend, the Action Firewall
 daemon (`serve`), and the embedded React Web Console—in one command:
 
 ```sh
 docker compose up --build
 ```
 
-Then open **http://localhost:8080**, click **Enter Demo Mode**, and explore:
+Then open **http://127.0.0.1:8080**, click **Enter Demo Mode**, and explore:
 
 - **Overview (`/`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
 - **Action Inbox (`/inbox`)** — approve/reject `PENDING_APPROVAL`, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
@@ -71,7 +87,7 @@ The `internal/` kernel contains zero domain-specific types or tool names:
   recheck grants).
 - `internal/staging`: `Action Intent` state machine, single-use signed approval
   tokens, and predefined time-window counter specifications.
-- `internal/storage/mysql`: MySQL 8.4 / InnoDB (`READ COMMITTED`) three-table
+- `internal/storage/mysql`: MySQL 8.0+ / InnoDB (`READ COMMITTED`, fully verified on MySQL 8.4) three-table
   repository (`idempotency_slots`, `action_intents`, `approval_grants`).
 - `internal/executor`: generic downstream `Executor` interface, HTTP adapter,
   one-time scoped execution credentials, and `UNKNOWN` timeout classification.
@@ -135,7 +151,7 @@ ACTION_FIREWALL_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/action_firewall?parseTi
   REQUIRE_MYSQL_TESTS=1 go test -v -race ./...
 ```
 
-## MySQL 8.4 integration tests
+## MySQL 8.0+ integration tests (verified on MySQL 8.4)
 
 Apply `migrations/002_generic_intents_mysql.sql` with an administrative MySQL
 account (any legacy tables are preserved), start a local MySQL instance or an

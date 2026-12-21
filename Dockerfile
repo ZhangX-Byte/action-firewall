@@ -13,6 +13,11 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
+COPY assets.go ./
+COPY policies/ ./policies/
+COPY blueprints/ ./blueprints/
+COPY examples/refund-demo/action-definition.yaml ./examples/refund-demo/
+COPY examples/refund-demo/cases.jsonl ./examples/refund-demo/
 COPY --from=web-builder /web/dist/ ./internal/webui/dist/
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/action-firewall ./cmd/action-firewall
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/demo-backend ./cmd/demo-backend
