@@ -32,6 +32,7 @@ function resultOf(step: DemoStep, current?: string) {
     : duplicate ? 'Duplicate stopped. Reset Demo to run this scenario again.'
     : stale ? 'The order changed after the check. The downstream refused the stale write (409).'
     : state === 'PENDING_APPROVAL' ? 'Waiting for approval. Execution is on hold.'
+    : r.reason_code === 'FREQUENCY_LIMIT' ? 'Six actions from the same user reached the 5-in-10-minute limit. Reset Demo to clear the counter.'
     : state === 'QUARANTINED' ? 'The frequency limit paused this request for review.'
     : state === 'SUCCEEDED' ? 'The downstream accepted the write.'
     : r.reason_code === 'OWNER_MISMATCH' ? 'The verified owner differs from the caller. The agent’s claim cannot override it.'
@@ -42,9 +43,24 @@ function resultOf(step: DemoStep, current?: string) {
   return { state, duplicate, label, timedOut, blocked };
 }
 
+function auditStatus(event: { event_type: string; decision?: string; state?: string }): string {
+  return event.decision || event.state || (event.event_type === 'approval.granted' ? 'approve' : event.event_type);
+}
+
 function PolicyCheck({ step }: { step: DemoStep }) {
   const { checked, response } = step;
   if (!checked) return <p>{response.error === 'invalid_action_body' ? 'Schema validation failed before the policy check.' : 'No fact snapshot returned.'}</p>;
+  const primary = response.hits?.find(hit => hit.decision === response.decision)
+    || response.hits?.find(hit => hit.reason_code === response.reason_code);
+  const secondary = response.hits?.filter(hit => hit !== primary) || [];
+  const fallbackRules = response.matched_rules?.filter(rule => !primary || rule !== primary.rule_id) || [];
+  const primaryClass = response.decision === 'deny'
+    ? 'bg-rose-700 text-white'
+    : response.decision === 'quarantine'
+      ? 'bg-purple-700 text-white'
+      : response.decision === 'approve'
+        ? 'bg-amber-600 text-white'
+        : 'bg-emerald-700 text-white';
   return (
     <>
       <p className="font-mono text-[11px]">{checked.source_version} · policy {response.policy_version?.slice(0, 10) || 'unavailable'}</p>
@@ -59,8 +75,30 @@ function PolicyCheck({ step }: { step: DemoStep }) {
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
         <StatusBadge value={response.decision} />
-        {response.matched_rules?.map(rule => <code key={rule}>{rule}</code>)}
+        {primary && (
+          <span className={`rounded-full px-2 py-1 font-mono text-[10px] font-semibold ${primaryClass}`} title={primary.reason_code}>
+            {primary.rule_id}
+          </span>
+        )}
       </div>
+      {(secondary.length > 0 || fallbackRules.length > 0) && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+          <span className="text-slate-500">Also matched:</span>
+          {secondary.map(hit => (
+            <span key={hit.rule_id} className="rounded-full bg-slate-100 px-2 py-1 font-mono text-[10px] text-slate-500" title={`${hit.decision} · ${hit.reason_code}`}>
+              {hit.rule_id}
+            </span>
+          ))}
+          {fallbackRules.map(rule => (
+            <span key={rule} className="rounded-full bg-slate-100 px-2 py-1 font-mono text-[10px] text-slate-500">
+              {rule}
+            </span>
+          ))}
+        </div>
+      )}
+      {!primary && !response.matched_rules?.length && (
+        <p className="mt-2 text-[11px] text-slate-500">No individual rule matched.</p>
+      )}
     </>
   );
 }
@@ -75,6 +113,7 @@ export function ActionInspector({ run }: { run: DemoRun }) {
   const before = target(run.before, id);
   const after = target(run.after, id);
   const pending = ['PENDING_APPROVAL', 'QUARANTINED', 'UNKNOWN'].includes(state);
+  const pendingActionId = run.pending_action_id;
   const batch = run.steps.length > 1;
   const amount = request.arguments.total_minor ?? Number(request.arguments.amount) * 100;
   const waiting = detail?.intent.required_routes.filter(r => !detail.approval_grants.some(g => g.route_id === r));
@@ -86,6 +125,9 @@ export function ActionInspector({ run }: { run: DemoRun }) {
         <li>
           <strong>Agent proposal</strong>
           <p>{batch ? run.steps.length + ' × ' : ''}{money(Number(amount))} {request.target.type === 'order' ? 'refund' : 'settlement'} · <code>{batch ? 'six orders' : id}</code></p>
+          <p className="mt-2 inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] text-indigo-900">
+            Caller (verified): <code className="ml-1 font-semibold">{response.actor_id || 'Unavailable'}</code>
+          </p>
           {request.evidence_refs && <p>Agent claim · {request.evidence_refs.join(', ')}</p>}
           {batch && (
             <div className="mt-2 divide-y rounded-lg border px-2">
@@ -128,8 +170,10 @@ export function ActionInspector({ run }: { run: DemoRun }) {
           )}
           {actionId && <div className="mt-3 flex flex-wrap gap-2">
             {canQuickApprove && <button disabled={busy} onClick={() => void approve()} className="lab-cta">Approve as Finance</button>}
-            {pending && <Link className="lab-secondary" to={'/inbox?state=' + state + '&action_id=' + encodeURIComponent(actionId)}>Open in Action Inbox →</Link>}
-            {!pending && <Link className="lab-cta" to={auditURL(actionId)}>View audit trail →</Link>}
+            {(pending || pendingActionId) && <Link className={pendingActionId ? 'lab-cta' : 'lab-secondary'} to={'/inbox?state=PENDING_APPROVAL&action_id=' + encodeURIComponent(pendingActionId || actionId)}>
+              {pendingActionId ? 'Open pending approval in Inbox →' : 'Open in Action Inbox →'}
+            </Link>}
+            <Link className={pendingActionId ? 'lab-secondary' : 'lab-cta'} to={auditURL(actionId)}>View audit trail →</Link>
           </div>}
         </li>
       </ol>
@@ -188,8 +232,12 @@ export function LiveLedger() {
         {events.length ? events.map(e => (
           <Link key={e.event_hash} to={auditURL(e.action_id)} className="lab-event" title={e.event_type + ' · ' + e.action_id}>
             <time>{new Date(e.occurred_at).toISOString().slice(11, 19)}</time>
-            <StatusBadge value={e.decision || e.state || e.event_type} />
-            <span className="truncate">{e.tool || e.event_type}</span>
+            <StatusBadge value={auditStatus(e)} />
+            <span className="truncate">
+              {e.demo_summary?.amount_minor !== undefined && e.demo_summary.target_id
+                ? `${money(e.demo_summary.amount_minor)} · ${e.demo_summary.target_id}`
+                : e.demo_summary?.target_id || e.tool || e.event_type}
+            </span>
             <code>{e.event_hash?.slice(0, 6)}</code><ChevronRight size={13} />
           </Link>
         )) : <p className="p-4 text-xs leading-relaxed text-slate-500">No events in this round. Run a scenario to see its audit trail.</p>}

@@ -2,7 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { useLocation } from 'react-router-dom';
 import { api, ApiError } from './api';
 import { useAuth } from './AuthContext';
-import type { AuditEvent, DemoRun, IntentDetailResponse, Ledger } from './types';
+import type { AuditEvent, DemoAuditSummary, DemoRun, IntentDetailResponse, Ledger, UntrustedAction } from './types';
 
 interface Guide {
   id: string;
@@ -26,6 +26,7 @@ function useDemoSession() {
   const reading = useRef(0);
   const writing = useRef(false);
   const currentRound = useRef('');
+  const summaries = useRef<Record<string, DemoAuditSummary>>({});
   const response = run?.steps.at(-1)?.response;
   const actionId = response?.action_id;
   const initial = response?.status;
@@ -38,6 +39,43 @@ function useDemoSession() {
     setLedger(undefined);
     setEvents([]);
     setCollapsed(false);
+    summaries.current = {};
+  }, []);
+
+  const findPendingApproval = useCallback(async (request: UntrustedAction, actorID?: string): Promise<string | undefined> => {
+    try {
+      const list = await api.listIntents(token, {
+        state: 'PENDING_APPROVAL', tool_name: request.tool.name, actor_id: actorID, limit: 50,
+      });
+      const details = await Promise.all(
+        list.items.map(item => api.getIntent(token, item.action_id).catch(() => undefined)),
+      );
+      const match = details.find(item => {
+        const action = item?.intent.action;
+        if (!action || action.tool.name !== request.tool.name || action.target.type !== request.target.type || action.target.id !== request.target.id) {
+          return false;
+        }
+        return Object.entries(request.arguments).every(([key, value]) => JSON.stringify(action.arguments[key]) === JSON.stringify(value));
+      });
+      return match?.intent.action_id;
+    } catch {
+      return undefined;
+    }
+  }, [token]);
+
+  const rememberRun = useCallback((result: DemoRun) => {
+    for (const step of result.steps) {
+      if (!step.response.action_id) continue;
+      const amount = typeof step.request.arguments.total_minor === 'number'
+        ? step.request.arguments.total_minor
+        : typeof step.request.arguments.amount === 'number'
+          ? step.request.arguments.amount * 100
+          : undefined;
+      summaries.current[step.response.action_id] = {
+        amount_minor: amount,
+        target_id: step.request.target.id,
+      };
+    }
   }, []);
 
   // Keep the submission snapshots across routes. Only a change to this exact
@@ -75,7 +113,11 @@ function useDemoSession() {
         }
       }
       setLedger(state);
-      setEvents((audit.events || []).filter(e => e.tenant_id === state.tenant_id));
+      setEvents((audit.events || [])
+        .filter(e => e.tenant_id === state.tenant_id)
+        .map(e => summaries.current[e.action_id]
+          ? { ...e, demo_summary: summaries.current[e.action_id] }
+          : e));
     } catch {
       if (seq === reading.current) {
         setLedger(undefined);
@@ -111,11 +153,14 @@ function useDemoSession() {
   const trigger = (scenario: string) => perform(scenario, async () => {
     const result = await api.demoTrigger(token, scenario);
     const step = result.steps.at(-1)!;
+    const duplicate = result.steps.some(item => item.response.reason_code === 'DUPLICATE_ACTION' || item.response.reason_code === 'DUPLICATE_REFUND' || item.response.reason_code === 'ALREADY_REFUNDED');
+    const pendingActionId = duplicate ? await findPendingApproval(step.request, step.response.actor_id) : undefined;
     const round = result.before.tenant_id + '/' + result.before.round;
     if (currentRound.current && currentRound.current !== round) clear();
     currentRound.current = round;
     setDetail(undefined);
-    setRun(result);
+    rememberRun(result);
+    setRun({ ...result, pending_action_id: pendingActionId });
     setLedger(result.after);
     if (scenario === 'pending_approval' && step.response.status === 'PENDING_APPROVAL' && step.response.action_id) {
       setGuide({ ...emptyGuide, id: step.response.action_id });

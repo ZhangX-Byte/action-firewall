@@ -181,6 +181,12 @@ export interface AuditEvent {
   fact_snapshot_hash?: string;
   details?: Record<string, unknown>;
   event_hash?: string;
+  demo_summary?: DemoAuditSummary;
+}
+
+export interface DemoAuditSummary {
+  amount_minor?: number;
+  target_id?: string;
 }
 
 export interface DemoOrder {
@@ -219,6 +225,7 @@ export interface DemoStep {
   response: Partial<PolicyResult> & {
     status?: IntentState;
     action_id?: string;
+    actor_id?: string;
     failure_reason?: string;
     error?: string;
   };
@@ -229,4 +236,5 @@ export interface DemoRun {
   steps: DemoStep[];
   before: Ledger;
   after?: Ledger;
+  pending_action_id?: string;
 }

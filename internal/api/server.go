@@ -213,6 +213,7 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 type restSubmitResponse struct {
 	Status          string          `json:"status"`
 	ActionID        string          `json:"action_id"`
+	ActorID         string          `json:"actor_id,omitempty"`
 	IdempotencyKey  string          `json:"idempotency_key"`
 	Decision        string          `json:"decision"`
 	Reason          string          `json:"reason_code,omitempty"`
@@ -220,11 +221,35 @@ type restSubmitResponse struct {
 	FailureReason   string          `json:"failure_reason,omitempty"`
 	PolicyVersion   string          `json:"policy_version"`
 	MatchedRules    []string        `json:"matched_rules,omitempty"`
+	Hits            []policyHitView `json:"hits,omitempty"`
 	ApprovalRoutes  []string        `json:"approval_routes,omitempty"`
 	ExpiresAt       string          `json:"expires_at,omitempty"`
 	Message         string          `json:"message,omitempty"`
 	ExecutionResult json.RawMessage `json:"execution_result,omitempty"`
 	AuditError      string          `json:"audit_error,omitempty"`
+}
+
+// policyHitView keeps the REST shape stable and explicit for console clients.
+// The policy package remains responsible for evaluation and ordering.
+type policyHitView struct {
+	RuleID     string `json:"rule_id"`
+	Decision   string `json:"decision"`
+	ReasonCode string `json:"reason_code"`
+}
+
+func policyHitViews(hits []policy.Hit) []policyHitView {
+	if len(hits) == 0 {
+		return nil
+	}
+	out := make([]policyHitView, 0, len(hits))
+	for _, hit := range hits {
+		out = append(out, policyHitView{
+			RuleID:     hit.RuleID,
+			Decision:   string(hit.Decision),
+			ReasonCode: hit.Reason,
+		})
+	}
+	return out
 }
 
 func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
@@ -246,8 +271,9 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	var action envelope.UntrustedAction
 	if err := decodeStrictJSON(r.Body, 64<<10, &action); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error":  "invalid_action_body",
-			"detail": "body must contain only UntrustedAction fields (tool, target, arguments, evidence_refs, intent_summary)",
+			"error":    "invalid_action_body",
+			"detail":   "body must contain only UntrustedAction fields (tool, target, arguments, evidence_refs, intent_summary)",
+			"actor_id": binding.Actor.ID,
 		})
 		return
 	}
@@ -269,6 +295,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	resp := restSubmitResponse{
 		Status:          string(sub.Intent.State),
 		ActionID:        sub.ActionID,
+		ActorID:         sub.Intent.ActorID,
 		IdempotencyKey:  sub.IdempotencyKey,
 		Decision:        string(sub.Evaluation.Decision),
 		Reason:          redact.Text(sub.Evaluation.Reason),
@@ -276,6 +303,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		FailureReason:   redact.Text(sub.Intent.FailureReason),
 		PolicyVersion:   sub.Evaluation.PolicyVersion,
 		MatchedRules:    sub.Evaluation.Matched,
+		Hits:            policyHitViews(sub.Evaluation.Hits),
 		ApprovalRoutes:  sub.Evaluation.ApprovalRoutes,
 		Message:         sub.Message,
 		ExecutionResult: redact.JSON(sub.ExecutionResult),
