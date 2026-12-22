@@ -1,0 +1,183 @@
+# Example GitLab CI configuration demonstrating Action Firewall as a Merge Request gate.
+# Works for both self-hosted private GitLab instances and GitLab.com.
+#
+# Two integration modes are provided:
+#   Mode A (action-firewall-offline-eval): Zero-server deterministic evaluation using
+#     `action-firewall eval --ci-exit-code` inside the CI runner.
+#   Mode B (action-firewall-online-gate): Submits ONLY `untrusted_action` over a private
+#     VPC/internal network to `action-firewall serve` (`POST /v1/actions/submit`), which
+#     fetches authoritative MR facts from a server-side GitLab Fact Provider, enforces
+#     Four-Eyes non-self approval (`disallow_self_approval: true`), and records redacted
+#     MySQL + JSONL audit trails.
+#
+# IMAGE RECOMMENDATION (Self-Hosted / Domestic Networks):
+#   Pre-package the Linux static `action-firewall` binary (from GitHub Releases) along
+#   with `git`, `curl`, and `jq` into an internal container registry image (Harbor or
+#   Alibaba Cloud ACR) so merge-request pipelines never time out fetching GitHub assets.
+
+stages:
+  - policy-gate
+
+variables:
+  # IMPORTANT: Disable shallow cloning. GitLab's default shallow depth can omit the
+  # merge-base commit and break three-dot `git diff origin/<target>...HEAD` calculations.
+  GIT_DEPTH: "0"
+  # Replace with your internal Harbor / ACR mirror containing `action-firewall`, `git`, `curl`, and `jq`.
+  ACTION_FIREWALL_IMAGE: "registry.internal/tools/action-firewall:v0.3.1"
+
+# -----------------------------------------------------------------------------
+# Mode A: Offline deterministic gate with `--ci-exit-code` (no server required)
+# -----------------------------------------------------------------------------
+action-firewall-offline-eval:
+  stage: policy-gate
+  image: "${ACTION_FIREWALL_IMAGE}"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - |
+      set -eu
+
+      # ANTI-TAMPERING BOUNDARY:
+      # Always fetch the protected target branch and extract the policy and action
+      # definition from `origin/<target>`. NEVER read policy YAML directly from the
+      # MR source branch workspace, otherwise an MR author could weaken the gate.
+      git fetch --no-tags origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
+      git show "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}:blueprints/ci-merge-gate.yaml" > /tmp/ci-merge-gate.yaml
+      git show "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}:examples/ci-gate/action-definition.yaml" > /tmp/action-definition.yaml
+
+      # DEMO FIXTURE vs. PRODUCTION MR FACT COLLECTION:
+      # By default this example evaluates the bundled demo fixture (`pr-cases.jsonl`).
+      # For a real production MR gate, generate a single-line JSONL file in a trusted
+      # runner step using authoritative CI variables and git diff metrics, for example:
+      #   - Actor:    "${GITLAB_USER_LOGIN}"
+      #   - Target:   "mr_${CI_MERGE_REQUEST_IID}"
+      #   - Commit:   "${CI_COMMIT_SHA}"
+      #   - Diff:     git diff --numstat "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}...HEAD"
+      #   - Checks:   GitLab API pipeline & security-scan status for "${CI_COMMIT_SHA}"
+      # and point `PR_FACTS_JSONL` / `PR_CASE` to that generated file.
+
+      # EXIT-CODE SAFETY:
+      # Never pipe `action-firewall eval` into `tee` without `pipefail` — a pipeline
+      # masks non-zero exit codes in default `sh`/`bash`. Redirect to `decision.json`,
+      # capture `$?`, print the JSON, and branch explicitly on `$code`.
+      set +e
+      action-firewall eval \
+        -definition /tmp/action-definition.yaml \
+        -policy /tmp/ci-merge-gate.yaml \
+        -input "${PR_FACTS_JSONL:-examples/ci-gate/pr-cases.jsonl}" \
+        -case "${PR_CASE:-small-green-pr-allow}" \
+        --ci-exit-code > decision.json
+      code=$?
+      set -e
+      cat decision.json
+
+      case "$code" in
+        0)
+          echo "ALLOW: MR !${CI_MERGE_REQUEST_IID} passed all merge policy checks."
+          ;;
+        10)
+          echo "BLOCKED (APPROVE REQUIRED): Non-self teammate or code owner approval required." >&2
+          exit 10
+          ;;
+        11)
+          echo "BLOCKED (QUARANTINE): Anomalous merge velocity detected; manual review required." >&2
+          exit 11
+          ;;
+        12)
+          echo "BLOCKED (DENY): Required CI or security checks failed." >&2
+          exit 12
+          ;;
+        20)
+          echo "BLOCKED (ERROR): Invalid policy, definition, or input payload." >&2
+          exit 20
+          ;;
+        *)
+          echo "BLOCKED (UNEXPECTED EXIT CODE): ${code}" >&2
+          exit 1
+          ;;
+      esac
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - decision.json
+
+# -----------------------------------------------------------------------------
+# Mode B: Online Action Firewall gate over private VPC (`POST /v1/actions/submit`)
+# Requires CI/CD variables:
+#   - ACTION_FIREWALL_URL          (e.g. http://action-firewall.internal:8080)
+#   - ACTION_FIREWALL_CALLER_TOKEN (masked & protected GitLab CI variable)
+# -----------------------------------------------------------------------------
+action-firewall-online-gate:
+  stage: policy-gate
+  image: "${ACTION_FIREWALL_IMAGE}"
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event" && $ACTION_FIREWALL_URL'
+  script:
+    - |
+      set -eu
+
+      # TRUST BOUNDARY:
+      # Submit ONLY `untrusted_action` fields (`tool`, `target`, `arguments`).
+      # Binding BOTH `target.id` (`mr_<iid>`) and `arguments.head_sha` (`CI_COMMIT_SHA`)
+      # ensures an approval for commit A can NEVER be reused if new commits are pushed.
+      # NEVER send `facts` or `trusted_context` from the runner:
+      #   - Caller identity (`tenant_id`, `actor`) is bound server-side from Bearer token.
+      #   - Authoritative MR facts (`ci_passed`, `security_scan_passed`, `changed_lines`,
+      #     `touches_sensitive_path`, `recent_merges_1h`) are fetched by a trusted
+      #     in-VPC GitLab Fact Provider querying the GitLab API directly.
+      payload=$(jq -n \
+        --arg target_id "mr_${CI_MERGE_REQUEST_IID}" \
+        --arg base_branch "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" \
+        --arg head_sha "${CI_COMMIT_SHA}" \
+        --arg summary "Merge MR !${CI_MERGE_REQUEST_IID} into ${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}" \
+        '{
+          tool: {name: "merge_pull_request", version: "1"},
+          target: {type: "pull_request", id: $target_id},
+          arguments: {
+            base_branch: $base_branch,
+            head_sha: $head_sha
+          },
+          intent_summary: $summary
+        }')
+
+      # HTTP 2xx ALONE IS NOT SUFFICIENT:
+      # Action Firewall returns HTTP 200 for REJECTED / QUARANTINED / shadow_mode=true
+      # and HTTP 202 for PENDING_APPROVAL. Always assert the terminal business state via jq.
+      http_code=$(curl -sS -o response.json -w '%{http_code}' \
+        -X POST "${ACTION_FIREWALL_URL%/}/v1/actions/submit" \
+        -H "Authorization: Bearer ${ACTION_FIREWALL_CALLER_TOKEN}" \
+        -H "Content-Type: application/json" \
+        -d "${payload}")
+      cat response.json
+      echo ""
+
+      if [ "${http_code}" -lt 200 ] || [ "${http_code}" -ge 300 ]; then
+        echo "BLOCKED: Action Firewall returned HTTP ${http_code}." >&2
+        exit 1
+      fi
+
+      if ! jq -e '.status == "SUCCEEDED" and .executed == true and (.shadow_mode != true)' response.json >/dev/null; then
+        status=$(jq -r '.status // "UNKNOWN"' response.json)
+        reason=$(jq -r '.reason_code // .failure_reason // .error // "N/A"' response.json)
+        action_id=$(jq -r '.action_id // "N/A"' response.json)
+        shadow=$(jq -r '.shadow_mode // false' response.json)
+        echo "BLOCKED: status=${status} reason=${reason} action_id=${action_id} shadow_mode=${shadow}" >&2
+        # UNBLOCKING AN MR AFTER +1 HUMAN APPROVAL (choose one pattern):
+        #   (A) Job Retry: Once a teammate (+1) approves the pending action in the
+        #       Action Firewall console, click "Retry" on this GitLab CI job. The
+        #       same `target.id` + `head_sha` idempotently reflects the approved
+        #       state (pushing any new commit changes `head_sha` and requires fresh review).
+        #   (B) Commit Status Executor: Configure an Action Firewall downstream
+        #       executor calling GitLab's Commit Status API
+        #       (`POST /api/v4/projects/:id/statuses/:sha`) to write back `success`
+        #       for `${CI_COMMIT_SHA}` automatically upon approval and execution.
+        exit 1
+      fi
+
+      echo "ALLOW: MR !${CI_MERGE_REQUEST_IID} (${CI_COMMIT_SHA}) approved and executed."
+  artifacts:
+    when: always
+    expire_in: 7 days
+    paths:
+      - response.json

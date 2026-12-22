@@ -92,7 +92,7 @@ guard several classes of high-consequence action.
 | Reconciliation writeback | Automated matching with isolated exceptions | [YAML](blueprints/reconciliation-writeback.yaml) |
 | Operations data fix | High-risk internal data corrections | [YAML](blueprints/ops-data-fix.yaml) |
 | Team SQL write gate | Shared staging/prod SQL writes with conservative lexer & non-self approval | [YAML](blueprints/team-sql-write.yaml) |
-| CI/CD merge gate | Automated PR merges with [offline and online CI examples](examples/ci-gate/README.md) | [YAML](blueprints/ci-merge-gate.yaml) |
+| CI/CD merge gate | Automated PR/MR merges with [GitHub Actions, GitLab CI, and Alibaba Cloud Yunxiao examples](examples/ci-gate/README.md) | [YAML](blueprints/ci-merge-gate.yaml) |
 
 ## How it works
 

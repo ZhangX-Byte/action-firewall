@@ -2,11 +2,21 @@
 
 This directory shows how to use Action Firewall with [`blueprints/ci-merge-gate.yaml`](../../blueprints/ci-merge-gate.yaml) to govern automated or coding-agent-assisted PR merges.
 
+## Platform Integrations
+
+| Platform | Template / Guide | Offline Mode (`eval --ci-exit-code`) | Online Mode (`POST /v1/actions/submit`) | Best Fit |
+| --- | --- | --- | --- | --- |
+| **GitHub Actions** | [`github-actions-pr-gate.yml`](github-actions-pr-gate.yml) | Yes | Yes | Public & Enterprise GitHub repositories |
+| **GitLab CI (Self-Hosted & GitLab.com)** | [`gitlab-ci-pr-gate.yml`](gitlab-ci-pr-gate.yml) | Yes (`GIT_DEPTH: "0"`, protected target-branch policy fetch) | Yes (private VPC + Commit Status / Retry unblock) | Private GitLab instances & GitLab.com |
+| **Alibaba Cloud Yunxiao Flow (云效)** | [`yunxiao-flow-guide.md`](yunxiao-flow-guide.md) | Yes (separate read-only policy Code Source + ACR image) | Yes (VPC-internal serve + DingTalk / Feishu alerts) | Alibaba Cloud Codeup / Yunxiao pipelines |
+
 ## Files
 
 - `action-definition.yaml` — Tool schema (`merge_pull_request@1`) binding `base_branch` and `head_sha` into the deterministic `ActionHash` and declaring trusted facts (`ci_passed`, `security_scan_passed`, `touches_sensitive_path`, `ai_authored`, `changed_lines`, `recent_merges_1h`).
 - `pr-cases.jsonl` — 7 offline evaluation and replay fixtures covering `allow`, `deny`, `approve` (with `disallow_self_approval: true`), and `quarantine`.
 - `github-actions-pr-gate.yml` — Reference GitHub Actions workflow demonstrating both offline and online modes.
+- `gitlab-ci-pr-gate.yml` — Reference GitLab CI template for self-hosted GitLab and GitLab.com (internal registry image, anti-shallow-clone `GIT_DEPTH: "0"`, target-branch policy extraction, strict exit-code and `jq` checks).
+- `yunxiao-flow-guide.md` — Step-by-step Alibaba Cloud Yunxiao Flow integration guide (ACR image packaging, read-only policy source isolation, copy-paste offline/online scripts, DingTalk/Feishu alerts).
 
 ## Mode A: Offline Evaluation with `--ci-exit-code`
 
