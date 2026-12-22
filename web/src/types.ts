@@ -83,6 +83,8 @@ export interface PolicyResult {
   matched_rules: string[];
   hits?: PolicyHit[];
   approval_routes?: string[];
+  self_approval_disallowed?: Record<string, boolean>;
+  notify_channels?: string[];
   cel_cost: number;
 }
 
@@ -140,6 +142,8 @@ export interface RuleSummary {
   decision: Decision;
   reason_code: string;
   approval_route?: string;
+  disallow_self_approval?: boolean;
+  notify?: string[];
   condition?: string;
   require?: string[];
 }

@@ -1,0 +1,32 @@
+tool:
+  name: merge_pull_request
+  version: "1"
+description: Governed CI/CD pull request merge action bound to base branch and head commit SHA.
+target_type: pull_request
+arguments:
+  required:
+    - base_branch
+    - head_sha
+  properties:
+    base_branch:
+      type: string
+      max_length: 128
+    head_sha:
+      type: string
+      max_length: 64
+idempotency:
+  key_arguments:
+    - base_branch
+    - head_sha
+  scope: target
+facts:
+  requested:
+    - ci_passed
+    - security_scan_passed
+    - touches_sensitive_path
+    - ai_authored
+    - changed_lines
+    - recent_merges_1h
+counters:
+  - actor_tool_10m
+approval_ttl: 30m

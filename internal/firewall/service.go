@@ -22,6 +22,7 @@ import (
 	"action-firewall/internal/executor"
 	"action-firewall/internal/facts"
 	"action-firewall/internal/identity"
+	"action-firewall/internal/notify"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
@@ -29,7 +30,8 @@ import (
 )
 
 var (
-	ErrUnknownTool = errors.New("tool is not registered with the firewall")
+	ErrUnknownTool           = errors.New("tool is not registered with the firewall")
+	ErrSelfApprovalForbidden = errors.New("SELF_APPROVAL_FORBIDDEN")
 )
 
 // Store is the persistence contract required by the orchestrator. *mysql.Store
@@ -103,6 +105,7 @@ type Config struct {
 	ShadowMode         bool
 	ApprovalHook       ApprovalHook
 	Notifier           Notifier
+	ChannelNotifier    *notify.Dispatcher
 	OnAuditError       AuditErrorHandler
 	Now                func() time.Time
 }
@@ -121,6 +124,7 @@ type Service struct {
 	shadowMode         bool
 	approvalHook       ApprovalHook
 	notifier           Notifier
+	channelNotifier    *notify.Dispatcher
 	onAuditError       AuditErrorHandler
 	now                func() time.Time
 
@@ -165,6 +169,7 @@ func New(cfg Config) (*Service, error) {
 		shadowMode:         cfg.ShadowMode,
 		approvalHook:       cfg.ApprovalHook,
 		notifier:           cfg.Notifier,
+		channelNotifier:    cfg.ChannelNotifier,
 		onAuditError:       cfg.OnAuditError,
 		now:                cfg.Now,
 		actions:            make(map[string]ActionRegistration),
@@ -192,6 +197,9 @@ func (s *Service) RegisterAction(reg ActionRegistration) error {
 	}
 	if len(def.Facts.Requested) > 0 && reg.Facts == nil {
 		return fmt.Errorf("tool %q declares requested facts but no Fact Provider was supplied", def.Tool.Name)
+	}
+	if err := s.ValidateNotifyChannels(reg.Engine.NotifyChannels()); err != nil {
+		return fmt.Errorf("tool %q: %w", def.Tool.Name, err)
 	}
 	name := def.Tool.Name
 	if _, exists := s.actions[name]; !exists {
@@ -306,6 +314,15 @@ func (s *Service) Store() Store { return s.store }
 // ShadowMode reports whether the service is running in passive observation
 // mode where downstream executors are never invoked.
 func (s *Service) ShadowMode() bool { return s.shadowMode }
+
+// ValidateNotifyChannels verifies that every logical channel_id referenced by
+// a policy is registered in the server-side notify registry.
+func (s *Service) ValidateNotifyChannels(channels []string) error {
+	if len(channels) == 0 {
+		return nil
+	}
+	return s.channelNotifier.ValidateChannels(channels)
+}
 
 // SubmitRequest combines transport-authenticated identity with untrusted
 // action input.
@@ -458,6 +475,8 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 				eval.Decision = policy.Deny
 				eval.Reason = "DUPLICATE_ACTION"
 				eval.ApprovalRoutes = nil
+				eval.SelfApprovalDisallowed = nil
+				eval.NotifyChannels = nil
 			}
 			s.recordEval(tc.TenantID, eval.Decision, time.Since(evalStart))
 			encoded, err := json.Marshal(eval)
@@ -541,6 +560,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 	}
 	if s.shadowMode && eval.Decision == policy.Allow {
 		sub.Message = "Shadow mode active: policy would ALLOW this action; downstream write was NOT executed."
+		s.dispatchChannels(eval, intent, env, ts)
 		return sub, nil
 	}
 	switch intent.State {
@@ -558,6 +578,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 				return Submission{}, err
 			}
 		}
+		s.dispatchChannels(eval, intent, env, ts)
 		return sub, nil
 	case staging.Executing:
 		finalIntent, out, auditWarn, err := s.runExecutor(ctx, reg, intent, env, nil)
@@ -568,11 +589,13 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 		sub.Executed = true
 		sub.ExecutionResult = out
 		sub.AuditError = auditWarn
+		s.dispatchChannels(eval, finalIntent, env, s.now().UTC())
 		return sub, nil
 	default:
 		if s.shadowMode {
 			sub.Message = fmt.Sprintf("Shadow mode active: policy would %s this action; downstream write was NOT executed.", strings.ToUpper(string(eval.Decision)))
 		}
+		s.dispatchChannels(eval, intent, env, ts)
 		return sub, nil
 	}
 }
@@ -640,6 +663,24 @@ func (s *Service) Approve(ctx context.Context, cb ApprovalCallback) (mysql.Appro
 	current, err := s.store.GetIntent(ctx, cb.TenantID, cb.ActionID)
 	if err != nil {
 		return mysql.ApproveResult{}, err
+	}
+	// Enforce self-approval prohibition BEFORE inserting approval_grants or
+	// consuming the single-use approval token so a rejected self-approval never
+	// burns a valid token that a teammate can still use.
+	if isSelfApprovalDisallowed(current.ResultPayload, claims.RouteID) &&
+		samePrincipalID(cb.ApprovedBy, current.ActorID) {
+		s.appendNonBlockingAudit(audit.WithTokenFingerprint(audit.Event{
+			OccurredAt: ts, EventType: "approval.self_approval_blocked",
+			TenantID: cb.TenantID, ActionID: cb.ActionID, ActorID: cb.ApprovedBy,
+			Tool: current.ToolName, State: string(current.State),
+			Reason:        ErrSelfApprovalForbidden.Error(),
+			PolicyVersion: current.PolicyVersion, ActionHash: current.ActionHash,
+			Details: map[string]any{
+				"route_id":   claims.RouteID,
+				"error_code": ErrSelfApprovalForbidden.Error(),
+			},
+		}, claims.TokenID, cb.Token))
+		return mysql.ApproveResult{Intent: current}, ErrSelfApprovalForbidden
 	}
 	approveIn := mysql.ApproveInput{
 		TenantID:        cb.TenantID,
@@ -930,7 +971,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 		eval = reg.Engine.Recheck(ctx, evalInput, policyGrants)
 	}
 	if blockedByOther && eval.Decision != policy.Deny {
-		eval.Decision, eval.Reason, eval.ApprovalRoutes = policy.Deny, "DUPLICATE_ACTION", nil
+		eval.Decision, eval.Reason, eval.ApprovalRoutes, eval.SelfApprovalDisallowed, eval.NotifyChannels = policy.Deny, "DUPLICATE_ACTION", nil, nil, nil
 	}
 	s.recordEval(tenantID, eval.Decision, time.Since(evalStart))
 	evalJSON, err := json.Marshal(eval)
@@ -975,6 +1016,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 					factSnap.SnapshotHash, string(updated.State), eval, recheckDetails))
 				sub.Message = "Shadow mode active: post-approval/recheck would ALLOW this action; downstream write was NOT executed."
 			}
+			s.dispatchChannels(eval, updated, env, ts)
 			sub.Intent = updated
 			return sub, nil
 		}
@@ -1008,6 +1050,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 		sub.Executed = true
 		sub.ExecutionResult = out
 		sub.AuditError = auditWarn
+		s.dispatchChannels(eval, finalIntent, env, s.now().UTC())
 		return sub, nil
 
 	case policy.Approve:
@@ -1022,6 +1065,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 		}
 		sub.AuditError = s.appendNonBlockingAudit(s.baseEvent(ts, "recheck.reapproval_required", env, updated.ActionHash,
 			factSnap.SnapshotHash, string(updated.State), eval, recheckDetails))
+		s.dispatchChannels(eval, updated, env, ts)
 		sub.Intent = updated
 		return sub, nil
 
@@ -1038,6 +1082,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 		sub.AuditError = s.appendNonBlockingAudit(s.baseEvent(ts, "recheck.quarantined", env, updated.ActionHash,
 			factSnap.SnapshotHash, string(updated.State), eval, recheckDetails))
 		s.notify(ctx, updated, env, approvers, nil, ts)
+		s.dispatchChannels(eval, updated, env, ts)
 		sub.Intent = updated
 		return sub, nil
 
@@ -1054,6 +1099,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 		sub.AuditError = s.appendNonBlockingAudit(s.baseEvent(ts, "recheck.denied", env, updated.ActionHash,
 			factSnap.SnapshotHash, string(updated.State), eval, recheckDetails))
 		s.notify(ctx, updated, env, approvers, nil, ts)
+		s.dispatchChannels(eval, updated, env, ts)
 		sub.Intent = updated
 		return sub, nil
 	}
@@ -1208,6 +1254,30 @@ func (s *Service) notify(ctx context.Context, intent staging.Intent, env envelop
 	})
 }
 
+func (s *Service) dispatchChannels(eval policy.Result, intent staging.Intent, env envelope.ActionEnvelope, ts time.Time) {
+	if s.channelNotifier == nil || len(eval.NotifyChannels) == 0 {
+		return
+	}
+	s.channelNotifier.Dispatch(eval.NotifyChannels, notify.Message{
+		TenantID:               intent.TenantID,
+		ActionID:               intent.ActionID,
+		Decision:               string(eval.Decision),
+		State:                  string(intent.State),
+		Reason:                 eval.Reason,
+		ActorID:                intent.ActorID,
+		Tool:                   intent.ToolName,
+		TargetType:             env.Action.Target.Type,
+		TargetID:               env.Action.Target.ID,
+		Summary:                env.Action.IntentSummary,
+		MatchedRules:           eval.Matched,
+		ApprovalRoutes:         eval.ApprovalRoutes,
+		SelfApprovalDisallowed: eval.SelfApprovalDisallowed,
+		AuditRef:               intent.ActionHash,
+		ShadowMode:             s.shadowMode,
+		OccurredAt:             ts,
+	})
+}
+
 func (s *Service) fetchFacts(ctx context.Context, reg ActionRegistration, def envelope.ActionDefinition,
 	tenantID string, target envelope.TargetRef, actionID string, ts time.Time) (facts.Snapshot, map[string]any, error) {
 	if len(def.Facts.Requested) == 0 {
@@ -1280,6 +1350,23 @@ func extractQuarantineRuleIDs(resultPayload json.RawMessage) []string {
 		}
 	}
 	return out
+}
+
+func isSelfApprovalDisallowed(resultPayload json.RawMessage, routeID string) bool {
+	if len(resultPayload) == 0 || routeID == "" {
+		return false
+	}
+	var prev policy.Result
+	if err := json.Unmarshal(resultPayload, &prev); err != nil {
+		return false
+	}
+	return prev.SelfApprovalDisallowed[routeID]
+}
+
+func samePrincipalID(a, b string) bool {
+	na := strings.TrimSpace(a)
+	nb := strings.TrimSpace(b)
+	return na != "" && nb != "" && strings.EqualFold(na, nb)
 }
 
 func resolveCounters(names []string) ([]staging.CounterSpec, error) {

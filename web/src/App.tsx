@@ -24,7 +24,7 @@ function LoginScreen() {
           </div>
           <div>
             <h1 className="text-sm font-semibold text-slate-900">Action Firewall</h1>
-            <p className="text-xs text-slate-500">Approver &amp; Audit Console · v0.2.3</p>
+            <p className="text-xs text-slate-500">Approver &amp; Audit Console · v0.3.0</p>
           </div>
         </div>
 

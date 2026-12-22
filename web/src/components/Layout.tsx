@@ -36,7 +36,7 @@ export function Layout() {
               </div>
               <span className="hidden min-[370px]:inline text-sm font-semibold tracking-tight text-slate-900">Action Firewall</span>
               <span className="hidden md:inline rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                v{meta?.version || '0.2.3'}
+                v{meta?.version || '0.3.0'}
               </span>
               {meta?.shadow_mode && (
                 <span

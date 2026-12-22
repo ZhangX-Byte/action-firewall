@@ -32,19 +32,22 @@ var priority = map[Decision]int{Allow: 1, Approve: 2, Quarantine: 3, Deny: 4}
 
 // Document is the YAML policy file.
 type Document struct {
-	Tool     envelope.ToolRef `yaml:"tool"`
-	Policies []Rule           `yaml:"policies"`
+	Tool                 envelope.ToolRef `yaml:"tool"`
+	DisallowSelfApproval bool             `yaml:"disallow_self_approval,omitempty"`
+	Policies             []Rule           `yaml:"policies"`
 }
 
 // Rule is one policy rule. Either Condition (a CEL boolean expression) or
 // Require (registered boolean facts that must all be true) is set.
 type Rule struct {
-	ID        string   `yaml:"id"`
-	Condition string   `yaml:"condition"`
-	Require   []string `yaml:"require"`
-	Decision  Decision `yaml:"decision"`
-	Reason    string   `yaml:"reason_code"`
-	Route     string   `yaml:"approval_route"`
+	ID                   string   `yaml:"id"`
+	Condition            string   `yaml:"condition"`
+	Require              []string `yaml:"require"`
+	Decision             Decision `yaml:"decision"`
+	Reason               string   `yaml:"reason_code"`
+	Route                string   `yaml:"approval_route"`
+	DisallowSelfApproval *bool    `yaml:"disallow_self_approval,omitempty"`
+	Notify               []string `yaml:"notify,omitempty"`
 }
 
 // EvaluationInput is the generic policy input. Facts come from the L2 Fact
@@ -73,20 +76,24 @@ type Hit struct {
 
 // RuleSummary exposes non-executable metadata for console display and policy validation.
 type RuleSummary struct {
-	ID        string   `json:"id"`
-	Decision  Decision `json:"decision"`
-	Reason    string   `json:"reason_code"`
-	Route     string   `json:"approval_route,omitempty"`
-	Condition string   `json:"condition,omitempty"`
-	Require   []string `json:"require,omitempty"`
+	ID                   string   `json:"id"`
+	Decision             Decision `json:"decision"`
+	Reason               string   `json:"reason_code"`
+	Route                string   `json:"approval_route,omitempty"`
+	DisallowSelfApproval bool     `json:"disallow_self_approval,omitempty"`
+	Notify               []string `json:"notify,omitempty"`
+	Condition            string   `json:"condition,omitempty"`
+	Require              []string `json:"require,omitempty"`
 }
 
 type Result struct {
-	Decision       Decision `json:"decision"`
-	Reason         string   `json:"reason_code"`
-	PolicyVersion  string   `json:"policy_version"`
-	Matched        []string `json:"matched_rules"`
-	Hits           []Hit    `json:"hits,omitempty"`
-	ApprovalRoutes []string `json:"approval_routes,omitempty"`
-	Cost           uint64   `json:"cel_cost"`
+	Decision               Decision        `json:"decision"`
+	Reason                 string          `json:"reason_code"`
+	PolicyVersion          string          `json:"policy_version"`
+	Matched                []string        `json:"matched_rules"`
+	Hits                   []Hit           `json:"hits,omitempty"`
+	ApprovalRoutes         []string        `json:"approval_routes,omitempty"`
+	SelfApprovalDisallowed map[string]bool `json:"self_approval_disallowed,omitempty"`
+	NotifyChannels         []string        `json:"notify_channels,omitempty"`
+	Cost                   uint64          `json:"cel_cost"`
 }

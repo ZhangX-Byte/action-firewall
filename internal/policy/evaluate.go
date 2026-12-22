@@ -55,7 +55,7 @@ func (e *Engine) RecheckAfterQuarantineRelease(ctx context.Context, in Evaluatio
 func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []ApprovalGrant, waivedQuarantineIDs []string) Result {
 	res := Result{PolicyVersion: e.version, Matched: []string{}}
 	deny := func(reason string) Result {
-		res.Decision, res.Reason, res.ApprovalRoutes = Deny, reason, nil
+		res.Decision, res.Reason, res.ApprovalRoutes, res.SelfApprovalDisallowed, res.NotifyChannels = Deny, reason, nil, nil, nil
 		return res
 	}
 	if err := in.Envelope.ValidateStructure(e.definition); err != nil {
@@ -83,6 +83,7 @@ func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []A
 		"counters":             in.Counters,
 		"idempotency_key_seen": *in.IdempotencyKeySeen,
 	}
+	notifyByDecision := map[Decision][]string{}
 	ctx, cancel := context.WithTimeout(parent, Budget)
 	defer cancel()
 	for _, r := range e.rules {
@@ -112,8 +113,21 @@ func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []A
 		if r.Decision == Approve {
 			if grantContains(grants, r.Route) {
 				decision, reason = Allow, "APPROVAL_SATISFIED"
-			} else if !slices.Contains(res.ApprovalRoutes, r.Route) {
-				res.ApprovalRoutes = append(res.ApprovalRoutes, r.Route)
+			} else {
+				if !slices.Contains(res.ApprovalRoutes, r.Route) {
+					res.ApprovalRoutes = append(res.ApprovalRoutes, r.Route)
+				}
+				if r.disallowSelfApproval {
+					if res.SelfApprovalDisallowed == nil {
+						res.SelfApprovalDisallowed = make(map[string]bool)
+					}
+					res.SelfApprovalDisallowed[r.Route] = true
+				}
+			}
+		}
+		for _, ch := range r.notify {
+			if !slices.Contains(notifyByDecision[decision], ch) {
+				notifyByDecision[decision] = append(notifyByDecision[decision], ch)
 			}
 		}
 		if priority[decision] > priority[res.Decision] {
@@ -128,6 +142,10 @@ func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []A
 	}
 	if res.Decision != Approve {
 		res.ApprovalRoutes = nil
+		res.SelfApprovalDisallowed = nil
+	}
+	if chs := notifyByDecision[res.Decision]; len(chs) > 0 {
+		res.NotifyChannels = chs
 	}
 	return res
 }

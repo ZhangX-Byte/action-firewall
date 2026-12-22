@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 
 	"action-firewall/internal/envelope"
@@ -84,7 +85,9 @@ func Replay(ctx context.Context, base, cand *Engine, fixtures []ReplayFixture) R
 			cRes := cand.Evaluate(ctx, f.EvaluationInput)
 			entry.Candidate = &cRes
 			entry.Changed = bRes.Decision != cRes.Decision || bRes.Reason != cRes.Reason ||
-				!slices.Equal(bRes.ApprovalRoutes, cRes.ApprovalRoutes)
+				!slices.Equal(bRes.ApprovalRoutes, cRes.ApprovalRoutes) ||
+				!maps.Equal(bRes.SelfApprovalDisallowed, cRes.SelfApprovalDisallowed) ||
+				!slices.Equal(bRes.NotifyChannels, cRes.NotifyChannels)
 			if entry.Changed {
 				report.Changed++
 			}

@@ -16,6 +16,8 @@ import (
 	"cel.dev/cel-go/cel"
 	celenv "cel.dev/cel-go/common/env"
 	"cel.dev/cel-go/common/operators"
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -23,31 +25,42 @@ var validName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type compiledRule struct {
 	Rule
-	program cel.Program
+	disallowSelfApproval bool
+	notify               []string
+	program              cel.Program
 }
 
 // Engine is an immutable compiled policy bound to one action definition.
 type Engine struct {
-	version    string
-	definition envelope.ActionDefinition
-	rules      []compiledRule
+	version        string
+	definition     envelope.ActionDefinition
+	rules          []compiledRule
+	notifyChannels []string
 }
 
 func (e *Engine) Count() int                            { return len(e.rules) }
 func (e *Engine) Version() string                       { return e.version }
 func (e *Engine) Definition() envelope.ActionDefinition { return e.definition }
 
+// NotifyChannels returns the deduplicated list of logical notification channel
+// IDs referenced anywhere in this compiled policy.
+func (e *Engine) NotifyChannels() []string {
+	return append([]string(nil), e.notifyChannels...)
+}
+
 // RuleSummaries returns read-only metadata for every compiled rule.
 func (e *Engine) RuleSummaries() []RuleSummary {
 	out := make([]RuleSummary, 0, len(e.rules))
 	for _, r := range e.rules {
 		out = append(out, RuleSummary{
-			ID:        r.ID,
-			Decision:  r.Decision,
-			Reason:    r.Reason,
-			Route:     r.Route,
-			Condition: r.Condition,
-			Require:   append([]string(nil), r.Require...),
+			ID:                   r.ID,
+			Decision:             r.Decision,
+			Reason:               r.Reason,
+			Route:                r.Route,
+			DisallowSelfApproval: r.disallowSelfApproval,
+			Notify:               append([]string(nil), r.notify...),
+			Condition:            r.Condition,
+			Require:              append([]string(nil), r.Require...),
 		})
 	}
 	return out
@@ -81,6 +94,7 @@ func Compile(data []byte, def envelope.ActionDefinition) (*Engine, error) {
 	}
 	rules := make([]compiledRule, 0, len(doc.Policies))
 	seen := map[string]bool{}
+	var allNotify []string
 	for i, r := range doc.Policies {
 		if r.Decision == "" && len(r.Require) > 0 {
 			r.Decision = Deny
@@ -88,6 +102,28 @@ func Compile(data []byte, def envelope.ActionDefinition) (*Engine, error) {
 		if !validName.MatchString(r.ID) || seen[r.ID] || !validName.MatchString(r.Reason) || priority[r.Decision] == 0 ||
 			(r.Decision == Approve) != (r.Route != "") || (r.Route != "" && !validName.MatchString(r.Route)) {
 			return nil, fmt.Errorf("invalid or duplicate policy at index %d", i)
+		}
+		if r.DisallowSelfApproval != nil && r.Decision != Approve {
+			return nil, fmt.Errorf("rule %s: disallow_self_approval is only valid on approve rules", r.ID)
+		}
+		disallowSelf := false
+		if r.Decision == Approve {
+			disallowSelf = doc.DisallowSelfApproval
+			if r.DisallowSelfApproval != nil {
+				disallowSelf = *r.DisallowSelfApproval
+			}
+		}
+		var ruleNotify []string
+		for _, ch := range r.Notify {
+			if !validName.MatchString(ch) {
+				return nil, fmt.Errorf("rule %s: invalid notify channel %q", r.ID, ch)
+			}
+			if !slices.Contains(ruleNotify, ch) {
+				ruleNotify = append(ruleNotify, ch)
+			}
+			if !slices.Contains(allNotify, ch) {
+				allNotify = append(allNotify, ch)
+			}
 		}
 		seen[r.ID] = true
 		condition, err := ruleCondition(r, def)
@@ -106,7 +142,12 @@ func Compile(data []byte, def envelope.ActionDefinition) (*Engine, error) {
 		if err != nil {
 			return nil, fmt.Errorf("rule %s: %w", r.ID, err)
 		}
-		rules = append(rules, compiledRule{Rule: r, program: program})
+		rules = append(rules, compiledRule{
+			Rule:                 r,
+			disallowSelfApproval: disallowSelf,
+			notify:               ruleNotify,
+			program:              program,
+		})
 	}
 	defJSON, err := json.Marshal(def)
 	if err != nil {
@@ -116,7 +157,12 @@ func Compile(data []byte, def envelope.ActionDefinition) (*Engine, error) {
 	h.Write(data)
 	h.Write([]byte{0})
 	h.Write(defJSON)
-	return &Engine{version: hex.EncodeToString(h.Sum(nil)), definition: def, rules: rules}, nil
+	return &Engine{
+		version:        hex.EncodeToString(h.Sum(nil)),
+		definition:     def,
+		rules:          rules,
+		notifyChannels: allNotify,
+	}, nil
 }
 
 // ruleCondition turns `require` into an equivalent CEL condition that matches
@@ -165,5 +211,41 @@ func newEnv() (*cel.Env, error) {
 		cel.Variable("facts", cel.MapType(cel.StringType, cel.DynType)),
 		cel.Variable("counters", cel.MapType(cel.StringType, cel.IntType)),
 		cel.Variable("idempotency_key_seen", cel.BoolType),
+		cel.Function("sql_op",
+			cel.Overload("sql_op_string",
+				[]*cel.Type{cel.StringType}, cel.StringType,
+				cel.UnaryBinding(func(v ref.Val) ref.Val {
+					s, ok := v.Value().(string)
+					if !ok {
+						return types.String("UNKNOWN")
+					}
+					return types.String(SQLOp(s))
+				}),
+			),
+		),
+		cel.Function("sql_has_where",
+			cel.Overload("sql_has_where_string",
+				[]*cel.Type{cel.StringType}, cel.BoolType,
+				cel.UnaryBinding(func(v ref.Val) ref.Val {
+					s, ok := v.Value().(string)
+					if !ok {
+						return types.Bool(false)
+					}
+					return types.Bool(SQLHasWhere(s))
+				}),
+			),
+		),
+		cel.Function("sql_multi_stmt",
+			cel.Overload("sql_multi_stmt_string",
+				[]*cel.Type{cel.StringType}, cel.BoolType,
+				cel.UnaryBinding(func(v ref.Val) ref.Val {
+					s, ok := v.Value().(string)
+					if !ok {
+						return types.Bool(true)
+					}
+					return types.Bool(SQLMultiStmt(s))
+				}),
+			),
+		),
 	)
 }

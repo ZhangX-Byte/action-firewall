@@ -1,0 +1,64 @@
+# CI/CD Pull Request Merge Gate Blueprint
+#
+# Governs automated or agent-assisted pull request merges in CI pipelines.
+# All security-relevant signals MUST come from a server-side trusted Fact
+# Provider (e.g., GitHub/GitLab API checks), never from untrusted client input.
+#
+# Action arguments (bound into ActionHash):
+#   - base_branch: string (e.g. "main")
+#   - head_sha: string (exact commit SHA to merge)
+#
+# Trusted facts (from Fact Provider):
+#   - ci_passed: bool
+#   - security_scan_passed: bool
+#   - touches_sensitive_path: bool
+#   - ai_authored: bool
+#   - changed_lines: integer
+#   - recent_merges_1h: integer
+tool:
+  name: merge_pull_request
+  version: "1"
+policies:
+  - id: deny-checks-failed
+    condition: 'facts["ci_passed"] != true || facts["security_scan_passed"] != true'
+    decision: deny
+    reason_code: CI_OR_SECURITY_CHECK_FAILED
+    notify:
+      - team-ci-alerts
+
+  - id: deny-duplicate-merge
+    condition: idempotency_key_seen
+    decision: deny
+    reason_code: DUPLICATE_MERGE_ACTION
+
+  - id: quarantine-high-frequency-merges
+    condition: 'facts["recent_merges_1h"] >= 10 || counters["actor_tool_10m"] >= 5'
+    decision: quarantine
+    reason_code: HIGH_FREQUENCY_AUTO_MERGE
+    notify:
+      - team-ci-alerts
+
+  - id: approve-sensitive-path
+    condition: 'facts["touches_sensitive_path"] == true'
+    decision: approve
+    reason_code: SENSITIVE_PATH_CHANGE
+    approval_route: code_owner
+    disallow_self_approval: true
+    notify:
+      - team-ci-alerts
+
+  - id: approve-large-ai-change
+    condition: 'facts["ai_authored"] == true && facts["changed_lines"] > 300'
+    decision: approve
+    reason_code: LARGE_AI_AUTHORED_CHANGE
+    approval_route: tech_lead
+    disallow_self_approval: true
+    notify:
+      - team-ci-alerts
+
+  - id: allow-small-green-pr
+    condition: 'facts["ci_passed"] == true && facts["security_scan_passed"] == true'
+    decision: allow
+    reason_code: CI_MERGE_READY
+    notify:
+      - team-ci-alerts

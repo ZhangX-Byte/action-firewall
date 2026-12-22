@@ -27,6 +27,7 @@ import (
 	"action-firewall/internal/facts"
 	"action-firewall/internal/firewall"
 	"action-firewall/internal/identity"
+	"action-firewall/internal/notify"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/mysql"
@@ -46,6 +47,9 @@ type serverConfig struct {
 	ExecEndpoint     string
 	DemoMode         bool
 	ShadowMode       bool
+	ShadowNotify     bool
+	ConsoleURL       string
+	NotifyChannels   map[string]notify.ChannelConfig
 	DemoBackendURL   string
 	AllowedOrigin    string
 	IdemSecret       []byte
@@ -98,6 +102,11 @@ func runServe(args []string, out io.Writer) error {
 	if err := validateFactToken(factToken, factEndpoint, demoMode); err != nil {
 		return err
 	}
+	notifyChannels, err := parseNotifyChannels(os.Getenv("ACTION_FIREWALL_NOTIFY_CHANNELS"))
+	if err != nil {
+		return err
+	}
+	shadowNotify := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY") == "1"
 
 	cfg := serverConfig{
 		Addr:             listenAddr,
@@ -112,6 +121,9 @@ func runServe(args []string, out io.Writer) error {
 		ExecEndpoint:     os.Getenv("ACTION_FIREWALL_EXEC_ENDPOINT"),
 		DemoMode:         demoMode,
 		ShadowMode:       *shadowFlag,
+		ShadowNotify:     shadowNotify,
+		ConsoleURL:       strings.TrimSpace(os.Getenv("ACTION_FIREWALL_CONSOLE_URL")),
+		NotifyChannels:   notifyChannels,
 		DemoBackendURL:   strings.TrimRight(envOr("ACTION_FIREWALL_DEMO_BACKEND_URL", "http://127.0.0.1:8090"), "/"),
 		AllowedOrigin:    envOr("ACTION_FIREWALL_ALLOWED_ORIGIN", ""),
 		IdemSecret:       idemSecret,
@@ -167,6 +179,20 @@ func runServe(args []string, out io.Writer) error {
 		return fmt.Errorf("configure approver tokens: %w", err)
 	}
 
+	var notifyDispatcher *notify.Dispatcher
+	if len(cfg.NotifyChannels) > 0 {
+		notifyReg, err := notify.NewRegistry(cfg.NotifyChannels)
+		if err != nil {
+			return fmt.Errorf("configure notify channels: %w", err)
+		}
+		notifyDispatcher = notify.NewDispatcher(notify.DispatcherConfig{
+			Registry:     notifyReg,
+			Audit:        auditWriter,
+			ConsoleBase:  cfg.ConsoleURL,
+			ShadowNotify: cfg.ShadowNotify,
+		})
+	}
+
 	store := mysql.New(db)
 	svc, err := firewall.New(firewall.Config{
 		Store:             store,
@@ -177,12 +203,19 @@ func runServe(args []string, out io.Writer) error {
 		ExecutorID:        envOr("ACTION_FIREWALL_EXECUTOR_ID", "action-firewall-server"),
 		FactMaxAge:        2 * time.Minute,
 		ShadowMode:        cfg.ShadowMode,
+		ChannelNotifier:   notifyDispatcher,
 	})
 	if err != nil {
+		if notifyDispatcher != nil {
+			_ = notifyDispatcher.Close(context.Background())
+		}
 		return err
 	}
 
 	if err := registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint, cfg.DemoMode); err != nil {
+		if notifyDispatcher != nil {
+			_ = notifyDispatcher.Close(context.Background())
+		}
 		return err
 	}
 	if cfg.DemoMode {
@@ -253,7 +286,26 @@ func runServe(args []string, out io.Writer) error {
 	<-ctx.Done()
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
-	return httpSrv.Shutdown(shutdownCtx)
+	err = httpSrv.Shutdown(shutdownCtx)
+	if notifyDispatcher != nil {
+		_ = notifyDispatcher.Close(shutdownCtx)
+	}
+	return err
+}
+
+func parseNotifyChannels(raw string) (map[string]notify.ChannelConfig, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	var out map[string]notify.ChannelConfig
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, fmt.Errorf("parse ACTION_FIREWALL_NOTIFY_CHANNELS: %w", err)
+	}
+	if _, err := notify.NewRegistry(out); err != nil {
+		return nil, fmt.Errorf("validate ACTION_FIREWALL_NOTIFY_CHANNELS: %w", err)
+	}
+	return out, nil
 }
 
 func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factToken, execEndpoint string, demo bool) error {

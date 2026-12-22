@@ -481,3 +481,19 @@ func TestServeShadowModeZeroExecution(t *testing.T) {
 		t.Fatalf("shadow audit log missing expected shadow metadata: %s", string(auditBytes))
 	}
 }
+
+func TestParseNotifyChannels(t *testing.T) {
+	if ch, err := parseNotifyChannels(""); err != nil || ch != nil {
+		t.Fatalf("empty env should return nil, nil; got %v, %v", ch, err)
+	}
+	ch, err := parseNotifyChannels(`{"team-db-alerts":{"type":"slack","url":"https://hooks.example.test/services/1"}}`)
+	if err != nil || len(ch) != 1 {
+		t.Fatalf("valid channels failed: %v, %v", ch, err)
+	}
+	if _, err := parseNotifyChannels(`{"bad":{"type":"irc","url":"https://hooks.example.test"}}`); err == nil {
+		t.Fatal("expected unsupported type error")
+	}
+	if _, err := parseNotifyChannels(`{"bad":{"type":"generic","url":"javascript:alert(1)"}}`); err == nil {
+		t.Fatal("expected invalid URL error")
+	}
+}

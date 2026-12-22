@@ -29,7 +29,7 @@ import (
 	"action-firewall/internal/storage/mysql"
 )
 
-const Version = "0.2.3"
+const Version = "0.3.0"
 
 // DemoRole describes a selectable demo identity surfaced only when demo_mode=true.
 type DemoRole struct {
@@ -780,6 +780,14 @@ func (s *Server) handleValidatePolicy(w http.ResponseWriter, r *http.Request, _ 
 		})
 		return
 	}
+	if err := s.opts.Service.ValidateNotifyChannels(engine.NotifyChannels()); err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+			"valid":  false,
+			"error":  "unknown_notify_channel",
+			"detail": sanitizeDiagnostic(err),
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"valid":          true,
 		"tool":           engine.Definition().Tool.Name,
@@ -1007,6 +1015,8 @@ func decodeStrictJSON(r io.Reader, limit int64, dst any) error {
 
 func writeStoreError(w http.ResponseWriter, err error) {
 	switch {
+	case errors.Is(err, firewall.ErrSelfApprovalForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "SELF_APPROVAL_FORBIDDEN"})
 	case errors.Is(err, mysql.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 	case errors.Is(err, mysql.ErrTokenReused):

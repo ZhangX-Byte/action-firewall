@@ -90,6 +90,8 @@ export function Policies() {
     setUploadName(file.name);
   };
 
+  const activePolicy = policies.find((item) => item.tool === selectedTool);
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -263,6 +265,65 @@ export function Policies() {
           )}
         </section>
       </div>
+
+      {activePolicy && activePolicy.rules && activePolicy.rules.length > 0 && (
+        <section className="rounded-lg border border-border bg-white shadow-sm overflow-hidden">
+          <div className="border-b border-border bg-slate-50/70 px-4 py-2.5 text-xs font-semibold text-slate-800">
+            Active Policy Rules ({activePolicy.rules.length})
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="border-b border-border bg-slate-50 text-[11px] font-medium uppercase tracking-wider text-slate-500">
+                <tr>
+                  <th className="px-4 py-2">Rule ID</th>
+                  <th className="px-4 py-2">Decision</th>
+                  <th className="px-4 py-2">Reason</th>
+                  <th className="px-4 py-2">Route &amp; Governance</th>
+                  <th className="px-4 py-2">Notify Channels</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {activePolicy.rules.map((r) => (
+                  <tr key={r.id}>
+                    <td className="px-4 py-2 font-mono text-slate-900">{r.id}</td>
+                    <td className="px-4 py-2"><StatusBadge value={r.decision} /></td>
+                    <td className="px-4 py-2 font-mono text-slate-600">{r.reason_code}</td>
+                    <td className="px-4 py-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {r.approval_route ? (
+                          <span className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] text-amber-800 ring-1 ring-amber-200">
+                            {r.approval_route}
+                          </span>
+                        ) : (
+                          <span className="text-slate-400">—</span>
+                        )}
+                        {r.disallow_self_approval && (
+                          <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 ring-1 ring-rose-200">
+                            no self-approval
+                          </span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-4 py-2">
+                      {r.notify && r.notify.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {r.notify.map((ch) => (
+                            <span key={ch} className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] text-sky-800">
+                              {ch}
+                            </span>
+                          ))}
+                        </div>
+                      ) : (
+                        <span className="text-slate-400">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

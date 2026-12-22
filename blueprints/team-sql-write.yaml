@@ -1,0 +1,76 @@
+# Team SQL Write Gate Blueprint
+#
+# Protects shared staging and production databases when developers or coding
+# agents propose SQL execution through a controlled DB tool.
+#
+# Action arguments (untrusted input; NEVER trust caller-provided row counts):
+#   - sql: string (raw SQL statement inspected by conservative SQL lexer)
+#
+# Trusted facts (from server-side Fact Provider bound to target DB & SQL digest,
+# e.g., computed via read-only EXPLAIN / planner row estimate):
+#   - environment: "prod" | "staging" | "dev"
+#   - database_write_allowed: bool
+#   - row_estimate_available: bool (fail-closed: false forces human approval)
+#   - estimated_rows: integer (authoritative server-side estimated affected rows)
+#
+# Defense-in-depth: downstream executors SHOULD also enforce a hard RowsAffected
+# ceiling inside the database transaction and roll back if exceeded.
+tool:
+  name: execute_sql
+  version: "1"
+policies:
+  - id: deny-multi-statement
+    condition: 'sql_multi_stmt(action.arguments["sql"])'
+    decision: deny
+    reason_code: SQL_MULTI_STATEMENT
+    notify:
+      - team-db-alerts
+
+  - id: deny-unknown-or-ambiguous-sql
+    condition: 'sql_op(action.arguments["sql"]) == "UNKNOWN"'
+    decision: deny
+    reason_code: SQL_UNKNOWN_OR_UNSAFE
+    notify:
+      - team-db-alerts
+
+  - id: deny-destructive-ddl-or-privileges
+    condition: 'sql_op(action.arguments["sql"]) in ["DROP", "TRUNCATE", "GRANT", "REVOKE"]'
+    decision: deny
+    reason_code: SQL_DESTRUCTIVE_OP
+    notify:
+      - team-db-alerts
+
+  - id: deny-unscoped-write
+    condition: 'sql_op(action.arguments["sql"]) in ["UPDATE", "DELETE"] && !sql_has_where(action.arguments["sql"])'
+    decision: deny
+    reason_code: SQL_MISSING_WHERE
+    notify:
+      - team-db-alerts
+
+  - id: deny-database-write-disabled
+    condition: 'sql_op(action.arguments["sql"]) != "SELECT" && facts["database_write_allowed"] != true'
+    decision: deny
+    reason_code: DATABASE_WRITE_DISABLED
+    notify:
+      - team-db-alerts
+
+  - id: approve-prod-write-or-large-impact
+    condition: 'sql_op(action.arguments["sql"]) != "SELECT" && (facts["environment"] == "prod" || facts["row_estimate_available"] != true || facts["estimated_rows"] < 0 || facts["estimated_rows"] > 50)'
+    decision: approve
+    reason_code: PROD_OR_LARGE_SQL_WRITE
+    approval_route: tech_lead
+    disallow_self_approval: true
+    notify:
+      - team-db-alerts
+
+  - id: allow-staging-small-write-with-notify
+    condition: 'sql_op(action.arguments["sql"]) != "SELECT" && facts["environment"] == "staging" && facts["row_estimate_available"] == true && facts["estimated_rows"] >= 0 && facts["estimated_rows"] <= 50'
+    decision: allow
+    reason_code: STAGING_SMALL_WRITE_ALLOWED
+    notify:
+      - team-db-alerts
+
+  - id: allow-readonly-select
+    condition: 'sql_op(action.arguments["sql"]) == "SELECT"'
+    decision: allow
+    reason_code: READONLY_SELECT_ALLOWED

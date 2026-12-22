@@ -1,0 +1,232 @@
+package notify
+
+import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+// FormatPayload renders one redacted informational notification for the
+// channel's target platform without any external dependencies.
+func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, error) {
+	title := buildTitle(msg)
+	markdown := buildMarkdownBody(title, msg)
+	headers := map[string]string{}
+
+	switch cfg.Type {
+	case "generic":
+		payload := map[string]any{
+			"title":                    title,
+			"channel_id":               msg.ChannelID,
+			"tenant_id":                msg.TenantID,
+			"action_id":                msg.ActionID,
+			"decision":                 msg.Decision,
+			"state":                    msg.State,
+			"reason_code":              msg.Reason,
+			"actor_id":                 msg.ActorID,
+			"tool":                     msg.Tool,
+			"target":                   map[string]string{"type": msg.TargetType, "id": msg.TargetID},
+			"summary":                  msg.Summary,
+			"matched_rules":            msg.MatchedRules,
+			"approval_routes":          msg.ApprovalRoutes,
+			"self_approval_disallowed": msg.SelfApprovalDisallowed,
+			"audit_ref":                msg.AuditRef,
+			"console_url":              msg.ConsoleURL,
+			"shadow_mode":              msg.ShadowMode,
+			"occurred_at":              msg.OccurredAt.UTC().Format("2006-01-02T15:04:05Z"),
+		}
+		body, err := json.Marshal(payload)
+		if err != nil {
+			return nil, nil, err
+		}
+		if cfg.Secret != "" {
+			mac := hmac.New(sha256.New, []byte(cfg.Secret))
+			_, _ = mac.Write(body)
+			headers["X-ActionFirewall-Signature"] = "sha256=" + hex.EncodeToString(mac.Sum(nil))
+		}
+		return body, headers, nil
+
+	case "feishu":
+		template := "blue"
+		switch msg.Decision {
+		case "deny":
+			template = "red"
+		case "approve":
+			template = "orange"
+		case "quarantine":
+			template = "purple"
+		case "allow":
+			template = "green"
+		}
+		elements := []any{
+			map[string]any{
+				"tag":     "markdown",
+				"content": markdown,
+			},
+		}
+		if msg.ConsoleURL != "" {
+			elements = append(elements, map[string]any{
+				"tag": "action",
+				"actions": []any{
+					map[string]any{
+						"tag":  "button",
+						"type": "primary",
+						"text": map[string]any{"tag": "plain_text", "content": "Open in Action Firewall Console"},
+						"url":  msg.ConsoleURL,
+					},
+				},
+			})
+		}
+		payload := map[string]any{
+			"msg_type": "interactive",
+			"card": map[string]any{
+				"header": map[string]any{
+					"template": template,
+					"title":    map[string]any{"tag": "plain_text", "content": title},
+				},
+				"elements": elements,
+			},
+		}
+		if cfg.Secret != "" {
+			ts := strconv.FormatInt(msg.OccurredAt.UTC().Unix(), 10)
+			payload["timestamp"] = ts
+			payload["sign"] = feishuSign(ts, cfg.Secret)
+		}
+		body, err := json.Marshal(payload)
+		return body, headers, err
+
+	case "slack":
+		blocks := []any{
+			map[string]any{
+				"type": "header",
+				"text": map[string]any{"type": "plain_text", "text": truncate(title, 150)},
+			},
+			map[string]any{
+				"type": "section",
+				"fields": []any{
+					map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*Decision:*\n`%s` (%s)", strings.ToUpper(msg.Decision), msg.State)},
+					map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*Actor:*\n`%s`", msg.ActorID)},
+					map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*Action:*\n`%s` -> `%s/%s`", msg.Tool, msg.TargetType, msg.TargetID)},
+					map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*Reason:*\n`%s`", msg.Reason)},
+				},
+			},
+		}
+		metaLines := []string{fmt.Sprintf("Action ID: `%s`", msg.ActionID)}
+		if len(msg.MatchedRules) > 0 {
+			metaLines = append(metaLines, fmt.Sprintf("Rules: `%s`", strings.Join(msg.MatchedRules, ", ")))
+		}
+		if len(msg.ApprovalRoutes) > 0 {
+			metaLines = append(metaLines, fmt.Sprintf("Routes: `%s`", strings.Join(msg.ApprovalRoutes, ", ")))
+		}
+		if msg.Summary != "" {
+			metaLines = append(metaLines, fmt.Sprintf("Summary: %s", truncate(msg.Summary, 240)))
+		}
+		if msg.AuditRef != "" {
+			metaLines = append(metaLines, fmt.Sprintf("Audit Ref: `%s`", truncate(msg.AuditRef, 24)))
+		}
+		blocks = append(blocks, map[string]any{
+			"type": "context",
+			"elements": []any{
+				map[string]any{"type": "mrkdwn", "text": strings.Join(metaLines, " · ")},
+			},
+		})
+		if msg.ConsoleURL != "" {
+			blocks = append(blocks, map[string]any{
+				"type": "actions",
+				"elements": []any{
+					map[string]any{
+						"type": "button",
+						"text": map[string]any{"type": "plain_text", "text": "Open Console"},
+						"url":  msg.ConsoleURL,
+					},
+				},
+			})
+		}
+		payload := map[string]any{
+			"text":   title,
+			"blocks": blocks,
+		}
+		body, err := json.Marshal(payload)
+		return body, headers, err
+
+	case "dingtalk":
+		payload := map[string]any{
+			"msgtype": "markdown",
+			"markdown": map[string]any{
+				"title": title,
+				"text":  markdown,
+			},
+		}
+		body, err := json.Marshal(payload)
+		return body, headers, err
+
+	case "wecom":
+		payload := map[string]any{
+			"msgtype": "markdown",
+			"markdown": map[string]any{
+				"content": markdown,
+			},
+		}
+		body, err := json.Marshal(payload)
+		return body, headers, err
+
+	default:
+		return nil, nil, fmt.Errorf("unsupported channel type %q", cfg.Type)
+	}
+}
+
+func buildTitle(msg Message) string {
+	prefix := ""
+	if msg.ShadowMode {
+		prefix = "[SHADOW MODE] "
+	}
+	return fmt.Sprintf("%sAction Firewall · %s · %s (%s)",
+		prefix, strings.ToUpper(msg.Decision), msg.Tool, msg.ActionID)
+}
+
+func buildMarkdownBody(title string, msg Message) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "### %s\n", title)
+	fmt.Fprintf(&b, "- **Action ID**: `%s`\n", msg.ActionID)
+	fmt.Fprintf(&b, "- **Decision / State**: `%s` / `%s`\n", strings.ToUpper(msg.Decision), msg.State)
+	fmt.Fprintf(&b, "- **Reason**: `%s`\n", msg.Reason)
+	fmt.Fprintf(&b, "- **Actor**: `%s`\n", msg.ActorID)
+	fmt.Fprintf(&b, "- **Target**: `%s/%s`\n", msg.TargetType, msg.TargetID)
+	if len(msg.MatchedRules) > 0 {
+		fmt.Fprintf(&b, "- **Matched Rules**: `%s`\n", strings.Join(msg.MatchedRules, ", "))
+	}
+	if len(msg.ApprovalRoutes) > 0 {
+		fmt.Fprintf(&b, "- **Approval Routes**: `%s`\n", strings.Join(msg.ApprovalRoutes, ", "))
+	}
+	if len(msg.SelfApprovalDisallowed) > 0 {
+		b.WriteString("- **Self-Approval**: disabled (teammate or +1 required)\n")
+	}
+	if msg.Summary != "" {
+		fmt.Fprintf(&b, "- **Summary**: %s\n", truncate(msg.Summary, 240))
+	}
+	if msg.AuditRef != "" {
+		fmt.Fprintf(&b, "- **Audit Ref**: `%s`\n", truncate(msg.AuditRef, 24))
+	}
+	if msg.ConsoleURL != "" {
+		fmt.Fprintf(&b, "- **Console**: [Open in Action Firewall](%s)\n", msg.ConsoleURL)
+	}
+	return b.String()
+}
+
+func feishuSign(timestamp, secret string) string {
+	stringToSign := timestamp + "\n" + secret
+	mac := hmac.New(sha256.New, []byte(stringToSign))
+	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func truncate(s string, maxLen int) string {
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen] + "..."
+}

@@ -9,11 +9,34 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"action-firewall/internal/envelope"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/staging"
+)
+
+type exitError struct {
+	code int
+	err  error
+}
+
+func (e *exitError) Error() string {
+	if e.err != nil {
+		return e.err.Error()
+	}
+	return fmt.Sprintf("exit status %d", e.code)
+}
+
+func (e *exitError) Unwrap() error { return e.err }
+
+const (
+	ciExitAllow      = 0
+	ciExitApprove    = 10
+	ciExitQuarantine = 11
+	ciExitDeny       = 12
+	ciExitError      = 20
 )
 
 var (
@@ -56,32 +79,40 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 	outputPath := flags.String("output", "", "write JSON output to file instead of stdout")
 	caseName := flags.String("case", "", "evaluate only this fixture")
 	n := flags.Int("n", 10000, "number of benchmark evaluations")
+	ciExitCode := flags.Bool("ci-exit-code", false, "return deterministic CI exit codes for eval (0=allow, 10=approve, 11=quarantine, 12=deny, 20=error)")
+	hasCIExitArg := cmd == "eval" && hasCIExitFlag(args[1:])
+	wrapCIErr := func(err error) error {
+		if err != nil && cmd == "eval" && (*ciExitCode || hasCIExitArg) {
+			return &exitError{code: ciExitError, err: err}
+		}
+		return err
+	}
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
-		return err
+		return wrapCIErr(err)
 	}
 	if flags.NArg() != 0 || *n < 1 || *n > 1_000_000 {
-		return errors.New("unexpected arguments or -n outside 1..1000000")
+		return wrapCIErr(errors.New("unexpected arguments or -n outside 1..1000000"))
 	}
 
 	defBytes, err := readBounded(*defPath, 64<<10)
 	if err != nil {
-		return err
+		return wrapCIErr(err)
 	}
 	def, err := envelope.LoadActionDefinition(defBytes, staging.IsKnownCounter)
 	if err != nil {
-		return fmt.Errorf("action definition rejected: %w", err)
+		return wrapCIErr(fmt.Errorf("action definition rejected: %w", err))
 	}
 	polBytes, err := readBounded(*policyPath, policy.MaxPolicyBytes)
 	if err != nil {
-		return err
+		return wrapCIErr(err)
 	}
 	start := time.Now()
 	engine, err := policy.Compile(polBytes, def)
 	if err != nil {
-		return fmt.Errorf("policy rejected: %w", err)
+		return wrapCIErr(fmt.Errorf("policy rejected: %w", err))
 	}
 	compileTime := time.Since(start)
 
@@ -100,7 +131,7 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 	if *inputPath != "-" {
 		f, err := os.Open(*inputPath)
 		if err != nil {
-			return err
+			return wrapCIErr(err)
 		}
 		defer f.Close()
 		stdin = f
@@ -108,7 +139,7 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 	if *outputPath != "" {
 		f, err := os.Create(*outputPath)
 		if err != nil {
-			return err
+			return wrapCIErr(err)
 		}
 		defer f.Close()
 		out = f
@@ -116,19 +147,27 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 
 	fixtures, err := policy.LoadReplayFixtures(stdin, *caseName)
 	if err != nil {
-		return err
+		return wrapCIErr(err)
 	}
 	ctx := context.Background()
 	enc := json.NewEncoder(out)
 	switch cmd {
 	case "eval":
+		maxCode := ciExitAllow
 		for _, f := range fixtures {
+			res := engine.Evaluate(ctx, f.EvaluationInput)
 			if err := enc.Encode(struct {
 				Name string `json:"case"`
 				policy.Result
-			}{f.Name, engine.Evaluate(ctx, f.EvaluationInput)}); err != nil {
-				return err
+			}{f.Name, res}); err != nil {
+				return wrapCIErr(err)
 			}
+			if code := decisionCIExitCode(res.Decision); code > maxCode {
+				maxCode = code
+			}
+		}
+		if *ciExitCode && maxCode != ciExitAllow {
+			return &exitError{code: maxCode}
 		}
 		return nil
 	case "bench":
@@ -142,6 +181,33 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		return benchmark(ctx, enc, engine, compileTime, samples, *n)
 	default:
 		return enc.Encode(policy.Replay(ctx, engine, candidate, fixtures))
+	}
+}
+
+func hasCIExitFlag(args []string) bool {
+	for _, a := range args {
+		if a == "-ci-exit-code" || a == "--ci-exit-code" ||
+			a == "-ci-exit-code=true" || a == "--ci-exit-code=true" ||
+			a == "-ci-exit-code=1" || a == "--ci-exit-code=1" {
+			return true
+		}
+		if strings.HasPrefix(a, "-ci-exit-code=") || strings.HasPrefix(a, "--ci-exit-code=") {
+			return false
+		}
+	}
+	return false
+}
+
+func decisionCIExitCode(d policy.Decision) int {
+	switch d {
+	case policy.Allow:
+		return ciExitAllow
+	case policy.Approve:
+		return ciExitApprove
+	case policy.Quarantine:
+		return ciExitQuarantine
+	default:
+		return ciExitDeny
 	}
 }
 

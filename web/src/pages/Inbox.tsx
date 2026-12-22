@@ -153,6 +153,13 @@ export function Inbox() {
   const grantedSet = new Set((detail?.approval_grants || []).map((g) => g.route_id));
   const allowedRoutes = meta?.approver.allowed_routes || [];
   const canApproveRoute = (r: string) => allowedRoutes.includes('*') || allowedRoutes.includes(r);
+  const isSelfActor = Boolean(
+    intent &&
+      meta?.approver.approver_id &&
+      meta.approver.approver_id.trim().toLowerCase() === intent.actor_id.trim().toLowerCase(),
+  );
+  const routeDisallowsSelf = (r: string) => Boolean(evalResult?.self_approval_disallowed?.[r]);
+  const selfApprovalBlocked = Boolean(routeId && isSelfActor && routeDisallowsSelf(routeId));
 
   const remaining = (intent?.required_routes || []).filter(r => !grantedSet.has(r));
   const managing = !!meta?.approver.can_manage || canApproveRoute('*');
@@ -400,6 +407,16 @@ export function Inbox() {
                         </span>
                       ))}
                     </div>
+                    {evalResult?.notify_channels && evalResult.notify_channels.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1 pt-1">
+                        <span className="text-[10px] font-medium text-slate-500">notify:</span>
+                        {evalResult.notify_channels.map((ch) => (
+                          <span key={ch} className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] text-sky-800">
+                            {ch}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -422,6 +439,11 @@ export function Inbox() {
                         >
                           {grant ? <CheckCircle2 className="h-3.5 w-3.5" /> : <Clock className="h-3.5 w-3.5" />}
                           <span className="font-mono font-medium">{route}</span>
+                          {routeDisallowsSelf(route) && (
+                            <span className="rounded bg-white/80 px-1 py-0.5 text-[10px] font-medium text-amber-900 ring-1 ring-amber-200">
+                              no self-approval
+                            </span>
+                          )}
                           {grant && <span className="text-[11px] opacity-80">by {grant.approved_by}</span>}
                         </div>
                       );
@@ -453,6 +475,12 @@ export function Inbox() {
                 )}
                 {intent.state === 'PENDING_APPROVAL' && (
                   <>
+                    {selfApprovalBlocked && (
+                      <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+                        <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
+                        <span>Self-approval disabled: a teammate or +1 must approve</span>
+                      </div>
+                    )}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
                         <label className="block text-[11px] font-medium text-slate-600">Approval Route</label>
@@ -481,7 +509,7 @@ export function Inbox() {
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={actionDisabled || !routeId || !canApproveRoute(routeId) || grantedSet.has(routeId)}
+                        disabled={actionDisabled || !routeId || !canApproveRoute(routeId) || grantedSet.has(routeId) || selfApprovalBlocked}
                         onClick={() =>
                           void runAction(async (aid) => {
                             const res = await api.approve(token, aid, { route_id: routeId, comment: reason });

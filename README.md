@@ -91,6 +91,8 @@ guard several classes of high-consequence action.
 | Customer refund | Non-standard dispute refunds | [YAML](blueprints/customer-refund.yaml) |
 | Reconciliation writeback | Automated matching with isolated exceptions | [YAML](blueprints/reconciliation-writeback.yaml) |
 | Operations data fix | High-risk internal data corrections | [YAML](blueprints/ops-data-fix.yaml) |
+| Team SQL write gate | Shared staging/prod SQL writes with conservative lexer & non-self approval | [YAML](blueprints/team-sql-write.yaml) |
+| CI/CD merge gate | Automated & agent PR merges (`eval --ci-exit-code` + online gate) | [YAML](blueprints/ci-merge-gate.yaml) |
 
 The `internal/` kernel contains zero domain-specific types or tool names:
 
@@ -114,6 +116,10 @@ The `internal/` kernel contains zero domain-specific types or tool names:
 - `internal/mcp`: dynamic MCP Proxy built on the official MCP Go SDK.
 - `internal/audit`: append-only JSONL audit writer with per-event SHA-256 hashes
   and token-fingerprint redaction.
+- `internal/notify`: physically isolated informational notification dispatcher
+  (`generic` + HMAC, `feishu`, `slack`, `dingtalk`, `wecom`) with bounded async
+  queue, 3s timeout, redirect blocking, Shadow Mode suppression, and strict
+  redaction (never receives plaintext approval tokens).
 
 The customer-service refund demonstration lives under
 `examples/refund-demo/` and `policies/refund.yaml`.
@@ -123,6 +129,15 @@ The customer-service refund demonstration lives under
 [![Watch the Action Firewall v0.1.0 demo on Bilibili](https://i0.hdslb.com/bfs/archive/03a96394e0f1b10e984fe7266da5aa1611885e8e.jpg)](https://www.bilibili.com/video/BV1yjUVzUEAW/)
 
 [Watch the 40-second English demo on Bilibili](https://www.bilibili.com/video/BV1yjUVzUEAW/)
+
+## v0.3.0 Team Governance & CI/SQL Gates
+
+Building on `v0.2.0`–`v0.2.3`, `v0.3.0` adds:
+
+- **Non-self approval (`disallow_self_approval`)**: policy-level or per-rule flag persisted in `action_intents.result_payload` (no schema change), enforced inside core `Service.Approve` *before* writing `approval_grants` or consuming single-use approval tokens (`403 SELF_APPROVAL_FORBIDDEN`).
+- **Conservative pure-Go SQL lexer in CEL**: bounded 16 KiB `sql_op`, `sql_has_where`, and `sql_multi_stmt` helpers (fail-closed `UNKNOWN` on comments/quotes/subquery obfuscation, `SELECT FOR UPDATE`, `LOCK IN SHARE MODE`, `INTO OUTFILE/DUMPFILE`, `WITH` CTEs, and malformed/oversized input) plus [`blueprints/team-sql-write.yaml`](blueprints/team-sql-write.yaml).
+- **CI/CD merge gate**: [`blueprints/ci-merge-gate.yaml`](blueprints/ci-merge-gate.yaml), deterministic `action-firewall eval --ci-exit-code` (`0=allow`, `10=approve`, `11=quarantine`, `12=deny`, `20=error`), and ready-to-use [`examples/ci-gate/`](examples/ci-gate/README.md).
+- **Independent notification subsystem (`internal/notify/`)**: zero-dependency formatters for Generic Webhook (HMAC-SHA256), Feishu, Slack, DingTalk, and WeCom configured exclusively via server-side `ACTION_FIREWALL_NOTIFY_CHANNELS`, physically isolated from `ApprovalHook`, with redirect blocking, Shadow Mode suppression (`ACTION_FIREWALL_SHADOW_NOTIFY`), and URL/secret-free audit trails.
 
 ## v0.2.0 Full-Stack Control Plane
 
