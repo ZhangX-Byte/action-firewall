@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -302,6 +303,10 @@ func (s *Service) VerifyApprovalToken(token, tenantID, actionID string) (staging
 // Store returns the underlying Store for read-only console queries.
 func (s *Service) Store() Store { return s.store }
 
+// ShadowMode reports whether the service is running in passive observation
+// mode where downstream executors are never invoked.
+func (s *Service) ShadowMode() bool { return s.shadowMode }
+
 // SubmitRequest combines transport-authenticated identity with untrusted
 // action input.
 type SubmitRequest struct {
@@ -317,9 +322,28 @@ type Submission struct {
 	Envelope        envelope.ActionEnvelope `json:"envelope"`
 	Intent          staging.Intent          `json:"intent"`
 	Evaluation      policy.Result           `json:"evaluation"`
+	ShadowMode      bool                    `json:"shadow_mode"`
+	Executed        bool                    `json:"executed"`
 	ExecutionResult json.RawMessage         `json:"execution_result,omitempty"`
 	Message         string                  `json:"message,omitempty"`
 	AuditError      string                  `json:"audit_error,omitempty"`
+}
+
+func encodeRedactedFactSnapshot(snap facts.Snapshot) json.RawMessage {
+	if len(snap.Facts) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(snap.Facts)
+	if err != nil {
+		return nil
+	}
+	const maxBytes = 16 << 10
+	cleaned := redact.JSON(raw)
+	if len(cleaned) > maxBytes {
+		b, _ := json.Marshal(map[string]any{"_truncated": true, "bytes": len(cleaned)})
+		return b
+	}
+	return cleaned
 }
 
 // Submit validates, evaluates, stages and (when allowed) executes an action.
@@ -416,6 +440,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 			ActionPayload:     payload,
 			FactSnapshotHash:  factSnap.SnapshotHash,
 			FactSourceVersion: factSnap.SourceVersion,
+			FactSnapshot:      encodeRedactedFactSnapshot(factSnap),
 			ExpiresAt:         ts.Add(approvalTTL),
 		},
 		Counters: counterSpecs,
@@ -486,7 +511,10 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 		"idempotency_seen": dc.KeySeen,
 		"counters":         dc.Counters,
 		"hits":             eval.Hits,
+		"shadow":           s.shadowMode,
 		"shadow_mode":      s.shadowMode,
+		"would_decide":     string(eval.Decision),
+		"executed":         false,
 		"approval_routes":  eval.ApprovalRoutes,
 		"fact_source":      factSnap.SourceVersion,
 	}
@@ -509,10 +537,18 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 	sub := Submission{
 		ActionID: intent.ActionID, IdempotencyKey: idemKey,
 		Envelope: env, Intent: intent, Evaluation: eval,
+		ShadowMode: s.shadowMode, Executed: false,
+	}
+	if s.shadowMode && eval.Decision == policy.Allow {
+		sub.Message = "Shadow mode active: policy would ALLOW this action; downstream write was NOT executed."
+		return sub, nil
 	}
 	switch intent.State {
 	case staging.PendingApproval:
 		sub.Message = "Action staged for human approval. Inform the user to wait for confirmation and do not retry."
+		if s.shadowMode {
+			sub.Message = "Shadow mode active: policy would REQUIRE APPROVAL; downstream write will NOT execute."
+		}
 		tokens, err := s.issueRouteTokens(intent)
 		if err != nil {
 			return Submission{}, err
@@ -529,10 +565,14 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 			return Submission{}, err
 		}
 		sub.Intent = finalIntent
+		sub.Executed = true
 		sub.ExecutionResult = out
 		sub.AuditError = auditWarn
 		return sub, nil
 	default:
+		if s.shadowMode {
+			sub.Message = fmt.Sprintf("Shadow mode active: policy would %s this action; downstream write was NOT executed.", strings.ToUpper(string(eval.Decision)))
+		}
 		return sub, nil
 	}
 }
@@ -790,14 +830,20 @@ func (s *Service) ReleaseQuarantine(ctx context.Context, tenantID, actionID, mod
 	return sub, err
 }
 
-// ResolveUnknown records manual operator reconciliation of an UNKNOWN intent.
-func (s *Service) ResolveUnknown(ctx context.Context, tenantID, actionID string, to staging.State, resolvedBy, reason string) (staging.Intent, error) {
+// ResolveUnknown records manual operator reconciliation of an UNKNOWN intent
+// with a required, redacted external evidence reference (e.g. bank receipt or
+// downstream query ID).
+func (s *Service) ResolveUnknown(ctx context.Context, tenantID, actionID string, to staging.State, resolvedBy, reason, evidenceRef string) (staging.Intent, error) {
 	ts := s.now().UTC()
+	reason = redact.Text(strings.TrimSpace(reason))
+	evidenceRef = redact.Text(strings.TrimSpace(evidenceRef))
+	if evidenceRef == "" {
+		return staging.Intent{}, fmt.Errorf("%w: evidence_ref is required", mysql.ErrInvalidInput)
+	}
 	current, err := s.store.GetIntent(ctx, tenantID, actionID)
 	if err != nil {
 		return staging.Intent{}, err
 	}
-	reason = redact.Text(reason)
 	updated, err := s.store.ResolveUnknown(ctx, mysql.ResolveUnknownInput{
 		TenantID:        tenantID,
 		ActionID:        actionID,
@@ -807,6 +853,7 @@ func (s *Service) ResolveUnknown(ctx context.Context, tenantID, actionID string,
 		PolicyVersion:   current.PolicyVersion,
 		ResolvedBy:      resolvedBy,
 		Reason:          reason,
+		EvidenceRef:     evidenceRef,
 		Now:             ts,
 	})
 	if err != nil {
@@ -826,6 +873,7 @@ func (s *Service) ResolveUnknown(ctx context.Context, tenantID, actionID string,
 		Details: map[string]any{
 			"failure_class": updated.FailureClass,
 			"reason":        reason,
+			"evidence_ref":  updated.ManualResolveEvidenceRef,
 		},
 	})
 	return updated, nil
@@ -892,13 +940,17 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 
 	sub := Submission{
 		ActionID: actionID, IdempotencyKey: intent.IdempotencyKey,
-		Envelope: env, Evaluation: eval,
+		Envelope: env, Evaluation: eval, ShadowMode: s.shadowMode, Executed: false,
 	}
+	factSnapJSON := encodeRedactedFactSnapshot(factSnap)
 	recheckDetails := map[string]any{
-		"approvers":   approvers,
-		"counters":    counters,
-		"hits":        eval.Hits,
-		"fact_source": factSnap.SourceVersion,
+		"approvers":    approvers,
+		"counters":     counters,
+		"hits":         eval.Hits,
+		"fact_source":  factSnap.SourceVersion,
+		"shadow":       s.shadowMode,
+		"shadow_mode":  s.shadowMode,
+		"would_decide": string(eval.Decision),
 	}
 
 	switch eval.Decision {
@@ -912,10 +964,16 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 				TenantID: tenantID, ActionID: actionID, From: staging.Rechecking, To: staging.Rejected,
 				ExpectedVersion: intent.Version, ActionHash: intent.ActionHash, PolicyVersion: intent.PolicyVersion,
 				FailureReason: reason, Result: evalJSON,
-				FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, Now: ts,
+				FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, FactSnapshot: factSnapJSON, Now: ts,
 			})
 			if err != nil {
 				return Submission{}, err
+			}
+			if s.shadowMode {
+				recheckDetails["executed"] = false
+				sub.AuditError = s.appendNonBlockingAudit(s.baseEvent(ts, "recheck.shadow_skipped", env, updated.ActionHash,
+					factSnap.SnapshotHash, string(updated.State), eval, recheckDetails))
+				sub.Message = "Shadow mode active: post-approval/recheck would ALLOW this action; downstream write was NOT executed."
 			}
 			sub.Intent = updated
 			return sub, nil
@@ -928,7 +986,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 			TenantID: tenantID, ActionID: actionID, From: staging.Rechecking, To: staging.Executing,
 			ExpectedVersion: intent.Version, ActionHash: intent.ActionHash, PolicyVersion: intent.PolicyVersion,
 			Result: evalJSON, ExecutorID: s.executorID, AttemptID: attemptID,
-			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, Now: ts,
+			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, FactSnapshot: factSnapJSON, Now: ts,
 		})
 		if err != nil {
 			return Submission{}, err
@@ -947,6 +1005,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 			return Submission{}, err
 		}
 		sub.Intent = finalIntent
+		sub.Executed = true
 		sub.ExecutionResult = out
 		sub.AuditError = auditWarn
 		return sub, nil
@@ -956,7 +1015,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 			TenantID: tenantID, ActionID: actionID, From: staging.Rechecking, To: staging.PendingApproval,
 			ExpectedVersion: intent.Version, ActionHash: intent.ActionHash, PolicyVersion: intent.PolicyVersion,
 			RequiredRoutes: eval.ApprovalRoutes, Result: evalJSON,
-			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, Now: ts,
+			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, FactSnapshot: factSnapJSON, Now: ts,
 		})
 		if err != nil {
 			return Submission{}, err
@@ -971,7 +1030,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 			TenantID: tenantID, ActionID: actionID, From: staging.Rechecking, To: staging.Quarantined,
 			ExpectedVersion: intent.Version, ActionHash: intent.ActionHash, PolicyVersion: intent.PolicyVersion,
 			FailureReason: eval.Reason, Result: evalJSON,
-			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, Now: ts,
+			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, FactSnapshot: factSnapJSON, Now: ts,
 		})
 		if err != nil {
 			return Submission{}, err
@@ -987,7 +1046,7 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 			TenantID: tenantID, ActionID: actionID, From: staging.Rechecking, To: staging.Rejected,
 			ExpectedVersion: intent.Version, ActionHash: intent.ActionHash, PolicyVersion: intent.PolicyVersion,
 			FailureReason: eval.Reason, Result: evalJSON,
-			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, Now: ts,
+			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, FactSnapshot: factSnapJSON, Now: ts,
 		})
 		if err != nil {
 			return Submission{}, err
@@ -1049,6 +1108,9 @@ func (s *Service) quarantineRecheckFailure(ctx context.Context, intent staging.I
 
 func (s *Service) runExecutor(ctx context.Context, reg ActionRegistration, intent staging.Intent,
 	env envelope.ActionEnvelope, approvers []string) (staging.Intent, json.RawMessage, string, error) {
+	if s.shadowMode {
+		return staging.Intent{}, nil, "", errors.New("refusing to invoke downstream executor in shadow mode")
+	}
 	ts := s.now().UTC()
 	scope := executor.CredentialScope{
 		TenantID:   intent.TenantID,

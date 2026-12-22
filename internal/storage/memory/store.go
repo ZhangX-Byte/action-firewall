@@ -43,6 +43,17 @@ func validUTF8ID(v string) bool {
 	return true
 }
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.ValidString(s[:end]) {
+		end--
+	}
+	return s[:end]
+}
+
 func utc(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) }
 
 func now(t time.Time) time.Time {
@@ -54,6 +65,20 @@ func now(t time.Time) time.Time {
 
 func pairKey(tenantID, id string) string { return tenantID + "\x00" + id }
 
+const maxFactSnapshotBytes = 16 << 10
+
+func sanitizeFactSnapshot(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	cleaned := redact.JSON(raw)
+	if len(cleaned) > maxFactSnapshotBytes {
+		b, _ := json.Marshal(map[string]any{"_truncated": true, "bytes": len(cleaned)})
+		return b
+	}
+	return cleaned
+}
+
 func cloneIntent(in staging.Intent) staging.Intent {
 	out := in
 	if in.ActionPayload != nil {
@@ -61,6 +86,9 @@ func cloneIntent(in staging.Intent) staging.Intent {
 	}
 	if in.ResultPayload != nil {
 		out.ResultPayload = append(json.RawMessage(nil), in.ResultPayload...)
+	}
+	if in.FactSnapshot != nil {
+		out.FactSnapshot = append(json.RawMessage(nil), in.FactSnapshot...)
 	}
 	if in.RequiredRoutes != nil {
 		out.RequiredRoutes = append([]string(nil), in.RequiredRoutes...)
@@ -298,6 +326,9 @@ func (s *Store) CreateIntent(_ context.Context, in mysql.CreateIntentInput) (sta
 	if len(decision.ResultPayload) > 0 {
 		it.ResultPayload = redact.JSON(decision.ResultPayload)
 	}
+	if len(it.FactSnapshot) > 0 {
+		it.FactSnapshot = sanitizeFactSnapshot(it.FactSnapshot)
+	}
 	it.ExecutorID = decision.ExecutorID
 	it.ExecutionAttemptID = decision.AttemptID
 	it.ExpiresAt = utc(it.ExpiresAt)
@@ -384,6 +415,9 @@ func (s *Store) Transition(_ context.Context, in mysql.TransitionInput) (staging
 	}
 	if in.FactSourceVersion != "" {
 		it.FactSourceVersion = in.FactSourceVersion
+	}
+	if len(in.FactSnapshot) > 0 {
+		it.FactSnapshot = sanitizeFactSnapshot(in.FactSnapshot)
 	}
 
 	s.intents[k] = cloneIntent(it)
@@ -595,6 +629,13 @@ func (s *Store) ResolveUnknown(_ context.Context, in mysql.ResolveUnknownInput) 
 	if in.ResolvedBy == "" {
 		return staging.Intent{}, errors.New("manual resolution requires an operator")
 	}
+	evidenceRef := redact.Text(strings.TrimSpace(in.EvidenceRef))
+	if evidenceRef == "" {
+		return staging.Intent{}, fmt.Errorf("%w: manual resolution requires evidence_ref", mysql.ErrInvalidInput)
+	}
+	if len(evidenceRef) > 256 {
+		evidenceRef = truncateUTF8Bytes(evidenceRef, 256)
+	}
 	if in.ActionHash == "" || in.PolicyVersion == "" {
 		return staging.Intent{}, errors.New("manual resolution requires action hash and policy version binding")
 	}
@@ -624,6 +665,7 @@ func (s *Store) ResolveUnknown(_ context.Context, in mysql.ResolveUnknownInput) 
 	it.ManualResolvedBy = in.ResolvedBy
 	t := ts
 	it.ManualResolvedAt = &t
+	it.ManualResolveEvidenceRef = evidenceRef
 	it.Version++
 	it.UpdatedAt = ts
 	s.intents[k] = cloneIntent(it)

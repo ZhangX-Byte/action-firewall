@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"action-firewall/internal/audit"
 	"action-firewall/internal/envelope"
@@ -215,12 +216,20 @@ func TestMemoryStoreParityAndConcurrency(t *testing.T) {
 	}); !errors.Is(err, staging.ErrUnknownExecution) {
 		t.Fatalf("expected ErrUnknownExecution returning to EXECUTING, got %v", err)
 	}
+	if _, err := store.ResolveUnknown(ctx, mysql.ResolveUnknownInput{
+		TenantID: tenant, ActionID: unk.ActionID, To: staging.Failed,
+		ExpectedVersion: unk.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		ResolvedBy: "ops_admin", Reason: "missing evidence", Now: ts,
+	}); !errors.Is(err, mysql.ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput without evidence_ref, got %v", err)
+	}
 	resolved, err := store.ResolveUnknown(ctx, mysql.ResolveUnknownInput{
 		TenantID: tenant, ActionID: unk.ActionID, To: staging.Failed,
 		ExpectedVersion: unk.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
-		ResolvedBy: "ops_admin", Reason: "confirmed not applied", Now: ts,
+		ResolvedBy: "ops_admin", Reason: "confirmed not applied", EvidenceRef: "bank_query_001", Now: ts,
 	})
-	if err != nil || resolved.State != staging.Failed || resolved.FailureClass != staging.FailureManualReconciled {
+	if err != nil || resolved.State != staging.Failed || resolved.FailureClass != staging.FailureManualReconciled ||
+		resolved.ManualResolveEvidenceRef != "bank_query_001" {
 		t.Fatalf("unexpected ResolveUnknown result: %+v err=%v", resolved, err)
 	}
 
@@ -238,6 +247,56 @@ func TestMemoryStoreParityAndConcurrency(t *testing.T) {
 	byState, err := store.CountByState(ctx, tenant)
 	if err != nil || len(byState) != 0 {
 		t.Fatalf("expected empty store after Reset, got %+v err=%v", byState, err)
+	}
+}
+
+func TestResolveUnknownTruncatesEvidenceAtUTF8Boundary(t *testing.T) {
+	ctx := context.Background()
+	store := New()
+	const (
+		tenantID    = "tenant_utf8"
+		actionID    = "act_utf8"
+		actionHash  = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+		policyVer   = "policy-v1"
+		idempotency = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+		nonceHash   = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	)
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	it, _, err := store.CreateIntent(ctx, mysql.CreateIntentInput{
+		Intent: staging.Intent{
+			TenantID: tenantID, ActionID: actionID, ActorID: "operator",
+			ToolName: "reconcile", IdempotencyKey: idempotency, NonceHash: nonceHash,
+			ActionHash: actionHash, PolicyVersion: policyVer, ActionPayload: json.RawMessage(`{}`),
+			ExpiresAt: now.Add(time.Minute),
+		},
+		Now: now,
+		Decide: func(staging.DecisionContext) (staging.InitialDecision, error) {
+			return staging.InitialDecision{State: staging.Executing, ClaimSlot: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	it, err = store.Transition(ctx, mysql.TransitionInput{
+		TenantID: tenantID, ActionID: actionID, From: staging.Executing, To: staging.Unknown,
+		ExpectedVersion: it.Version, ActionHash: actionHash, PolicyVersion: policyVer,
+		FailureClass: staging.FailureDownstreamTimeout, FailureReason: "DOWNSTREAM_TIMEOUT", Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := store.ResolveUnknown(ctx, mysql.ResolveUnknownInput{
+		TenantID: tenantID, ActionID: actionID, To: staging.Succeeded,
+		ExpectedVersion: it.Version, ActionHash: actionHash, PolicyVersion: policyVer,
+		ResolvedBy: "operator", Reason: "verified", EvidenceRef: strings.Repeat("界", 100), Now: now,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Repeat("界", 85)
+	if got.ManualResolveEvidenceRef != want || len(got.ManualResolveEvidenceRef) != 255 || !utf8.ValidString(got.ManualResolveEvidenceRef) {
+		t.Fatalf("evidence_ref = %q (%d bytes), want valid UTF-8 prefix of 255 bytes", got.ManualResolveEvidenceRef, len(got.ManualResolveEvidenceRef))
 	}
 }
 

@@ -27,12 +27,30 @@ var (
 	// ErrUnknownResult signals that the downstream may or may not have applied
 	// the action. The intent enters UNKNOWN and is never retried automatically.
 	ErrUnknownResult = errors.New("downstream result is unknown")
+	// ErrPendingResult wraps ErrUnknownResult when the downstream accepts an
+	// action asynchronously (e.g., HTTP 202 or status=PROCESSING/PENDING/ACCEPTED).
+	// The intent enters UNKNOWN with failure_class=DOWNSTREAM_PENDING and is
+	// never retried automatically.
+	ErrPendingResult = fmt.Errorf("%w: downstream pending", ErrUnknownResult)
+	// ErrAmbiguousResult wraps ErrUnknownResult when a 2xx response cannot be
+	// positively confirmed as succeeded or rejected.
+	ErrAmbiguousResult = fmt.Errorf("%w: ambiguous response", ErrUnknownResult)
 	// ErrRejected signals a definite downstream refusal (nothing applied).
 	ErrRejected = errors.New("downstream rejected the action")
 	// ErrVersionConflict wraps ErrRejected when downstream rejects an If-Match
 	// precondition with 409 Conflict.
 	ErrVersionConflict = fmt.Errorf("%w: version conflict", ErrRejected)
 )
+
+// responseError carries a redacted downstream JSON payload alongside a
+// classified execution error so Run can preserve diagnostic context safely.
+type responseError struct {
+	err  error
+	body json.RawMessage
+}
+
+func (e *responseError) Error() string { return e.err.Error() }
+func (e *responseError) Unwrap() error { return e.err }
 
 // Request is what the firewall hands to a registered executor after the
 // final policy check. Credential is a one-time, short-lived token scoped to
@@ -58,8 +76,9 @@ type Outcome struct {
 	Result        json.RawMessage
 }
 
-// Run executes and classifies the outcome. Timeouts and ambiguous failures
-// become UNKNOWN; definite refusals become FAILED/DOWNSTREAM_REJECTED.
+// Run executes and classifies the outcome. Timeouts, async 202/pending, and
+// ambiguous 2xx bodies become UNKNOWN (never auto-retried); definite refusals
+// (HTTP 4xx, 409, or business failure JSON) become FAILED/DOWNSTREAM_REJECTED.
 func Run(ctx context.Context, ex Executor, req Request) Outcome {
 	if ex == nil {
 		return Outcome{State: staging.Failed, FailureClass: staging.FailurePreExecution, FailureReason: "EXECUTOR_UNAVAILABLE"}
@@ -71,18 +90,29 @@ func Run(ctx context.Context, ex Executor, req Request) Outcome {
 		}
 		return Outcome{State: staging.Succeeded, Result: redact.JSON(result)}
 	}
+	var resErr *responseError
+	var errBody json.RawMessage
+	if errors.As(err, &resErr) && len(resErr.body) > 0 {
+		errBody = redact.JSON(resErr.body)
+	}
 	if errors.Is(err, ErrVersionConflict) {
-		return Outcome{State: staging.Failed, FailureClass: staging.FailureDownstreamRejected, FailureReason: "DOWNSTREAM_VERSION_CONFLICT"}
+		return Outcome{State: staging.Failed, FailureClass: staging.FailureDownstreamRejected, FailureReason: "DOWNSTREAM_VERSION_CONFLICT", Result: errBody}
 	}
 	if errors.Is(err, ErrRejected) {
-		return Outcome{State: staging.Failed, FailureClass: staging.FailureDownstreamRejected, FailureReason: "DOWNSTREAM_REJECTED"}
+		return Outcome{State: staging.Failed, FailureClass: staging.FailureDownstreamRejected, FailureReason: "DOWNSTREAM_REJECTED", Result: errBody}
+	}
+	if errors.Is(err, ErrPendingResult) {
+		return Outcome{State: staging.Unknown, FailureClass: staging.FailureDownstreamPending, FailureReason: "DOWNSTREAM_PENDING", Result: errBody}
+	}
+	if errors.Is(err, ErrAmbiguousResult) {
+		return Outcome{State: staging.Unknown, FailureClass: staging.FailureDownstreamTimeout, FailureReason: "DOWNSTREAM_AMBIGUOUS", Result: errBody}
 	}
 	if uncertain(err) {
-		return Outcome{State: staging.Unknown, FailureClass: staging.FailureDownstreamTimeout, FailureReason: "DOWNSTREAM_TIMEOUT"}
+		return Outcome{State: staging.Unknown, FailureClass: staging.FailureDownstreamTimeout, FailureReason: "DOWNSTREAM_TIMEOUT", Result: errBody}
 	}
 	// Errors we cannot classify are treated as ambiguous: never assume the
 	// side effect did not happen.
-	return Outcome{State: staging.Unknown, FailureClass: staging.FailureDownstreamTimeout, FailureReason: "DOWNSTREAM_AMBIGUOUS"}
+	return Outcome{State: staging.Unknown, FailureClass: staging.FailureDownstreamTimeout, FailureReason: "DOWNSTREAM_AMBIGUOUS", Result: errBody}
 }
 
 func uncertain(err error) bool {
@@ -148,11 +178,25 @@ func (h HTTPExecutor) Execute(ctx context.Context, r Request) (json.RawMessage, 
 	}
 	data, readErr := io.ReadAll(io.LimitReader(res.Body, limit))
 	switch {
-	case res.StatusCode >= 200 && res.StatusCode < 300:
+	case res.StatusCode == http.StatusAccepted:
+		// HTTP 202 Accepted means the downstream accepted the request for async
+		// processing; it MUST NEVER be assumed SUCCEEDED or auto-retried.
+		return nil, &responseError{
+			err:  fmt.Errorf("%w: HTTP 202 Accepted", ErrPendingResult),
+			body: validJSONOrNil(data),
+		}
+	case res.StatusCode == http.StatusOK || res.StatusCode == http.StatusCreated:
 		if readErr != nil {
 			return nil, fmt.Errorf("%w: %v", ErrUnknownResult, readErr)
 		}
-		return data, nil
+		return classifyHTTP2xxBody(data)
+	case res.StatusCode >= 200 && res.StatusCode < 300:
+		// Other 2xx codes (e.g., 204 No Content) provide no positive business
+		// confirmation; fail conservatively into UNKNOWN for manual verification.
+		return nil, &responseError{
+			err:  fmt.Errorf("%w: HTTP %d lacks structured confirmation", ErrAmbiguousResult, res.StatusCode),
+			body: validJSONOrNil(data),
+		}
 	case res.StatusCode == http.StatusConflict:
 		return nil, fmt.Errorf("%w: HTTP 409", ErrVersionConflict)
 	case res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusRequestTimeout:
@@ -160,6 +204,131 @@ func (h HTTPExecutor) Execute(ctx context.Context, r Request) (json.RawMessage, 
 	default:
 		return nil, fmt.Errorf("%w: HTTP %d", ErrUnknownResult, res.StatusCode)
 	}
+}
+
+func validJSONOrNil(data []byte) json.RawMessage {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) > 0 && json.Valid(trimmed) {
+		return append(json.RawMessage(nil), trimmed...)
+	}
+	return nil
+}
+
+// classifyHTTP2xxBody inspects a 200/201 JSON response object to prevent blind
+// trust in HTTP 2xx:
+//   - Explicit business failure markers (ok=false, non-empty error/error_code,
+//     non-zero code, or status=FAILED/REJECTED) -> ErrRejected (FAILED).
+//   - Async status (PROCESSING/PENDING/ACCEPTED) -> ErrPendingResult (UNKNOWN).
+//   - Explicit success (status=SUCCEEDED/COMPLETED without failure markers) -> SUCCEEDED.
+//   - Malformed, empty, non-object, or unrecognized status -> ErrAmbiguousResult (UNKNOWN).
+func classifyHTTP2xxBody(data []byte) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return nil, fmt.Errorf("%w: empty 2xx response body", ErrAmbiguousResult)
+	}
+	if !json.Valid(trimmed) {
+		return nil, fmt.Errorf("%w: 2xx body is not valid JSON", ErrAmbiguousResult)
+	}
+	dec := json.NewDecoder(bytes.NewReader(trimmed))
+	dec.UseNumber()
+	var obj map[string]any
+	if err := dec.Decode(&obj); err != nil || obj == nil {
+		return nil, fmt.Errorf("%w: 2xx body is not a JSON object", ErrAmbiguousResult)
+	}
+	raw := append(json.RawMessage(nil), trimmed...)
+
+	// 1. Check explicit business-failure indicators first.
+	if hasBusinessFailure(obj) {
+		return nil, &responseError{
+			err:  fmt.Errorf("%w: downstream 2xx response reported business failure", ErrRejected),
+			body: raw,
+		}
+	}
+
+	// 2. Evaluate explicit status field.
+	statusRaw, hasStatus := obj["status"]
+	if !hasStatus {
+		return nil, &responseError{
+			err:  fmt.Errorf("%w: downstream 2xx response missing status field", ErrAmbiguousResult),
+			body: raw,
+		}
+	}
+	statusStr, ok := statusRaw.(string)
+	if !ok {
+		return nil, &responseError{
+			err:  fmt.Errorf("%w: downstream 2xx status field is not a string", ErrAmbiguousResult),
+			body: raw,
+		}
+	}
+	switch strings.ToUpper(strings.TrimSpace(statusStr)) {
+	case "SUCCEEDED", "COMPLETED":
+		return raw, nil
+	case "PROCESSING", "PENDING", "ACCEPTED":
+		return nil, &responseError{
+			err:  fmt.Errorf("%w: downstream status %s", ErrPendingResult, strings.ToUpper(strings.TrimSpace(statusStr))),
+			body: raw,
+		}
+	case "FAILED", "REJECTED":
+		return nil, &responseError{
+			err:  fmt.Errorf("%w: downstream status %s", ErrRejected, strings.ToUpper(strings.TrimSpace(statusStr))),
+			body: raw,
+		}
+	default:
+		return nil, &responseError{
+			err:  fmt.Errorf("%w: unrecognized downstream status %q", ErrAmbiguousResult, statusStr),
+			body: raw,
+		}
+	}
+}
+
+func hasBusinessFailure(obj map[string]any) bool {
+	if v, exists := obj["ok"]; exists {
+		if b, isBool := v.(bool); isBool && !b {
+			return true
+		}
+	}
+	for _, field := range []string{"error", "error_code"} {
+		if v, exists := obj[field]; exists && v != nil {
+			switch tv := v.(type) {
+			case string:
+				s := strings.TrimSpace(tv)
+				if s != "" && s != "0" {
+					return true
+				}
+			case bool:
+				if tv {
+					return true
+				}
+			case json.Number:
+				if f, err := tv.Float64(); err != nil || f != 0 {
+					return true
+				}
+			default:
+				// Non-null error object/array signals a business error.
+				return true
+			}
+		}
+	}
+	if v, exists := obj["code"]; exists && v != nil {
+		switch tv := v.(type) {
+		case json.Number:
+			if i, err := tv.Int64(); err == nil {
+				if i != 0 {
+					return true
+				}
+			} else if f, err := tv.Float64(); err != nil || f != 0 {
+				return true
+			}
+		case string:
+			upper := strings.ToUpper(strings.TrimSpace(tv))
+			switch upper {
+			case "", "0", "00", "0000", "OK", "SUCCESS", "SUCCEEDED":
+			default:
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ---------------------------------------------------------------------------

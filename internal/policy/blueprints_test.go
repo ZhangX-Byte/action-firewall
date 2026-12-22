@@ -132,8 +132,26 @@ func TestCrossSystemSettlementEvaluatesAccountingAndReceiptGuards(t *testing.T) 
 			reason:   "CLEAR_AMOUNT_MISMATCH",
 		},
 		{
+			name:     "negative clear amount denied",
+			args:     map[string]any{"legacy_clear_minor": int64(-5000), "new_clear_minor": int64(50000)},
+			decision: Deny,
+			reason:   "CLEAR_AMOUNT_MISMATCH",
+		},
+		{
 			name:     "receipt does not exist",
 			facts:    map[string]any{"receipt_exists": false},
+			decision: Deny,
+			reason:   "RECEIPT_AUTHENTICITY_MISMATCH",
+		},
+		{
+			name:     "receipt status not succeeded",
+			facts:    map[string]any{"receipt_status": "PROCESSING"},
+			decision: Deny,
+			reason:   "RECEIPT_AUTHENTICITY_MISMATCH",
+		},
+		{
+			name:     "receipt number does not match bank_receipt_no argument",
+			facts:    map[string]any{"receipt_no": "receipt_other"},
 			decision: Deny,
 			reason:   "RECEIPT_AUTHENTICITY_MISMATCH",
 		},
@@ -160,6 +178,12 @@ func TestCrossSystemSettlementEvaluatesAccountingAndReceiptGuards(t *testing.T) 
 			facts:    map[string]any{"approved_payout_minor": int64(44000)},
 			decision: Quarantine,
 			reason:   "RECEIPT_APPROVAL_MISMATCH",
+		},
+		{
+			name:     "settlement exception frozen or duplicate split quarantined",
+			facts:    map[string]any{"account_frozen": true},
+			decision: Quarantine,
+			reason:   "SETTLEMENT_EXCEPTION",
 		},
 		{
 			name: "large valid partial settlement requires approval",

@@ -58,6 +58,7 @@ jobs:
           sudo apt-get update -qq && sudo apt-get install -y -qq default-mysql-client
           mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/002_generic_intents_mysql.sql
           mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/003_quarantine_review_mysql.sql
+          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/004_enterprise_hardening_mysql.sql
 
       - name: Check gofmt and go vet
         run: |

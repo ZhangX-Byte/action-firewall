@@ -24,6 +24,7 @@ const (
 	FailurePreExecution       = "PRE_EXECUTION"
 	FailureDownstreamRejected = "DOWNSTREAM_REJECTED"
 	FailureDownstreamTimeout  = "DOWNSTREAM_TIMEOUT"
+	FailureDownstreamPending  = "DOWNSTREAM_PENDING"
 	FailureManualReconciled   = "MANUAL_RECONCILED"
 )
 

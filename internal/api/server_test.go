@@ -212,6 +212,7 @@ func (m *apiMemStore) ResolveUnknown(_ context.Context, in mysql.ResolveUnknownI
 	it.ManualResolvedBy = in.ResolvedBy
 	t := in.Now
 	it.ManualResolvedAt = &t
+	it.ManualResolveEvidenceRef = in.EvidenceRef
 	it.Version++
 	m.intents[k] = it
 	return it, nil
@@ -859,4 +860,328 @@ policies:
 		!strings.Contains(expCSV.Body.String(), realTokenID) {
 		t.Fatalf("CSV export redaction/whitelist mismatch: %d %s", expCSV.Code, expCSV.Body.String())
 	}
+}
+
+type countingExec struct {
+	calls  int
+	result json.RawMessage
+	err    error
+}
+
+func (c *countingExec) Execute(context.Context, executor.Request) (json.RawMessage, error) {
+	c.calls++
+	if c.err != nil {
+		return nil, c.err
+	}
+	if len(c.result) > 0 {
+		return c.result, nil
+	}
+	return json.RawMessage(`{"status":"SUCCEEDED"}`), nil
+}
+
+type secretFactProvider struct {
+	note    string
+	tokenID string
+}
+
+func (f secretFactProvider) Fetch(_ context.Context, q facts.Query) (facts.Snapshot, error) {
+	snap := facts.Snapshot{
+		TenantID: q.TenantID,
+		Target:   q.Target,
+		Facts: map[string]any{
+			"owner_id":  "alice",
+			"high_risk": false,
+			"note":      f.note,
+			"token_id":  f.tokenID,
+		},
+		SourceVersion: "v1",
+		ObservedAt:    time.Now().UTC(),
+	}
+	h, err := facts.Hash(snap)
+	if err != nil {
+		return facts.Snapshot{}, err
+	}
+	snap.SnapshotHash = h
+	return snap, nil
+}
+
+func TestShadowModeAndUnknownEvidenceRefRedaction(t *testing.T) {
+	defYAML := []byte(`
+tool:
+  name: update_limit
+  version: "1"
+target_type: acct
+arguments:
+  required: [limit]
+  properties:
+    limit:
+      type: integer
+      minimum: 1
+idempotency:
+  key_arguments: [limit]
+facts:
+  requested: [owner_id, high_risk, note, token_id]
+`)
+	polYAML := []byte(`
+tool:
+  name: update_limit
+  version: "1"
+policies:
+  - id: large-approval
+    condition: 'action.arguments["limit"] > 500'
+    decision: approve
+    reason_code: APPROVAL_REQUIRED
+    approval_route: finance
+  - id: allow-small
+    condition: 'action.arguments["limit"] > 0'
+    decision: allow
+    reason_code: ALLOWED
+`)
+	def, err := envelope.LoadActionDefinition(defYAML, staging.IsKnownCounter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := policy.Compile(polYAML, def)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const (
+		tokCaller  = "caller-v023-token-01234567"
+		tokFinance = "approver-v023-fin-01234567"
+		synMarker  = "af_syn_approval_secret_999"
+	)
+	realTokID, err := identity.RandomID("apr_")
+	if err != nil {
+		t.Fatal(err)
+	}
+	callerAuth, err := identity.NewStaticAPIKeys(map[string]identity.Binding{
+		tokCaller: {TenantID: "t1", Actor: envelope.Principal{Type: "user", ID: "alice"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	approverAuth, err := identity.NewStaticApproverTokens(map[string]identity.ApproverIdentity{
+		tokFinance: {ApproverID: "fin_1", TenantID: "t1", AllowedRoutes: []string{"finance"}, CanManage: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Shadow Mode: zero downstream execution on BOTH allow AND post-approval!
+	t.Run("shadow_mode_never_executes_downstream", func(t *testing.T) {
+		auditPath := filepath.Join(t.TempDir(), "shadow_audit.jsonl")
+		aw, closeAudit, err := audit.NewFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeAudit()
+
+		exec := &countingExec{}
+		svc, err := firewall.New(firewall.Config{
+			Store:             newAPIMemStore(),
+			Audit:             aw,
+			IdempotencySecret: []byte("0123456789abcdef0123456789abcdef"),
+			ShadowMode:        true,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterAction(firewall.ActionRegistration{
+			Engine:     engine,
+			Facts:      secretFactProvider{note: "clean", tokenID: realTokID},
+			Executor:   exec,
+			PolicyPath: "policies/limit.yaml", PolicyYAML: polYAML,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		srv, err := New(Options{
+			Service: svc, CallerAuth: callerAuth, ApproverAuth: approverAuth, AuditPath: auditPath,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := srv.Handler()
+		do := func(method, path, tok string, body any) *httptest.ResponseRecorder {
+			var rdr *bytes.Reader
+			if body != nil {
+				b, _ := json.Marshal(body)
+				rdr = bytes.NewReader(b)
+			} else {
+				rdr = bytes.NewReader(nil)
+			}
+			req := httptest.NewRequest(method, path, rdr)
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+			if body != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec
+		}
+
+		metaRec := do("GET", "/api/v1/meta", tokFinance, nil)
+		if metaRec.Code != http.StatusOK || !strings.Contains(metaRec.Body.String(), `"shadow_mode":true`) {
+			t.Fatalf("expected shadow_mode:true in /api/v1/meta, got %d %s", metaRec.Code, metaRec.Body.String())
+		}
+
+		// Submit an action that policy allows -> MUST NOT invoke executor!
+		subRec := do("POST", "/v1/actions/submit", tokCaller, map[string]any{
+			"tool":      map[string]any{"name": "update_limit", "version": "1"},
+			"target":    map[string]any{"type": "acct", "id": "shadow_1"},
+			"arguments": map[string]any{"limit": 100},
+		})
+		if subRec.Code != http.StatusOK {
+			t.Fatalf("shadow submit = %d %s", subRec.Code, subRec.Body.String())
+		}
+		var subResp restSubmitResponse
+		_ = json.Unmarshal(subRec.Body.Bytes(), &subResp)
+		if !subResp.ShadowMode || subResp.Executed || subResp.Decision != "allow" || exec.calls != 0 {
+			t.Fatalf("shadow allow violated zero-execution contract: resp=%+v calls=%d", subResp, exec.calls)
+		}
+
+		// Submit an action requiring approval, then approve it -> STILL MUST NOT invoke executor!
+		pendRec := do("POST", "/v1/actions/submit", tokCaller, map[string]any{
+			"tool":      map[string]any{"name": "update_limit", "version": "1"},
+			"target":    map[string]any{"type": "acct", "id": "shadow_2"},
+			"arguments": map[string]any{"limit": 900},
+		})
+		var pendResp restSubmitResponse
+		_ = json.Unmarshal(pendRec.Body.Bytes(), &pendResp)
+		appRec := do("POST", "/api/v1/intents/"+pendResp.ActionID+"/approve", tokFinance, map[string]any{"route_id": "finance"})
+		if appRec.Code != http.StatusOK || exec.calls != 0 ||
+			!strings.Contains(appRec.Body.String(), `"shadow_mode":true`) ||
+			!strings.Contains(appRec.Body.String(), `"executed":false`) {
+			t.Fatalf("shadow approve violated zero-execution contract: calls=%d code=%d body=%s", exec.calls, appRec.Code, appRec.Body.String())
+		}
+
+		// Audit log recorded shadow:true and would_decide:allow.
+		disk, err := os.ReadFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(disk), `"shadow":true`) || !strings.Contains(string(disk), `"would_decide":"allow"`) {
+			t.Fatalf("shadow audit missing shadow/would_decide metadata: %s", string(disk))
+		}
+	})
+
+	// 2. UNKNOWN resolve-unknown requires evidence_ref (400 when missing) and redacts both evidence_ref & fact_snapshot across all exits.
+	t.Run("unknown_evidence_ref_required_and_redacted_with_fact_snapshot", func(t *testing.T) {
+		auditPath := filepath.Join(t.TempDir(), "unk_audit.jsonl")
+		aw, closeAudit, err := audit.NewFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer closeAudit()
+
+		exec := &countingExec{err: executor.ErrPendingResult}
+		svc, err := firewall.New(firewall.Config{
+			Store:             newAPIMemStore(),
+			Audit:             aw,
+			IdempotencySecret: []byte("0123456789abcdef0123456789abcdef"),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.RegisterAction(firewall.ActionRegistration{
+			Engine:     engine,
+			Facts:      secretFactProvider{note: "fact Bearer sk-fact-secret-999 approval_token=" + synMarker, tokenID: realTokID},
+			Executor:   exec,
+			PolicyPath: "policies/limit.yaml", PolicyYAML: polYAML,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		srv, err := New(Options{
+			Service: svc, CallerAuth: callerAuth, ApproverAuth: approverAuth, AuditPath: auditPath,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := srv.Handler()
+		do := func(method, path, tok string, body any) *httptest.ResponseRecorder {
+			var rdr *bytes.Reader
+			if body != nil {
+				b, _ := json.Marshal(body)
+				rdr = bytes.NewReader(b)
+			} else {
+				rdr = bytes.NewReader(nil)
+			}
+			req := httptest.NewRequest(method, path, rdr)
+			if tok != "" {
+				req.Header.Set("Authorization", "Bearer "+tok)
+			}
+			if body != nil {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec
+		}
+
+		subRec := do("POST", "/v1/actions/submit", tokCaller, map[string]any{
+			"tool":      map[string]any{"name": "update_limit", "version": "1"},
+			"target":    map[string]any{"type": "acct", "id": "unk_1"},
+			"arguments": map[string]any{"limit": 100},
+		})
+		var subResp restSubmitResponse
+		_ = json.Unmarshal(subRec.Body.Bytes(), &subResp)
+		if subResp.Status != string(staging.Unknown) || subResp.FailureClass != staging.FailureDownstreamPending {
+			t.Fatalf("expected UNKNOWN/DOWNSTREAM_PENDING, got %+v", subResp)
+		}
+
+		// Missing evidence_ref MUST return 400.
+		badRec := do("POST", "/api/v1/intents/"+subResp.ActionID+"/resolve-unknown", tokFinance, map[string]any{
+			"outcome": "SUCCEEDED", "reason": "checked bank",
+		})
+		if badRec.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 when evidence_ref missing, got %d %s", badRec.Code, badRec.Body.String())
+		}
+
+		// Provide evidence_ref and reason containing synthetic secrets + valid 36-char token_id.
+		okRec := do("POST", "/api/v1/intents/"+subResp.ActionID+"/resolve-unknown", tokFinance, map[string]any{
+			"outcome":      "SUCCEEDED",
+			"reason":       "verified bank ref " + realTokID + " approval_token=" + synMarker,
+			"evidence_ref": "receipt_" + realTokID + " approval_token=" + synMarker + " Bearer sk-ev-secret-999",
+		})
+		if okRec.Code != http.StatusOK {
+			t.Fatalf("resolve-unknown = %d %s", okRec.Code, okRec.Body.String())
+		}
+
+		// Check ALL exits: resolve API, Intent detail (with fact_snapshot), Audit Search, on-disk JSONL, JSONL export, CSV export.
+		detailRec := do("GET", "/api/v1/intents/"+subResp.ActionID, tokFinance, nil)
+		auditRec := do("GET", "/api/v1/audit", tokFinance, nil)
+		expJSONL := do("GET", "/api/v1/audit/export?format=jsonl", tokFinance, nil)
+		expCSV := do("GET", "/api/v1/audit/export?format=csv", tokFinance, nil)
+		diskBytes, err := os.ReadFile(auditPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		exits := map[string]string{
+			"resolve_api":   okRec.Body.String(),
+			"intent_detail": detailRec.Body.String(),
+			"audit_search":  auditRec.Body.String(),
+			"audit_jsonl":   expJSONL.Body.String(),
+			"audit_csv":     expCSV.Body.String(),
+			"audit_disk":    string(diskBytes),
+		}
+		for name, body := range exits {
+			for _, leak := range []string{synMarker, "sk-fact-secret-999", "sk-ev-secret-999"} {
+				if strings.Contains(body, leak) {
+					t.Fatalf("%s leaked %q: %s", name, leak, body)
+				}
+			}
+			if !strings.Contains(body, "[REDACTED]") {
+				t.Fatalf("%s missing [REDACTED] substitution: %s", name, body)
+			}
+			if !strings.Contains(body, realTokID) {
+				t.Fatalf("%s stripped valid 36-char token_id %s: %s", name, realTokID, body)
+			}
+		}
+		if !strings.Contains(detailRec.Body.String(), `"fact_snapshot"`) ||
+			!strings.Contains(detailRec.Body.String(), `"manual_resolve_evidence_ref"`) {
+			t.Fatalf("intent detail missing fact_snapshot or manual_resolve_evidence_ref: %s", detailRec.Body.String())
+		}
+	})
 }

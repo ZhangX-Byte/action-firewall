@@ -25,7 +25,9 @@ the writeback. `legacy_clear_minor` and `new_clear_minor` are action arguments
 for this settlement only. The blueprint requires their sum to equal
 `receipt_paid_minor`, while each clear amount stays within its corresponding
 available balance. This supports periodic or partial settlement with balances
-remaining in either system.
+remaining in either system. `bank_receipt_no` and `settlement_item_id` are
+passed as formal business arguments (not only in `evidence_refs`) so they
+participate directly in the canonical `ActionHash` and approval binding.
 
 The policies also use action arguments such as `amount_minor`,
 `calculated_amount_minor`, `settlement_mode`, `settlement_item_id`,

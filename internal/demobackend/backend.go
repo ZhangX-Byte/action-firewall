@@ -315,6 +315,7 @@ func (b *Backend) applyRefundLocked(req executor.HTTPRequestBody, ifMatch string
 	o.Version++
 	b.orders[k] = o
 	return json.Marshal(map[string]any{
+		"status":          "SUCCEEDED",
 		"refund_id":       "rf_" + req.ActionID,
 		"order_id":        req.Target.ID,
 		"amount":          args.Amount,
@@ -354,6 +355,7 @@ func (b *Backend) applySettlementLocked(req executor.HTTPRequestBody, ifMatch st
 	p.Version++
 	b.payees[k] = p
 	return json.Marshal(map[string]any{
+		"status":                 "SUCCEEDED",
 		"settlement_id":          "st_" + req.ActionID,
 		"payee_id":               req.Target.ID,
 		"legacy_remaining_minor": p.LegacyAvailableMinor,

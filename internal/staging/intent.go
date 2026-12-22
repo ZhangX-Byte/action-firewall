@@ -28,17 +28,19 @@ type Intent struct {
 
 	FactSnapshotHash  string
 	FactSourceVersion string
+	FactSnapshot      json.RawMessage
 
 	ExecutorID         string
 	ExecutionAttemptID string
 
-	ApprovedAt             *time.Time
-	ExpiresAt              time.Time
-	ManualResolvedBy       string
-	ManualResolvedAt       *time.Time
-	QuarantineReviewedBy   string
-	QuarantineReviewReason string
-	QuarantineReviewedAt   *time.Time
+	ApprovedAt               *time.Time
+	ExpiresAt                time.Time
+	ManualResolvedBy         string
+	ManualResolvedAt         *time.Time
+	ManualResolveEvidenceRef string
+	QuarantineReviewedBy     string
+	QuarantineReviewReason   string
+	QuarantineReviewedAt     *time.Time
 
 	Version   uint64
 	CreatedAt time.Time

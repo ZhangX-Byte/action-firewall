@@ -1,5 +1,6 @@
 import {
   Activity,
+  Eye,
   FileCode2,
   FlaskConical,
   Inbox,
@@ -35,8 +36,17 @@ export function Layout() {
               </div>
               <span className="hidden min-[370px]:inline text-sm font-semibold tracking-tight text-slate-900">Action Firewall</span>
               <span className="hidden md:inline rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                v{meta?.version || '0.2.2'}
+                v{meta?.version || '0.2.3'}
               </span>
+              {meta?.shadow_mode && (
+                <span
+                  title="Shadow Mode is active: decisions are audited, but downstream writes are never executed"
+                  className="inline-flex items-center gap-1 rounded border border-sky-300 bg-sky-50 px-2 py-0.5 text-[10px] font-semibold text-sky-900"
+                >
+                  <Eye className="h-3 w-3 shrink-0" />
+                  <span>Shadow Mode · No Writes Executed</span>
+                </span>
+              )}
               {meta?.storage_mode === 'memory' && (
                 <span
                   title={isLive ? 'In this tab only. Refresh to start over.' : 'Local in-memory trial mode'}

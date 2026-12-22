@@ -45,6 +45,7 @@ type serverConfig struct {
 	FactToken        string
 	ExecEndpoint     string
 	DemoMode         bool
+	ShadowMode       bool
 	DemoBackendURL   string
 	AllowedOrigin    string
 	IdemSecret       []byte
@@ -61,6 +62,8 @@ func runServe(args []string, out io.Writer) error {
 	polPath := flags.String("policy", envOr("ACTION_FIREWALL_POLICY_PATH", "policies/refund.yaml"), "policy YAML")
 	auditPath := flags.String("audit", envOr("ACTION_FIREWALL_AUDIT_PATH", "audit.jsonl"), "append-only JSONL audit path")
 	migrationsDir := flags.String("migrations", envOr("ACTION_FIREWALL_MIGRATIONS_DIR", "migrations"), "SQL migrations directory")
+	defaultShadow := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_MODE"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_MODE") == "1"
+	shadowFlag := flags.Bool("shadow-mode", defaultShadow, "observe and audit all decisions without ever executing downstream writes")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -108,6 +111,7 @@ func runServe(args []string, out io.Writer) error {
 		FactToken:        factToken,
 		ExecEndpoint:     os.Getenv("ACTION_FIREWALL_EXEC_ENDPOINT"),
 		DemoMode:         demoMode,
+		ShadowMode:       *shadowFlag,
 		DemoBackendURL:   strings.TrimRight(envOr("ACTION_FIREWALL_DEMO_BACKEND_URL", "http://127.0.0.1:8090"), "/"),
 		AllowedOrigin:    envOr("ACTION_FIREWALL_ALLOWED_ORIGIN", ""),
 		IdemSecret:       idemSecret,
@@ -172,6 +176,7 @@ func runServe(args []string, out io.Writer) error {
 		CredentialSecret:  cfg.CredentialSecret,
 		ExecutorID:        envOr("ACTION_FIREWALL_EXECUTOR_ID", "action-firewall-server"),
 		FactMaxAge:        2 * time.Minute,
+		ShadowMode:        cfg.ShadowMode,
 	})
 	if err != nil {
 		return err
@@ -238,7 +243,7 @@ func runServe(args []string, out io.Writer) error {
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {
-		fmt.Fprintf(out, "action-firewall v%s listening on %s (demo_mode=%v)\n", api.Version, cfg.Addr, cfg.DemoMode)
+		fmt.Fprintf(out, "action-firewall v%s listening on %s (demo_mode=%v, shadow_mode=%v)\n", api.Version, cfg.Addr, cfg.DemoMode, cfg.ShadowMode)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			slog.Error("server error", "error", err)
 			cancel()

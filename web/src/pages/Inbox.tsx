@@ -37,6 +37,7 @@ export function Inbox() {
 
   const [routeId, setRouteId] = useState('');
   const [reason, setReason] = useState('');
+  const [evidenceRef, setEvidenceRef] = useState('');
   const [confirmUnknown, setConfirmUnknown] = useState<'SUCCEEDED' | 'FAILED' | null>(null);
 
   const loadList = useCallback(async () => {
@@ -70,6 +71,7 @@ export function Inbox() {
     setDetail(null);
     setRouteId('');
     setReason('');
+    setEvidenceRef('');
     setConfirmUnknown(null);
     if (!actionId) {
       setDetailLoading(false);
@@ -114,6 +116,7 @@ export function Inbox() {
     setSelectedId('');
     setDetail(null);
     setReason('');
+    setEvidenceRef('');
     setNotice(null);
     setSearchParams({ state: next });
   };
@@ -132,6 +135,7 @@ export function Inbox() {
       if (meta?.demo_mode) await demo.refresh();
       setNotice({ kind: 'ok', text: msg, actionId: targetActionId });
       setReason('');
+      setEvidenceRef('');
       setConfirmUnknown(null);
       await loadList();
       if (selectedId === targetActionId) await loadDetail(targetActionId);
@@ -368,7 +372,18 @@ export function Inbox() {
                       <dt className="text-slate-500">action_hash</dt>
                       <dd><CopyHash value={intent.action_hash} /></dd>
                     </div>
+                    {intent.manual_resolve_evidence_ref && (
+                      <div className="flex items-center justify-between gap-2">
+                        <dt className="text-slate-500">evidence_ref</dt>
+                        <dd className="font-mono text-slate-800 break-all">{intent.manual_resolve_evidence_ref}</dd>
+                      </div>
+                    )}
                   </dl>
+                  {intent.fact_snapshot && (
+                    <pre className="mt-2.5 max-h-40 overflow-auto rounded-md border border-border bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700">
+                      {JSON.stringify(intent.fact_snapshot, null, 2)}
+                    </pre>
+                  )}
                 </div>
 
                 <div>
@@ -554,20 +569,31 @@ export function Inbox() {
                         Downstream execution timed out. Automatic retry is blocked. Verify the downstream ledger before choosing an <strong>irreversible terminal outcome</strong>.
                       </span>
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-medium text-slate-600">Reconciliation Evidence (required)</label>
-                      <input
-                        value={reason}
-                        onChange={(e) => setReason(e.target.value)}
-                        placeholder="e.g. checked downstream refund ledger ref #9981"
-                        className="mt-1 w-full rounded-md border border-border bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
-                      />
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600">External Evidence / Reference ID (required)</label>
+                        <input
+                          value={evidenceRef}
+                          onChange={(e) => setEvidenceRef(e.target.value)}
+                          placeholder="e.g. bank_receipt_20261221_001 / ledger query ref"
+                          className="mt-1 w-full rounded-md border border-border bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[11px] font-medium text-slate-600">Reconciliation Note (required)</label>
+                        <input
+                          value={reason}
+                          onChange={(e) => setReason(e.target.value)}
+                          placeholder="e.g. verified downstream bank ledger committed"
+                          className="mt-1 w-full rounded-md border border-border bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
+                        />
+                      </div>
                     </div>
                     {!confirmUnknown ? (
                       <div className="flex flex-wrap gap-2">
                         <button
                           type="button"
-                          disabled={actionDisabled || !!missing || !reason.trim()}
+                          disabled={actionDisabled || !!missing || !reason.trim() || !evidenceRef.trim()}
                           onClick={() => setConfirmUnknown('SUCCEEDED')}
                           className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                         >
@@ -575,7 +601,7 @@ export function Inbox() {
                         </button>
                         <button
                           type="button"
-                          disabled={actionDisabled || !!missing || !reason.trim()}
+                          disabled={actionDisabled || !!missing || !reason.trim() || !evidenceRef.trim()}
                           onClick={() => setConfirmUnknown('FAILED')}
                           className="rounded-md bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
                         >
@@ -589,10 +615,14 @@ export function Inbox() {
                         </span>
                         <button
                           type="button"
-                          disabled={actionDisabled || !managing}
+                          disabled={actionDisabled || !managing || !reason.trim() || !evidenceRef.trim()}
                           onClick={() =>
                             void runAction(async (aid) => {
-                              const res = await api.resolveUnknown(token, aid, { outcome: confirmUnknown, reason: reason.trim() });
+                              const res = await api.resolveUnknown(token, aid, {
+                                outcome: confirmUnknown,
+                                reason: reason.trim(),
+                                evidence_ref: evidenceRef.trim(),
+                              });
                               return `UNKNOWN reconciled to ${res.intent.state}.`;
                             })
                           }

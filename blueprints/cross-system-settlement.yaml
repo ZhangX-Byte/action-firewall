@@ -31,7 +31,7 @@ policies:
     decision: quarantine
     reason_code: SETTLEMENT_EXCEPTION
   - id: large-settlement-approval
-    condition: 'action.arguments["amount_minor"] >= 5000000'
+    condition: 'action.arguments["legacy_clear_minor"] + action.arguments["new_clear_minor"] >= 5000000 || action.arguments["amount_minor"] >= 5000000'
     decision: approve
     reason_code: LARGE_SETTLEMENT_REVIEW
     approval_route: finance

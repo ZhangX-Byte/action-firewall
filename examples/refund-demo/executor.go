@@ -15,6 +15,7 @@ import (
 )
 
 type RefundReceipt struct {
+	Status         string `json:"status"`
 	RefundID       string `json:"refund_id"`
 	OrderID        string `json:"order_id"`
 	Amount         int64  `json:"amount"`
@@ -128,6 +129,7 @@ func (b *RefundBackend) handleRefund(w http.ResponseWriter, r *http.Request) {
 	}
 	b.calls.Add(1)
 	receipt := RefundReceipt{
+		Status:         "SUCCEEDED",
 		RefundID:       "rf_" + req.ActionID,
 		OrderID:        req.Target.ID,
 		Amount:         args.Amount,

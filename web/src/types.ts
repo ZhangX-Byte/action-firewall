@@ -42,6 +42,7 @@ export interface PolicyMeta {
 export interface MetaResponse {
   version: string;
   demo_mode: boolean;
+  shadow_mode?: boolean;
   storage_mode?: 'memory' | 'mysql';
   approver: ApproverIdentity;
   policies: PolicyMeta[];
@@ -100,12 +101,14 @@ export interface IntentSummary {
   required_routes: string[];
   fact_snapshot_hash?: string;
   fact_source_version?: string;
+  fact_snapshot?: Record<string, unknown>;
   executor_id?: string;
   execution_attempt_id?: string;
   approved_at?: string;
   expires_at: string;
   manual_resolved_by?: string;
   manual_resolved_at?: string;
+  manual_resolve_evidence_ref?: string;
   quarantine_reviewed_by?: string;
   quarantine_review_reason?: string;
   quarantine_reviewed_at?: string;

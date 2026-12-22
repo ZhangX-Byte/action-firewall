@@ -118,7 +118,7 @@ export const api = {
       token,
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  resolveUnknown: (token: string, actionId: string, body: { outcome: 'SUCCEEDED' | 'FAILED'; reason: string }) =>
+  resolveUnknown: (token: string, actionId: string, body: { outcome: 'SUCCEEDED' | 'FAILED'; reason: string; evidence_ref: string }) =>
     request<{ intent: IntentSummary }>(
       `/api/v1/intents/${encodeURIComponent(actionId)}/resolve-unknown`,
       token,

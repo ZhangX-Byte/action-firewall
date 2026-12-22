@@ -419,7 +419,99 @@ policies:
 	aBytes, _ := json.Marshal(aliceRes.StructuredContent)
 	var aliceOut ToolOutput
 	_ = json.Unmarshal(aBytes, &aliceOut)
-	if aliceOut.Decision != "allow" || aliceOut.Status != string(staging.Succeeded) {
-		t.Fatalf("expected alice allow/SUCCEEDED, got %+v", aliceOut)
+	if aliceOut.Decision != "allow" || aliceOut.Status != string(staging.Succeeded) || !aliceOut.Executed || aliceOut.ShadowMode {
+		t.Fatalf("expected alice allow/SUCCEEDED/executed=true, got %+v", aliceOut)
+	}
+}
+
+type countExec struct {
+	calls int
+}
+
+func (c *countExec) Execute(context.Context, executor.Request) (json.RawMessage, error) {
+	c.calls++
+	return json.RawMessage(`{"status":"SUCCEEDED"}`), nil
+}
+
+func TestMCPShadowModeNeverExecutesDownstream(t *testing.T) {
+	def, err := envelope.LoadActionDefinition([]byte(`
+tool:
+  name: rotate_key
+  version: "1"
+target_type: service_account
+arguments:
+  required: [reason]
+  properties:
+    reason:
+      type: string
+      max_length: 64
+idempotency:
+  key_arguments: [reason]
+`), staging.IsKnownCounter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine, err := policy.Compile([]byte(`
+tool:
+  name: rotate_key
+  version: "1"
+policies:
+  - id: allow-rotate
+    condition: action.arguments["reason"] != ""
+    decision: allow
+    reason_code: VALID_ROTATION
+`), def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec := &countExec{}
+	svc, err := firewall.New(firewall.Config{
+		Store:             &miniStore{},
+		Audit:             &audit.Memory{},
+		IdempotencySecret: []byte("01234567890123456789012345678901"),
+		ShadowMode:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RegisterAction(firewall.ActionRegistration{Engine: engine, Executor: exec}); err != nil {
+		t.Fatal(err)
+	}
+	binding := identity.Binding{
+		TenantID: "tenant_shadow",
+		Actor:    envelope.Principal{Type: "user", ID: "ops_user"},
+	}
+	server, err := NewServer(Options{Service: svc, DefaultBinding: &binding})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	st, ct := sdkmcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	client := sdkmcp.NewClient(&sdkmcp.Implementation{Name: "shadow-client", Version: "0.2.3"}, nil)
+	cs, err := client.Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cs.Close()
+
+	res, err := cs.CallTool(ctx, &sdkmcp.CallToolParams{
+		Name:      "rotate_key",
+		Arguments: map[string]any{"target_id": "sa_shadow_1", "arguments": map[string]any{"reason": "audit-only"}},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("CallTool failed: res=%+v err=%v", res, err)
+	}
+	b, _ := json.Marshal(res.StructuredContent)
+	var out ToolOutput
+	if err := json.Unmarshal(b, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !out.ShadowMode || out.Executed || out.Decision != "allow" || exec.calls != 0 {
+		t.Fatalf("MCP shadow mode violated zero-execution contract: out=%+v calls=%d", out, exec.calls)
 	}
 }

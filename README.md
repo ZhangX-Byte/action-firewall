@@ -167,6 +167,7 @@ docker run -d --name action-firewall-mysql -p 3306:3306 \
 until docker exec action-firewall-mysql mysqladmin ping -h 127.0.0.1 -uroot -ptest --silent; do sleep 2; done
 docker exec -i action-firewall-mysql mysql -uroot -ptest action_firewall < migrations/002_generic_intents_mysql.sql
 docker exec -i action-firewall-mysql mysql -uroot -ptest action_firewall < migrations/003_quarantine_review_mysql.sql
+docker exec -i action-firewall-mysql mysql -uroot -ptest action_firewall < migrations/004_enterprise_hardening_mysql.sql
 ACTION_FIREWALL_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/action_firewall?parseTime=true' \
   REQUIRE_MYSQL_TESTS=1 go test -v -race ./...
 ```

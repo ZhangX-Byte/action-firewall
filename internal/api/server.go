@@ -29,7 +29,7 @@ import (
 	"action-firewall/internal/storage/mysql"
 )
 
-const Version = "0.2.2"
+const Version = "0.2.3"
 
 // DemoRole describes a selectable demo identity surfaced only when demo_mode=true.
 type DemoRole struct {
@@ -225,6 +225,8 @@ type restSubmitResponse struct {
 	ApprovalRoutes  []string        `json:"approval_routes,omitempty"`
 	ExpiresAt       string          `json:"expires_at,omitempty"`
 	Message         string          `json:"message,omitempty"`
+	ShadowMode      bool            `json:"shadow_mode"`
+	Executed        bool            `json:"executed"`
 	ExecutionResult json.RawMessage `json:"execution_result,omitempty"`
 	AuditError      string          `json:"audit_error,omitempty"`
 }
@@ -306,6 +308,8 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		Hits:            policyHitViews(sub.Evaluation.Hits),
 		ApprovalRoutes:  sub.Evaluation.ApprovalRoutes,
 		Message:         sub.Message,
+		ShadowMode:      sub.ShadowMode,
+		Executed:        sub.Executed,
 		ExecutionResult: redact.JSON(sub.ExecutionResult),
 		AuditError:      redact.Text(sub.AuditError),
 	}
@@ -363,6 +367,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request, approver ide
 	resp := map[string]any{
 		"version":      s.version(),
 		"demo_mode":    s.opts.DemoMode,
+		"shadow_mode":  s.opts.Service.ShadowMode(),
 		"storage_mode": s.storageMode(),
 		"approver":     approver,
 		"policies":     policies,
@@ -404,34 +409,36 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, approver id
 // Intents listing, detail and lifecycle disposition
 
 type intentSummary struct {
-	TenantID               string          `json:"tenant_id"`
-	ActionID               string          `json:"action_id"`
-	ActorID                string          `json:"actor_id"`
-	SubjectID              string          `json:"subject_id,omitempty"`
-	ToolName               string          `json:"tool_name"`
-	IdempotencyKey         string          `json:"idempotency_key"`
-	ActionHash             string          `json:"action_hash"`
-	PolicyVersion          string          `json:"policy_version"`
-	State                  staging.State   `json:"state"`
-	FailureClass           string          `json:"failure_class,omitempty"`
-	FailureReason          string          `json:"failure_reason,omitempty"`
-	RequiredRoutes         []string        `json:"required_routes"`
-	FactSnapshotHash       string          `json:"fact_snapshot_hash,omitempty"`
-	FactSourceVersion      string          `json:"fact_source_version,omitempty"`
-	ExecutorID             string          `json:"executor_id,omitempty"`
-	ExecutionAttemptID     string          `json:"execution_attempt_id,omitempty"`
-	ApprovedAt             *time.Time      `json:"approved_at,omitempty"`
-	ExpiresAt              time.Time       `json:"expires_at"`
-	ManualResolvedBy       string          `json:"manual_resolved_by,omitempty"`
-	ManualResolvedAt       *time.Time      `json:"manual_resolved_at,omitempty"`
-	QuarantineReviewedBy   string          `json:"quarantine_reviewed_by,omitempty"`
-	QuarantineReviewReason string          `json:"quarantine_review_reason,omitempty"`
-	QuarantineReviewedAt   *time.Time      `json:"quarantine_reviewed_at,omitempty"`
-	Version                uint64          `json:"version"`
-	CreatedAt              time.Time       `json:"created_at"`
-	UpdatedAt              time.Time       `json:"updated_at"`
-	Action                 json.RawMessage `json:"action,omitempty"`
-	Result                 json.RawMessage `json:"result,omitempty"`
+	TenantID                 string          `json:"tenant_id"`
+	ActionID                 string          `json:"action_id"`
+	ActorID                  string          `json:"actor_id"`
+	SubjectID                string          `json:"subject_id,omitempty"`
+	ToolName                 string          `json:"tool_name"`
+	IdempotencyKey           string          `json:"idempotency_key"`
+	ActionHash               string          `json:"action_hash"`
+	PolicyVersion            string          `json:"policy_version"`
+	State                    staging.State   `json:"state"`
+	FailureClass             string          `json:"failure_class,omitempty"`
+	FailureReason            string          `json:"failure_reason,omitempty"`
+	RequiredRoutes           []string        `json:"required_routes"`
+	FactSnapshotHash         string          `json:"fact_snapshot_hash,omitempty"`
+	FactSourceVersion        string          `json:"fact_source_version,omitempty"`
+	FactSnapshot             json.RawMessage `json:"fact_snapshot,omitempty"`
+	ExecutorID               string          `json:"executor_id,omitempty"`
+	ExecutionAttemptID       string          `json:"execution_attempt_id,omitempty"`
+	ApprovedAt               *time.Time      `json:"approved_at,omitempty"`
+	ExpiresAt                time.Time       `json:"expires_at"`
+	ManualResolvedBy         string          `json:"manual_resolved_by,omitempty"`
+	ManualResolvedAt         *time.Time      `json:"manual_resolved_at,omitempty"`
+	ManualResolveEvidenceRef string          `json:"manual_resolve_evidence_ref,omitempty"`
+	QuarantineReviewedBy     string          `json:"quarantine_reviewed_by,omitempty"`
+	QuarantineReviewReason   string          `json:"quarantine_review_reason,omitempty"`
+	QuarantineReviewedAt     *time.Time      `json:"quarantine_reviewed_at,omitempty"`
+	Version                  uint64          `json:"version"`
+	CreatedAt                time.Time       `json:"created_at"`
+	UpdatedAt                time.Time       `json:"updated_at"`
+	Action                   json.RawMessage `json:"action,omitempty"`
+	Result                   json.RawMessage `json:"result,omitempty"`
 }
 
 type grantView struct {
@@ -447,32 +454,33 @@ type grantView struct {
 
 func toIntentSummary(it staging.Intent, includePayload bool) intentSummary {
 	out := intentSummary{
-		TenantID:               it.TenantID,
-		ActionID:               it.ActionID,
-		ActorID:                it.ActorID,
-		SubjectID:              it.SubjectID,
-		ToolName:               it.ToolName,
-		IdempotencyKey:         it.IdempotencyKey,
-		ActionHash:             it.ActionHash,
-		PolicyVersion:          it.PolicyVersion,
-		State:                  it.State,
-		FailureClass:           it.FailureClass,
-		FailureReason:          it.FailureReason,
-		RequiredRoutes:         it.RequiredRoutes,
-		FactSnapshotHash:       it.FactSnapshotHash,
-		FactSourceVersion:      it.FactSourceVersion,
-		ExecutorID:             it.ExecutorID,
-		ExecutionAttemptID:     it.ExecutionAttemptID,
-		ApprovedAt:             it.ApprovedAt,
-		ExpiresAt:              it.ExpiresAt,
-		ManualResolvedBy:       it.ManualResolvedBy,
-		ManualResolvedAt:       it.ManualResolvedAt,
-		QuarantineReviewedBy:   it.QuarantineReviewedBy,
-		QuarantineReviewReason: it.QuarantineReviewReason,
-		QuarantineReviewedAt:   it.QuarantineReviewedAt,
-		Version:                it.Version,
-		CreatedAt:              it.CreatedAt,
-		UpdatedAt:              it.UpdatedAt,
+		TenantID:                 it.TenantID,
+		ActionID:                 it.ActionID,
+		ActorID:                  it.ActorID,
+		SubjectID:                it.SubjectID,
+		ToolName:                 it.ToolName,
+		IdempotencyKey:           it.IdempotencyKey,
+		ActionHash:               it.ActionHash,
+		PolicyVersion:            it.PolicyVersion,
+		State:                    it.State,
+		FailureClass:             it.FailureClass,
+		FailureReason:            it.FailureReason,
+		RequiredRoutes:           it.RequiredRoutes,
+		FactSnapshotHash:         it.FactSnapshotHash,
+		FactSourceVersion:        it.FactSourceVersion,
+		ExecutorID:               it.ExecutorID,
+		ExecutionAttemptID:       it.ExecutionAttemptID,
+		ApprovedAt:               it.ApprovedAt,
+		ExpiresAt:                it.ExpiresAt,
+		ManualResolvedBy:         it.ManualResolvedBy,
+		ManualResolvedAt:         it.ManualResolvedAt,
+		ManualResolveEvidenceRef: it.ManualResolveEvidenceRef,
+		QuarantineReviewedBy:     it.QuarantineReviewedBy,
+		QuarantineReviewReason:   it.QuarantineReviewReason,
+		QuarantineReviewedAt:     it.QuarantineReviewedAt,
+		Version:                  it.Version,
+		CreatedAt:                it.CreatedAt,
+		UpdatedAt:                it.UpdatedAt,
 	}
 	if out.RequiredRoutes == nil {
 		out.RequiredRoutes = []string{}
@@ -486,8 +494,10 @@ func toIntentSummary(it staging.Intent, includePayload bool) intentSummary {
 			out.Action = redact.JSON(sanitized)
 		}
 		out.Result = redact.JSON(it.ResultPayload)
+		out.FactSnapshot = redact.JSON(it.FactSnapshot)
 	}
 	out.FailureReason = redact.Text(out.FailureReason)
+	out.ManualResolveEvidenceRef = redact.Text(out.ManualResolveEvidenceRef)
 	out.QuarantineReviewReason = redact.Text(out.QuarantineReviewReason)
 	return out
 }
@@ -598,6 +608,9 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 		"action_id":        sub.ActionID,
 		"intent":           toIntentSummary(sub.Intent, true),
 		"evaluation":       sub.Evaluation,
+		"shadow_mode":      s.opts.Service.ShadowMode(),
+		"executed":         sub.Executed,
+		"message":          sub.Message,
 		"execution_result": redact.JSON(sub.ExecutionResult),
 		"audit_error":      redact.Text(sub.AuditError),
 	})
@@ -673,6 +686,9 @@ func (s *Server) handleReleaseQuarantine(w http.ResponseWriter, r *http.Request,
 		"action_id":        sub.ActionID,
 		"intent":           toIntentSummary(sub.Intent, true),
 		"evaluation":       sub.Evaluation,
+		"shadow_mode":      s.opts.Service.ShadowMode(),
+		"executed":         sub.Executed,
+		"message":          sub.Message,
 		"execution_result": redact.JSON(sub.ExecutionResult),
 		"audit_error":      redact.Text(sub.AuditError),
 	})
@@ -681,18 +697,28 @@ func (s *Server) handleReleaseQuarantine(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleResolveUnknown(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
 	actionID := r.PathValue("action_id")
 	var body struct {
-		Outcome string `json:"outcome"` // "SUCCEEDED" | "FAILED"
-		Reason  string `json:"reason"`
+		Outcome     string `json:"outcome"`      // "SUCCEEDED" | "FAILED"
+		Reason      string `json:"reason"`       // human reconciliation note
+		EvidenceRef string `json:"evidence_ref"` // required external query / receipt reference
 	}
-	if err := decodeStrictJSON(r.Body, 16<<10, &body); err != nil || strings.TrimSpace(body.Reason) == "" {
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "outcome and reason are required"})
+	if err := decodeStrictJSON(r.Body, 16<<10, &body); err != nil ||
+		strings.TrimSpace(body.Reason) == "" || strings.TrimSpace(body.EvidenceRef) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "outcome, reason, and evidence_ref are required"})
 		return
 	}
 	if !approver.CanManage && !approver.CanApproveRoute("*") {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "approver is not authorized to resolve UNKNOWN intents"})
 		return
 	}
-	it, err := s.opts.Service.ResolveUnknown(r.Context(), approver.TenantID, actionID, staging.State(body.Outcome), approver.ApproverID, body.Reason)
+	it, err := s.opts.Service.ResolveUnknown(
+		r.Context(),
+		approver.TenantID,
+		actionID,
+		staging.State(body.Outcome),
+		approver.ApproverID,
+		redact.Text(strings.TrimSpace(body.Reason)),
+		redact.Text(strings.TrimSpace(body.EvidenceRef)),
+	)
 	if err != nil {
 		writeStoreError(w, err)
 		return

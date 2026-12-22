@@ -219,12 +219,21 @@ func TestMySQLThreeTableStateMachineAndConcurrency(t *testing.T) {
 	}); !errors.Is(err, staging.ErrUnknownExecution) {
 		t.Fatalf("expected ErrUnknownExecution, got %v", err)
 	}
+	if _, err := store.ResolveUnknown(ctx, ResolveUnknownInput{
+		TenantID: tenantID, ActionID: winner.ActionID, To: staging.Succeeded,
+		ExpectedVersion: unknownIntent.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		ResolvedBy: "oncall_1", Reason: "CONFIRMED_DOWNSTREAM", Now: now,
+	}); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected ErrInvalidInput without evidence_ref, got %v", err)
+	}
 	reconciled, err := store.ResolveUnknown(ctx, ResolveUnknownInput{
 		TenantID: tenantID, ActionID: winner.ActionID, To: staging.Succeeded,
 		ExpectedVersion: unknownIntent.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
-		ResolvedBy: "oncall_1", Reason: "CONFIRMED_DOWNSTREAM", Result: json.RawMessage(`{"reconciled":true}`), Now: now,
+		ResolvedBy: "oncall_1", Reason: "CONFIRMED_DOWNSTREAM", EvidenceRef: "bank_receipt_001",
+		Result: json.RawMessage(`{"reconciled":true}`), Now: now,
 	})
-	if err != nil || reconciled.State != staging.Succeeded || reconciled.ManualResolvedBy != "oncall_1" {
+	if err != nil || reconciled.State != staging.Succeeded || reconciled.ManualResolvedBy != "oncall_1" ||
+		reconciled.ManualResolveEvidenceRef != "bank_receipt_001" {
 		t.Fatalf("ResolveUnknown = %+v, err=%v", reconciled, err)
 	}
 
@@ -431,5 +440,61 @@ func TestMySQLThreeTableStateMachineAndConcurrency(t *testing.T) {
 		decoded["token_id"] != realTokID || decoded["token_hash"] != realTokHash ||
 		decoded["approval_token"] != "[REDACTED]" || badRef["token_id"] != "[REDACTED]" {
 		t.Fatalf("MySQL result_payload redaction/whitelist mismatch: %s", dbResult)
+	}
+
+	// 7. v0.2.3: DOWNSTREAM_PENDING CHECK constraint, redacted fact_snapshot, and redacted manual_resolve_evidence_ref.
+	pendIntent, _, err := store.CreateIntent(ctx, CreateIntentInput{
+		Intent: staging.Intent{
+			TenantID: tenantID, ActionID: "act_pend_" + randomHex(t, 4), ActorID: "actor_pend",
+			ToolName: "mutate_record", IdempotencyKey: strings.Repeat("3", 64), NonceHash: randomHex(t, 32),
+			ActionHash: actionHash, PolicyVersion: policyVersion,
+			ActionPayload: json.RawMessage(`{"op":"pend"}`),
+			FactSnapshot:  json.RawMessage(`{"owner_id":"alice","token_id":"` + realTokID + `","note":"Bearer sk-fact-leak-123456 approval_token=` + synMarker + `"}`),
+			ExpiresAt:     now.Add(10 * time.Minute),
+		},
+		Now: now,
+		Decide: func(staging.DecisionContext) (staging.InitialDecision, error) {
+			return staging.InitialDecision{State: staging.Executing, ClaimSlot: true}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dbFactSnap string
+	if err := db.QueryRowContext(ctx, `SELECT CAST(fact_snapshot AS CHAR) FROM action_intents WHERE tenant_id = ? AND action_id = ?`,
+		tenantID, pendIntent.ActionID).Scan(&dbFactSnap); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(dbFactSnap, synMarker) || strings.Contains(dbFactSnap, "sk-fact-leak-123456") ||
+		!strings.Contains(dbFactSnap, "[REDACTED]") || !strings.Contains(dbFactSnap, realTokID) {
+		t.Fatalf("MySQL fact_snapshot redaction/whitelist mismatch: %s", dbFactSnap)
+	}
+	unkPending, err := store.Transition(ctx, TransitionInput{
+		TenantID: tenantID, ActionID: pendIntent.ActionID, From: staging.Executing, To: staging.Unknown,
+		ExpectedVersion: pendIntent.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		FailureClass: staging.FailureDownstreamPending, FailureReason: "DOWNSTREAM_PENDING", Now: now,
+	})
+	if err != nil || unkPending.State != staging.Unknown || unkPending.FailureClass != staging.FailureDownstreamPending {
+		t.Fatalf("transition to UNKNOWN/DOWNSTREAM_PENDING = %+v err=%v", unkPending, err)
+	}
+	recPending, err := store.ResolveUnknown(ctx, ResolveUnknownInput{
+		TenantID: tenantID, ActionID: pendIntent.ActionID, To: staging.Succeeded,
+		ExpectedVersion: unkPending.Version, ActionHash: actionHash, PolicyVersion: policyVersion,
+		ResolvedBy:  "ops_1",
+		Reason:      "verified bank transfer",
+		EvidenceRef: "bank_ref_" + realTokID + " approval_token=" + synMarker + " Bearer sk-ev-leak-123456",
+		Now:         now,
+	})
+	if err != nil || recPending.State != staging.Succeeded {
+		t.Fatalf("ResolveUnknown on DOWNSTREAM_PENDING = %+v err=%v", recPending, err)
+	}
+	var dbEvRef string
+	if err := db.QueryRowContext(ctx, `SELECT manual_resolve_evidence_ref FROM action_intents WHERE tenant_id = ? AND action_id = ?`,
+		tenantID, pendIntent.ActionID).Scan(&dbEvRef); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(dbEvRef, synMarker) || strings.Contains(dbEvRef, "sk-ev-leak-123456") ||
+		!strings.Contains(dbEvRef, "[REDACTED]") || !strings.Contains(dbEvRef, realTokID) {
+		t.Fatalf("MySQL manual_resolve_evidence_ref redaction/whitelist mismatch: %q", dbEvRef)
 	}
 }

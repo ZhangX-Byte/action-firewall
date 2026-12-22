@@ -80,6 +80,8 @@ type ToolOutput struct {
 	ApprovalRoutes  []string       `json:"approval_routes,omitempty"`
 	ExpiresAt       string         `json:"expires_at,omitempty"`
 	Message         string         `json:"message,omitempty"`
+	ShadowMode      bool           `json:"shadow_mode"`
+	Executed        bool           `json:"executed"`
 	ExecutionResult map[string]any `json:"execution_result,omitempty"`
 }
 
@@ -253,6 +255,8 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 			Reason:         redact.Text(sub.Evaluation.Reason),
 			ApprovalRoutes: sub.Evaluation.ApprovalRoutes,
 			Message:        sub.Message,
+			ShadowMode:     sub.ShadowMode,
+			Executed:       sub.Executed,
 		}
 		if sub.Intent.State == staging.PendingApproval {
 			out.ExpiresAt = sub.Intent.ExpiresAt.UTC().Format(time.RFC3339)

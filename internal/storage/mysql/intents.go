@@ -9,15 +9,41 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
 )
 
+const maxFactSnapshotBytes = 16 << 10
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.ValidString(s[:end]) {
+		end--
+	}
+	return s[:end]
+}
+
+func sanitizeFactSnapshot(raw json.RawMessage) json.RawMessage {
+	if len(raw) == 0 {
+		return nil
+	}
+	cleaned := redact.JSON(raw)
+	if len(cleaned) > maxFactSnapshotBytes {
+		b, _ := json.Marshal(map[string]any{"_truncated": true, "bytes": len(cleaned)})
+		return b
+	}
+	return cleaned
+}
+
 const intentColumns = `tenant_id, action_id, actor_id, subject_id, tool_name, idempotency_key, nonce_hash,
 action_hash, policy_version, state, failure_class, failure_reason, action_payload, required_routes,
-result_payload, fact_snapshot_hash, fact_source_version, executor_id, execution_attempt_id, approved_at,
-expires_at, manual_resolved_by, manual_resolved_at, quarantine_reviewed_by, quarantine_review_reason, quarantine_reviewed_at,
+result_payload, fact_snapshot_hash, fact_source_version, fact_snapshot, executor_id, execution_attempt_id, approved_at,
+expires_at, manual_resolved_by, manual_resolved_at, manual_resolve_evidence_ref, quarantine_reviewed_by, quarantine_review_reason, quarantine_reviewed_at,
 version, created_at, updated_at`
 
 func scanIntent(row interface{ Scan(...any) error }) (staging.Intent, error) {
@@ -25,15 +51,15 @@ func scanIntent(row interface{ Scan(...any) error }) (staging.Intent, error) {
 		in                                                     staging.Intent
 		subject, nonce, failureClass, failureReason            sql.NullString
 		factHash, factVersion, executorID, attemptID, manualBy sql.NullString
-		qrBy, qrReason                                         sql.NullString
-		payload, routes, result                                []byte
+		evidenceRef, qrBy, qrReason                            sql.NullString
+		payload, routes, result, factSnap                      []byte
 		approvedAt, manualAt, qrAt                             sql.NullTime
 		state                                                  string
 	)
 	err := row.Scan(&in.TenantID, &in.ActionID, &in.ActorID, &subject, &in.ToolName, &in.IdempotencyKey, &nonce,
 		&in.ActionHash, &in.PolicyVersion, &state, &failureClass, &failureReason, &payload, &routes,
-		&result, &factHash, &factVersion, &executorID, &attemptID, &approvedAt,
-		&in.ExpiresAt, &manualBy, &manualAt, &qrBy, &qrReason, &qrAt,
+		&result, &factHash, &factVersion, &factSnap, &executorID, &attemptID, &approvedAt,
+		&in.ExpiresAt, &manualBy, &manualAt, &evidenceRef, &qrBy, &qrReason, &qrAt,
 		&in.Version, &in.CreatedAt, &in.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return staging.Intent{}, ErrNotFound
@@ -46,10 +72,14 @@ func scanIntent(row interface{ Scan(...any) error }) (staging.Intent, error) {
 	in.FailureClass, in.FailureReason = failureClass.String, failureReason.String
 	in.FactSnapshotHash, in.FactSourceVersion = factHash.String, factVersion.String
 	in.ExecutorID, in.ExecutionAttemptID, in.ManualResolvedBy = executorID.String, attemptID.String, manualBy.String
+	in.ManualResolveEvidenceRef = evidenceRef.String
 	in.QuarantineReviewedBy, in.QuarantineReviewReason = qrBy.String, qrReason.String
 	in.ActionPayload = json.RawMessage(payload)
 	if len(result) > 0 {
 		in.ResultPayload = json.RawMessage(result)
+	}
+	if len(factSnap) > 0 {
+		in.FactSnapshot = json.RawMessage(factSnap)
 	}
 	if err := json.Unmarshal(routes, &in.RequiredRoutes); err != nil {
 		return staging.Intent{}, fmt.Errorf("decode required_routes: %w", err)
@@ -203,13 +233,13 @@ WHERE tenant_id = ? AND idempotency_key = ? FOR UPDATE`, it.TenantID, it.Idempot
 INSERT INTO action_intents (
   tenant_id, action_id, actor_id, subject_id, tool_name, idempotency_key, nonce_hash,
   action_hash, policy_version, state, failure_class, failure_reason, action_payload, required_routes,
-  result_payload, fact_snapshot_hash, fact_source_version, executor_id, execution_attempt_id,
+  result_payload, fact_snapshot_hash, fact_source_version, fact_snapshot, executor_id, execution_attempt_id,
   expires_at, version, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
 			it.TenantID, it.ActionID, it.ActorID, nullString(it.SubjectID), it.ToolName, it.IdempotencyKey, nullString(it.NonceHash),
-			it.ActionHash, it.PolicyVersion, string(decision.State), nullString(failureClass), nullString(decision.FailureReason),
-			string(it.ActionPayload), string(routes), nullJSON(decision.ResultPayload),
-			nullString(it.FactSnapshotHash), nullString(it.FactSourceVersion),
+			it.ActionHash, it.PolicyVersion, string(decision.State), nullString(failureClass), nullString(redact.Text(decision.FailureReason)),
+			string(it.ActionPayload), string(routes), nullJSON(redact.JSON(decision.ResultPayload)),
+			nullString(it.FactSnapshotHash), nullString(it.FactSourceVersion), nullJSON(sanitizeFactSnapshot(it.FactSnapshot)),
 			nullString(decision.ExecutorID), nullString(decision.AttemptID), utc(it.ExpiresAt), ts, ts)
 		if msg, dup := duplicateKey(err); dup {
 			if strings.Contains(msg, "uq_intents_nonce") {
@@ -347,6 +377,7 @@ type TransitionInput struct {
 	ExecutorID, AttemptID string
 	FactSnapshotHash      string
 	FactSourceVersion     string
+	FactSnapshot          json.RawMessage
 	Now                   time.Time
 }
 
@@ -400,6 +431,9 @@ func (s *Store) Transition(ctx context.Context, in TransitionInput) (staging.Int
 	}
 	if in.FactSourceVersion != "" {
 		add("fact_source_version", in.FactSourceVersion)
+	}
+	if len(in.FactSnapshot) > 0 {
+		add("fact_snapshot", string(sanitizeFactSnapshot(in.FactSnapshot)))
 	}
 	args = append(args, in.TenantID, in.ActionID, string(in.From), in.ExpectedVersion, in.ActionHash, in.PolicyVersion)
 	res, err := s.db.ExecContext(ctx, `UPDATE action_intents SET `+strings.Join(sets, ", ")+`
@@ -497,6 +531,7 @@ type ResolveUnknownInput struct {
 	PolicyVersion      string
 	ResolvedBy         string
 	Reason             string
+	EvidenceRef        string
 	Result             json.RawMessage
 	Now                time.Time
 }
@@ -508,6 +543,13 @@ func (s *Store) ResolveUnknown(ctx context.Context, in ResolveUnknownInput) (sta
 	if in.ResolvedBy == "" {
 		return staging.Intent{}, errors.New("manual resolution requires an operator")
 	}
+	evidenceRef := redact.Text(strings.TrimSpace(in.EvidenceRef))
+	if evidenceRef == "" {
+		return staging.Intent{}, fmt.Errorf("%w: manual resolution requires evidence_ref", ErrInvalidInput)
+	}
+	if len(evidenceRef) > 256 {
+		evidenceRef = truncateUTF8Bytes(evidenceRef, 256)
+	}
 	if in.ActionHash == "" || in.PolicyVersion == "" {
 		return staging.Intent{}, errors.New("manual resolution requires action hash and policy version binding")
 	}
@@ -515,9 +557,10 @@ func (s *Store) ResolveUnknown(ctx context.Context, in ResolveUnknownInput) (sta
 	res, err := s.db.ExecContext(ctx, `
 UPDATE action_intents SET state = ?, failure_class = 'MANUAL_RECONCILED', failure_reason = ?,
   result_payload = COALESCE(?, result_payload), manual_resolved_by = ?, manual_resolved_at = ?,
-  version = version + 1, updated_at = ?
+  manual_resolve_evidence_ref = ?, version = version + 1, updated_at = ?
 WHERE tenant_id = ? AND action_id = ? AND state = 'UNKNOWN' AND version = ? AND action_hash = ? AND policy_version = ?`,
-		string(in.To), nullString(redact.Text(in.Reason)), nullJSON(redact.JSON(in.Result)), in.ResolvedBy, ts, ts,
+		string(in.To), nullString(redact.Text(in.Reason)), nullJSON(redact.JSON(in.Result)), in.ResolvedBy, ts,
+		evidenceRef, ts,
 		in.TenantID, in.ActionID, in.ExpectedVersion, in.ActionHash, in.PolicyVersion)
 	if err != nil {
 		return staging.Intent{}, err
