@@ -20,13 +20,20 @@ svg.small{width:15px;height:15px}
 .skip:focus{position:fixed;top:8px;left:8px;background:var(--mint);color:#0a231b;padding:12px;z-index:5}
 .wrap{width:min(1180px,88%);margin:auto}
 header{position:sticky;top:0;z-index:4;background:rgba(8,13,16,.93);backdrop-filter:blur(18px);border-bottom:1px solid #ffffff16}
-.bar,nav,.brand,.button,.actions,.fineprint,.fineprint span,.release,.signal,.section-head,.source,.panel-head,.panel-head span,.panel-head button,.control,.result h3,.steps li div,.security,.command-head,.modes,#copy,.downloads,.downloads a,footer .wrap,footer a{display:flex;align-items:center}
+.bar,nav,.brand,.bar-actions,.lang-switch,.button,.actions,.fineprint,.fineprint span,.release,.signal,.section-head,.source,.panel-head,.panel-head span,.panel-head button,.control,.result h3,.steps li div,.security,.command-head,.modes,#copy,.downloads,.downloads a,footer .wrap,footer a{display:flex;align-items:center}
 .bar{height:76px;justify-content:space-between;gap:24px}
-.brand{font-weight:690;font-size:21px;letter-spacing:-.05em;gap:10px;white-space:nowrap}
+.brand{font-weight:690;font-size:21px;letter-spacing:-.05em;gap:10px;white-space:nowrap;flex:none}
 .brand img{width:auto}
-nav{gap:clamp(24px,3.2vw,46px);margin-right:5%}
-nav a,.github{font-size:14px;font-weight:500;color:#c0cbcf}
+nav{gap:clamp(20px,2.8vw,42px);margin-right:3%}
+nav a,.github{font-size:14px;font-weight:500;color:#c0cbcf;white-space:nowrap}
 nav a[aria-current]{color:var(--mint)}
+.bar-actions{gap:10px;flex:none}
+.lang-switch{gap:6px;height:39px;padding:0 10px;border-radius:9px;background:#0f1518;border:1px solid #2e393f;font-size:13px;font-weight:530;color:#c0cbcf;white-space:nowrap;flex:none;cursor:pointer;transition:border-color .18s,color .18s}
+.lang-switch:hover,.lang-switch:focus-within{border-color:#617975;color:var(--mint)}
+.lang-switch svg{width:15px;height:15px;color:var(--muted)}
+.lang-switch select{appearance:none;-webkit-appearance:none;background:transparent;border:0;color:var(--ink);font:inherit;cursor:pointer;padding-right:2px;outline:none}
+.lang-switch select option{background:#0f1518;color:var(--ink)}
+.release b,.fineprint b,.switch b{font-weight:inherit}
 .button{display:inline-flex;justify-content:center;font-size:15px;line-height:1.25;font-weight:560;letter-spacing:-.015em;gap:10px;padding:0 23px;height:50px;border-radius:9px;background:#11191d;border:1px solid #314047}
 .button:hover{border-color:#69867e;transform:translateY(-2px);color:white;background:#182327}
 .button.github{font-size:14px;height:39px;padding:0 15px;gap:9px;background:#0f1518;color:var(--ink);border-color:#2e393f}
@@ -148,8 +155,8 @@ footer .brand{color:var(--ink);font-size:17px;margin-right:auto}
   .bar{gap:14px;height:66px}
   .brand{font-size:18px;gap:8px}
   .brand img{height:30px}
-  .github{margin-left:auto}
-  #menu-toggle{display:grid;place-items:center;width:36px;height:42px;font-size:20px}
+  .bar-actions{margin-left:auto;gap:8px}
+  #menu-toggle{display:grid;place-items:center;width:36px;height:42px;font-size:20px;flex:none}
   nav{display:none;position:absolute;inset:100% 0 auto;background:#0c1418;box-shadow:0 22px 36px #0007;padding:12px 5% 20px;border-block:1px solid var(--line)}
   nav.open{display:grid;gap:0}
   nav a{padding:12px 0;font-size:16px}
@@ -170,6 +177,8 @@ footer .brand{color:var(--ink);font-size:17px;margin-right:auto}
 @media(max-width:620px){
   .wrap{width:89%}
   .bar{gap:8px}
+  .bar-actions{gap:6px}
+  .lang-switch{height:36px;padding:0 8px;font-size:12px}
   .button.github{font-size:13px;padding:0 10px;gap:6px;height:36px}
   .github .small{display:none}
   .hero-inner{padding:42px 0 13px}

@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { useLocation } from 'react-router-dom';
 import { api, ApiError } from './api';
 import { useAuth } from './AuthContext';
+import { useI18n } from './i18n';
 import type { AuditEvent, DemoAuditSummary, DemoRun, IntentDetailResponse, Ledger, UntrustedAction } from './types';
 
 interface Guide {
@@ -13,7 +14,9 @@ const emptyGuide: Guide = { id: '', approved: false, inspected: false };
 
 function useDemoSession() {
   const { token, meta, refreshMeta, loading } = useAuth();
+  const { t } = useI18n();
   const enabled = meta?.demo_mode === true;
+  const workspace = meta?.demo_workspace || 'tenant_engineering';
   const { pathname } = useLocation();
   const [guide, setGuide] = useState(emptyGuide);
   const [collapsed, setCollapsed] = useState(false);
@@ -22,10 +25,12 @@ function useDemoSession() {
   const [run, setRun] = useState<DemoRun>();
   const [detail, setDetail] = useState<IntentDetailResponse>();
   const [error, setError] = useState('');
+  const [selfApprovalBlockedMsg, setSelfApprovalBlockedMsg] = useState('');
   const [active, setActive] = useState('');
   const reading = useRef(0);
   const writing = useRef(false);
   const currentRound = useRef('');
+  const prevWorkspace = useRef('');
   const summaries = useRef<Record<string, DemoAuditSummary>>({});
   const response = run?.steps.at(-1)?.response;
   const actionId = response?.action_id;
@@ -39,8 +44,20 @@ function useDemoSession() {
     setLedger(undefined);
     setEvents([]);
     setCollapsed(false);
+    setSelfApprovalBlockedMsg('');
+    setError('');
     summaries.current = {};
   }, []);
+
+  // Clear local inspector state cleanly when switching demo workspaces.
+  useEffect(() => {
+    if (!enabled) return;
+    if (prevWorkspace.current && prevWorkspace.current !== workspace) {
+      currentRound.current = '';
+      clear();
+    }
+    prevWorkspace.current = workspace;
+  }, [enabled, workspace, clear]);
 
   const findPendingApproval = useCallback(async (request: UntrustedAction, actorID?: string): Promise<string | undefined> => {
     try {
@@ -81,7 +98,7 @@ function useDemoSession() {
   // Keep the submission snapshots across routes. Only a change to this exact
   // intent can advance its After snapshot. A fresh round invalidates both.
   const refresh = useCallback(async () => {
-    if (!enabled || writing.current) return;
+    if (!enabled || writing.current || !token) return;
     const seq = ++reading.current;
     const read = (id: string) => api.getIntent(token, id).catch(e => {
       if (e instanceof ApiError && e.status === 404) return undefined;
@@ -89,7 +106,7 @@ function useDemoSession() {
     });
     try {
       const [state, audit, latest, guided] = await Promise.all([
-        api.demoState(token), api.audit(token, { limit: 5 }),
+        api.demoState(token), api.audit(token, { limit: 6 }),
         actionId && follow ? read(actionId) : undefined,
         guide.id && guide.id !== actionId && !guide.approved ? read(guide.id) : undefined,
       ]);
@@ -108,7 +125,7 @@ function useDemoSession() {
           }
         }
         const target = actionId === guide.id ? latest : guided;
-        if (target?.intent.state === 'SUCCEEDED' && target.approval_grants.some(g => g.route_id === 'finance')) {
+        if (target?.intent.state === 'SUCCEEDED' && target.approval_grants.length > 0) {
           setGuide(prev => prev.id === target.intent.action_id && !prev.approved ? { ...prev, approved: true } : prev);
         }
       }
@@ -122,10 +139,10 @@ function useDemoSession() {
       if (seq === reading.current) {
         setLedger(undefined);
         setEvents([]);
-        setError('Could not refresh the ledger. Check the current state before retrying.');
+        setError(t.playground.inspector.refreshError);
       }
     }
-  }, [enabled, token, actionId, follow, initial, guide.id, guide.approved, detail?.intent.version, clear, refreshMeta]);
+  }, [enabled, token, actionId, follow, initial, guide.id, guide.approved, detail?.intent.version, clear, refreshMeta, t.playground.inspector.refreshError]);
 
   useEffect(() => {
     if (!enabled || pathname !== '/playground' || active) return;
@@ -143,7 +160,7 @@ function useDemoSession() {
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'Request interrupted. Check the ledger before retrying.');
+      setError(e instanceof ApiError ? e.message : t.playground.inspector.requestInterrupted);
     } finally {
       writing.current = false;
       setActive('');
@@ -151,10 +168,11 @@ function useDemoSession() {
   };
 
   const trigger = (scenario: string) => perform(scenario, async () => {
+    setSelfApprovalBlockedMsg('');
     const result = await api.demoTrigger(token, scenario);
     const step = result.steps.at(-1)!;
-    const duplicate = result.steps.some(item => item.response.reason_code === 'DUPLICATE_ACTION' || item.response.reason_code === 'DUPLICATE_REFUND' || item.response.reason_code === 'ALREADY_REFUNDED');
-    const pendingActionId = duplicate ? await findPendingApproval(step.request, step.response.actor_id) : undefined;
+    const duplicate = result.steps.some(item => item.response.reason_code === 'DUPLICATE_ACTION' || item.response.reason_code === 'DUPLICATE_REFUND' || item.response.reason_code === 'ALREADY_REFUNDED' || item.response.reason_code === 'DUPLICATE_MERGE_ACTION');
+    const pendingActionId = duplicate && step.method === 'POST' ? await findPendingApproval(step.request, step.response.actor_id) : undefined;
     const round = result.before.tenant_id + '/' + result.before.round;
     if (currentRound.current && currentRound.current !== round) clear();
     currentRound.current = round;
@@ -162,7 +180,7 @@ function useDemoSession() {
     rememberRun(result);
     setRun({ ...result, pending_action_id: pendingActionId });
     setLedger(result.after);
-    if (scenario === 'pending_approval' && step.response.status === 'PENDING_APPROVAL' && step.response.action_id) {
+    if ((scenario === 'pending_approval' || scenario === 'ci_merge_pr_412') && step.response.status === 'PENDING_APPROVAL' && step.response.action_id) {
       setGuide({ ...emptyGuide, id: step.response.action_id });
     }
   });
@@ -174,13 +192,58 @@ function useDemoSession() {
     await refreshMeta();
   });
 
-  const canQuickApprove = !!actionId && meta?.approver.approver_id === 'finance_reviewer' &&
-    meta.approver.allowed_routes.includes('finance') && detail?.intent.action_id === actionId &&
-    detail.intent.state === 'PENDING_APPROVAL' && detail.intent.required_routes.includes('finance') &&
-    !detail.approval_grants.some(g => g.route_id === 'finance');
+  const allowedRoutes = meta?.approver.allowed_routes || [];
+  const canRoute = (r: string) => allowedRoutes.includes('*') || allowedRoutes.includes(r);
+  const grantedSet = new Set((detail?.approval_grants || []).map(g => g.route_id));
+  const pendingRoutes = (detail?.intent.required_routes || []).filter(r => !grantedSet.has(r));
+  const eligiblePendingRoutes = pendingRoutes.filter(canRoute);
+
+  const isEngineering = workspace === 'tenant_engineering';
+  const approverId = meta?.approver.approver_id || '';
+  const intentIsPending = !!actionId && detail?.intent.action_id === actionId && detail.intent.state === 'PENDING_APPROVAL';
+
+  const canQuickApprove = intentIsPending && (
+    (isEngineering && (approverId === 'user_alice' || approverId === 'user_bob') && eligiblePendingRoutes.length > 0) ||
+    (!isEngineering && approverId === 'finance_reviewer' && eligiblePendingRoutes.includes('finance'))
+  );
+
+  const quickApproveLabel = isEngineering
+    ? (approverId === 'user_alice' ? t.playground.inspector.approveAsAlice : t.playground.inspector.approveAsTechLead)
+    : t.playground.inspector.approveAsFinance;
 
   const approve = () => perform('approve', async () => {
-    if (canQuickApprove && actionId) await api.approve(token, actionId, { route_id: 'finance' });
+    if (!canQuickApprove || !actionId) return;
+    setSelfApprovalBlockedMsg('');
+    if (isEngineering) {
+      const routesToApprove = approverId === 'user_alice' ? [eligiblePendingRoutes[0]] : eligiblePendingRoutes;
+      try {
+        for (const rt of routesToApprove) {
+          await api.approve(token, actionId, { route_id: rt, comment: `Approved via Playground as ${approverId}` });
+        }
+        const [latest, state, audit] = await Promise.all([
+          api.getIntent(token, actionId),
+          api.demoState(token),
+          api.audit(token, { limit: 6 }),
+        ]);
+        setDetail(latest);
+        setLedger(state);
+        setRun(prev => prev && { ...prev, after: state });
+        setEvents((audit.events || []).filter(e => e.tenant_id === state.tenant_id));
+        if (latest.intent.state === 'SUCCEEDED') {
+          setGuide(prev => prev.id === latest.intent.action_id ? { ...prev, approved: true } : prev);
+        }
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 403 && e.message.includes('SELF_APPROVAL_FORBIDDEN')) {
+          setSelfApprovalBlockedMsg(t.playground.inspector.selfApprovalDetail);
+          const audit = await api.audit(token, { limit: 6 }).catch(() => null);
+          if (audit) setEvents((audit.events || []).filter(ev => ev.tenant_id === meta?.approver.tenant_id));
+          return;
+        }
+        throw e;
+      }
+      return;
+    }
+    await api.approve(token, actionId, { route_id: 'finance' });
   });
 
   const inspected = useCallback((audit?: AuditEvent[]) => {
@@ -188,8 +251,11 @@ function useDemoSession() {
       ? { ...prev, inspected: true } : prev);
   }, []);
 
-  return { run, detail, ledger, events, guide, collapsed, setCollapsed, trigger, reset, refresh,
-    canQuickApprove, approve, inspected, error, active, busy: !!active || loading };
+  return {
+    run, detail, ledger, events, guide, collapsed, setCollapsed, trigger, reset, refresh,
+    canQuickApprove, quickApproveLabel, approve, selfApprovalBlockedMsg, setSelfApprovalBlockedMsg,
+    inspected, error, active, busy: !!active || loading,
+  };
 }
 
 const DemoContext = createContext<ReturnType<typeof useDemoSession> | null>(null);

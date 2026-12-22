@@ -3,11 +3,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
+import { useI18n } from '../i18n';
 import { StatusBadge } from '../components/ui';
 import type { ActivePolicy, ReplayReport } from '../types';
 
 export function Policies() {
   const { token, meta } = useAuth();
+  const { t } = useI18n();
+  const P = t.policies;
   const { inspected } = useDemo();
   const [policies, setPolicies] = useState<ActivePolicy[]>([]);
   const [selectedTool, setSelectedTool] = useState('');
@@ -51,10 +54,10 @@ export function Policies() {
       setValidation({
         valid: res.valid,
         rules: res.rule_count,
-        message: `Compiled ${res.rule_count} rules (version ${res.policy_version?.slice(0, 12)})`,
+        message: `${P.compiledPrefix} ${res.rule_count} ${P.compiledMid} ${res.policy_version?.slice(0, 12)})`,
       });
     } catch (e) {
-      setValidation({ valid: false, message: e instanceof Error ? e.message : 'Validation failed' });
+      setValidation({ valid: false, message: e instanceof Error ? e.message : P.validationFailed });
     } finally {
       setBusy(false);
     }
@@ -71,9 +74,9 @@ export function Policies() {
       });
       setReport(res);
       if (meta?.demo_mode && selectedTool === 'refund_order' && res.changed > 0 && /amount"\]\s*>\s*400\b/.test(draftYAML)) inspected();
-      setValidation({ valid: true, message: `Replay complete: ${res.changed} of ${res.total} cases changed.` });
+      setValidation({ valid: true, message: `${P.replayCompletePrefix} ${res.changed} ${P.replayCompleteMid} ${res.total} ${P.replayCompleteSuffix}` });
     } catch (e) {
-      setValidation({ valid: false, message: e instanceof Error ? e.message : 'Replay failed' });
+      setValidation({ valid: false, message: e instanceof Error ? e.message : P.replayFailed });
     } finally {
       setBusy(false);
     }
@@ -82,7 +85,7 @@ export function Policies() {
   const onFileUpload = async (file?: File) => {
     if (!file) return;
     if (file.size > 1 << 20) {
-      setValidation({ valid: false, message: 'Choose a JSONL file smaller than 1 MiB.' });
+      setValidation({ valid: false, message: P.fileTooLarge });
       return;
     }
     const text = await file.text();
@@ -96,8 +99,8 @@ export function Policies() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">Policy Studio &amp; Replay Diff</h1>
-          <p className="text-xs text-slate-500">Validate CEL drafts in a sandbox and compare decisions against the active policy.</p>
+          <h1 className="text-lg font-semibold tracking-tight text-slate-900">{P.title}</h1>
+          <p className="text-xs text-slate-500">{P.subtitle}</p>
         </div>
         {policies.length > 1 && (
           <select
@@ -107,7 +110,7 @@ export function Policies() {
           >
             {policies.map((p) => (
               <option key={p.tool} value={p.tool}>
-                {p.tool} ({p.rule_count} rules)
+                {p.tool} ({p.rule_count} {P.rulesSuffix})
               </option>
             ))}
           </select>
@@ -122,8 +125,8 @@ export function Policies() {
               setDraftYAML(draftYAML.replace(/(amount"\]\s*(?:>|<=)\s*)500\b/g, (_, prefix) => prefix + '400'));
               setReport(null);
               setValidation(null);
-            }}>Try a ¥400 limit</button>
-          Change the ¥500 threshold in this draft, then run Replay Diff. The live policy stays unchanged.
+            }}>{P.tryLimitBtn}</button>
+          {P.tryLimitHint}
         </div>
       )}
 
@@ -144,14 +147,14 @@ export function Policies() {
         {/* Left: YAML editor */}
         <section className="flex flex-col rounded-lg border border-border bg-white shadow-sm overflow-hidden">
           <div className="flex items-center justify-between border-b border-border bg-slate-50/70 px-4 py-2.5">
-            <span className="text-xs font-semibold text-slate-800">Draft Policy YAML</span>
+            <span className="text-xs font-semibold text-slate-800">{P.draftTitle}</span>
             <button
               type="button"
               disabled={busy || !draftYAML.trim()}
               onClick={() => void onValidate()}
               className="rounded-md border border-border bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
             >
-              Validate CEL
+              {P.validateBtn}
             </button>
           </div>
           <textarea
@@ -166,7 +169,7 @@ export function Policies() {
         {/* Right: Replay Diff */}
         <section className="flex flex-col rounded-lg border border-border bg-white shadow-sm overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-slate-50/70 px-4 py-2.5">
-            <span className="text-xs font-semibold text-slate-800">Visual Replay Diff</span>
+            <span className="text-xs font-semibold text-slate-800">{P.replayTitle}</span>
             <div className="flex flex-wrap items-center gap-2">
               <select
                 value={uploadedJSONL ? 'upload' : fixtureName}
@@ -177,8 +180,8 @@ export function Policies() {
                 }}
                 className="max-w-full rounded border border-border bg-white px-2 py-1 text-[11px] text-slate-700"
               >
-                <option value={selectedTool || 'refund_order'}>Built-in: {selectedTool || 'refund_order'}</option>
-                {uploadedJSONL && <option value="upload">File: {uploadName}</option>}
+                <option value={selectedTool || 'refund_order'}>{P.builtinPrefix} {selectedTool || 'refund_order'}</option>
+                {uploadedJSONL && <option value="upload">{P.filePrefix} {uploadName}</option>}
               </select>
               <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50">
                 <Upload className="h-3 w-3" />
@@ -197,23 +200,23 @@ export function Policies() {
                 className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
               >
                 <Play className="h-3 w-3" />
-                <span>Run Replay Diff</span>
+                <span>{P.runReplayBtn}</span>
               </button>
             </div>
           </div>
 
           {!report ? (
             <div className="flex flex-1 min-h-[280px] items-center justify-center p-8 text-center text-xs text-slate-400">
-              Edit the policy YAML on the left and run Replay Diff to highlight decision changes.
+              {P.emptyReplay}
             </div>
           ) : (
             <div className="flex-1 overflow-x-auto">
               <div className="flex items-center gap-4 border-b border-border px-4 py-2 text-xs">
                 <span>
-                  Total: <strong className="font-mono">{report.total}</strong>
+                  {P.totalLabel} <strong className="font-mono">{report.total}</strong>
                 </span>
                 <span className={report.changed > 0 ? 'text-amber-700' : 'text-emerald-700'}>
-                  Changed: <strong className="font-mono">{report.changed}</strong>
+                  {P.changedLabel} <strong className="font-mono">{report.changed}</strong>
                 </span>
                 {(() => {
                   const invalidCount = report.results.filter(
@@ -224,7 +227,7 @@ export function Policies() {
                   ).length;
                   return invalidCount > 0 ? (
                     <span className="text-rose-700">
-                      Invalid / Skipped: <strong className="font-mono">{invalidCount}</strong>
+                      {P.invalidLabel} <strong className="font-mono">{invalidCount}</strong>
                     </span>
                   ) : null;
                 })()}
@@ -232,10 +235,10 @@ export function Policies() {
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-border bg-slate-50 text-[11px] font-medium uppercase tracking-wider text-slate-500">
                   <tr>
-                    <th className="px-3 py-2">Case</th>
-                    <th className="px-3 py-2">Baseline</th>
-                    <th className="px-3 py-2">Draft</th>
-                    <th className="px-3 py-2">Cost</th>
+                    <th className="px-3 py-2">{P.colCase}</th>
+                    <th className="px-3 py-2">{P.colBaseline}</th>
+                    <th className="px-3 py-2">{P.colDraft}</th>
+                    <th className="px-3 py-2">{P.colCost}</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100">
@@ -269,17 +272,17 @@ export function Policies() {
       {activePolicy && activePolicy.rules && activePolicy.rules.length > 0 && (
         <section className="rounded-lg border border-border bg-white shadow-sm overflow-hidden">
           <div className="border-b border-border bg-slate-50/70 px-4 py-2.5 text-xs font-semibold text-slate-800">
-            Active Policy Rules ({activePolicy.rules.length})
+            {P.activeRulesTitle} ({activePolicy.rules.length})
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead className="border-b border-border bg-slate-50 text-[11px] font-medium uppercase tracking-wider text-slate-500">
                 <tr>
-                  <th className="px-4 py-2">Rule ID</th>
-                  <th className="px-4 py-2">Decision</th>
-                  <th className="px-4 py-2">Reason</th>
-                  <th className="px-4 py-2">Route &amp; Governance</th>
-                  <th className="px-4 py-2">Notify Channels</th>
+                  <th className="px-4 py-2">{P.colRuleId}</th>
+                  <th className="px-4 py-2">{P.colDecision}</th>
+                  <th className="px-4 py-2">{P.colReason}</th>
+                  <th className="px-4 py-2">{P.colRouteGov}</th>
+                  <th className="px-4 py-2">{P.colNotify}</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -299,7 +302,7 @@ export function Policies() {
                         )}
                         {r.disallow_self_approval && (
                           <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 ring-1 ring-rose-200">
-                            no self-approval
+                            {P.noSelfApproval}
                           </span>
                         )}
                       </div>

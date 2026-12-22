@@ -3,11 +3,14 @@ import { useCallback, useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
+import { useI18n } from '../i18n';
 import { CopyHash, formatTime, StatusBadge } from '../components/ui';
 import type { IntentSummary, StatsResponse } from '../types';
 
 export function Overview() {
   const { token } = useAuth();
+  const { t } = useI18n();
+  const O = t.overview;
   const navigate = useNavigate();
   const [stats, setStats] = useState<StatsResponse | null>(null);
   const [intents, setIntents] = useState<IntentSummary[]>([]);
@@ -22,11 +25,11 @@ export function Overview() {
       setIntents(l.items || []);
       setError('');
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Failed to load overview');
+      setError(e instanceof Error ? e.message : O.loadError);
     } finally {
       setLoading(false);
     }
-  }, [token]);
+  }, [token, O.loadError]);
 
   useEffect(() => {
     void load();
@@ -41,13 +44,13 @@ export function Overview() {
   const p95Ms = stats?.eval?.p95_us ? `${(stats.eval.p95_us / 1000).toFixed(2)} ms` : '0.00 ms';
 
   const metrics = [
-    { label: 'Total Actions', value: stats?.total ?? 0, accent: 'text-slate-900' },
-    { label: 'Allowed / Executed', value: allowedCount, accent: 'text-emerald-700' },
-    { label: 'Denied / Failed', value: deniedCount, accent: 'text-rose-700' },
-    { label: 'Pending Approval', value: byState.PENDING_APPROVAL || 0, accent: 'text-amber-700' },
-    { label: 'Quarantined', value: byState.QUARANTINED || 0, accent: 'text-purple-700' },
-    { label: 'Unknown (Timeout)', value: byState.UNKNOWN || 0, accent: 'text-orange-700' },
-    { label: 'CEL Eval P95', value: p95Ms, accent: 'text-indigo-700' },
+    { label: O.totalActions, value: stats?.total ?? 0, accent: 'text-slate-900' },
+    { label: O.allowedExecuted, value: allowedCount, accent: 'text-emerald-700' },
+    { label: O.deniedFailed, value: deniedCount, accent: 'text-rose-700' },
+    { label: O.pendingApproval, value: byState.PENDING_APPROVAL || 0, accent: 'text-amber-700' },
+    { label: O.quarantined, value: byState.QUARANTINED || 0, accent: 'text-purple-700' },
+    { label: O.unknownTimeout, value: byState.UNKNOWN || 0, accent: 'text-orange-700' },
+    { label: O.celEvalP95, value: p95Ms, accent: 'text-indigo-700' },
   ];
 
   const handleRowClick = (it: IntentSummary) => {
@@ -62,8 +65,8 @@ export function Overview() {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">Overview</h1>
-          <p className="text-xs text-slate-500">Real-time control plane metrics and recent Action Intents.</p>
+          <h1 className="text-lg font-semibold tracking-tight text-slate-900">{O.title}</h1>
+          <p className="text-xs text-slate-500">{O.subtitle}</p>
         </div>
         <div className="flex items-center gap-2">
           <label className="inline-flex cursor-pointer items-center gap-2 rounded-md border border-border bg-white px-2.5 py-1.5 text-xs text-slate-600">
@@ -73,7 +76,7 @@ export function Overview() {
               onChange={(e) => setAutoRefresh(e.target.checked)}
               className="rounded border-slate-300 text-slate-900 focus:ring-0"
             />
-            <span>Auto-refresh (5s)</span>
+            <span>{O.autoRefresh}</span>
           </label>
           <button
             type="button"
@@ -81,7 +84,7 @@ export function Overview() {
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
+            <span>{t.common.refresh}</span>
           </button>
         </div>
       </div>
@@ -101,27 +104,27 @@ export function Overview() {
 
       <section className="rounded-lg border border-border bg-white shadow-sm overflow-hidden">
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <h2 className="text-sm font-semibold text-slate-900">Recent Action Intents</h2>
-          <span className="font-mono text-[11px] text-slate-500">{intents.length} shown</span>
+          <h2 className="text-sm font-semibold text-slate-900">{O.recentTitle}</h2>
+          <span className="font-mono text-[11px] text-slate-500">{intents.length} {O.shownSuffix}</span>
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-border bg-slate-50/70 text-[11px] font-medium uppercase tracking-wider text-slate-500">
               <tr>
-                <th className="px-4 py-2.5">Action ID</th>
-                <th className="px-4 py-2.5">Tool</th>
-                <th className="px-4 py-2.5">Actor</th>
-                <th className="px-4 py-2.5">State</th>
-                <th className="px-4 py-2.5">Reason</th>
-                <th className="px-4 py-2.5">Version</th>
-                <th className="px-4 py-2.5">Updated</th>
+                <th className="px-4 py-2.5">{O.colActionId}</th>
+                <th className="px-4 py-2.5">{O.colTool}</th>
+                <th className="px-4 py-2.5">{O.colActor}</th>
+                <th className="px-4 py-2.5">{O.colState}</th>
+                <th className="px-4 py-2.5">{O.colReason}</th>
+                <th className="px-4 py-2.5">{O.colVersion}</th>
+                <th className="px-4 py-2.5">{O.colUpdated}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {intents.length === 0 ? (
                 <tr>
                   <td colSpan={7} className="px-4 py-10 text-center text-slate-500">
-                    {loading ? 'Loading intents…' : 'No action intents yet. Try the Demo Playground to trigger scenarios.'}
+                    {loading ? O.loadingIntents : O.emptyIntents}
                   </td>
                 </tr>
               ) : (

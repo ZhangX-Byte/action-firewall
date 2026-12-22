@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './AuthContext';
 import { DemoProvider } from './DemoContext';
+import { I18nProvider, LangToggle, useI18n } from './i18n';
 import { isLive } from './live';
 import { Layout } from './components/Layout';
 import { Audit } from './pages/Audit';
@@ -13,19 +14,23 @@ import { Policies } from './pages/Policies';
 
 function LoginScreen() {
   const { login, loading, error } = useAuth();
+  const { t } = useI18n();
   const [input, setInput] = useState('');
 
   return (
     <div className="flex min-h-screen items-center justify-center bg-canvas px-4">
       <div className="w-full max-w-sm rounded-xl border border-border bg-white p-6 shadow-sm">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white">
-            <ShieldCheck className="h-4 w-4" />
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white shrink-0">
+              <ShieldCheck className="h-4 w-4" />
+            </div>
+            <div>
+              <h1 className="text-sm font-semibold text-slate-900">{t.common.brand}</h1>
+              <p className="text-xs text-slate-500">{t.common.consoleSubtitle} · v0.3.1</p>
+            </div>
           </div>
-          <div>
-            <h1 className="text-sm font-semibold text-slate-900">Action Firewall</h1>
-            <p className="text-xs text-slate-500">Approver &amp; Audit Console · v0.3.0</p>
-          </div>
+          <LangToggle />
         </div>
 
         <form
@@ -37,14 +42,14 @@ function LoginScreen() {
         >
           <div>
             <label htmlFor="bearer" className="block text-xs font-medium text-slate-700">
-              Approver Bearer Token
+              {t.login.tokenLabel}
             </label>
             <input
               id="bearer"
               type="password"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Enter configured token…"
+              placeholder={t.login.tokenPlaceholder}
               className="mt-1 w-full rounded-md border border-border px-3 py-2 font-mono text-xs text-slate-900 focus:border-slate-500 focus:outline-none"
             />
           </div>
@@ -60,13 +65,13 @@ function LoginScreen() {
             disabled={loading}
             className="w-full rounded-md bg-slate-900 px-3 py-2 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
           >
-            {loading ? 'Verifying…' : 'Sign in'}
+            {loading ? t.login.verifying : t.login.signIn}
           </button>
         </form>
 
         <div className="mt-4 border-t border-border pt-4">
           <p className="mt-2 text-center text-[11px] text-slate-400">
-            Tokens are held only in sessionStorage and never logged.
+            {t.login.tokenNotice}
           </p>
         </div>
       </div>
@@ -76,18 +81,19 @@ function LoginScreen() {
 
 function AppRoutes() {
   const { meta, loading } = useAuth();
+  const { t } = useI18n();
 
   if (loading && !meta) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-canvas text-xs text-slate-500">
-        Connecting to Action Firewall…
+        {t.common.connecting}
       </div>
     );
   }
   if (!meta && isLive) return (
     <div className="mx-auto max-w-lg p-8">
-      <p>Could not start this demo session.</p>
-      <button className="underline" onClick={() => location.reload()}>Restart demo</button>
+      <p>{t.common.demoStartError}</p>
+      <button className="underline" onClick={() => location.reload()}>{t.common.restartDemo}</button>
     </div>
   );
   if (!meta) return <LoginScreen />;
@@ -112,10 +118,12 @@ function AppRoutes() {
 export default function App() {
   const Router = isLive ? HashRouter : BrowserRouter;
   return (
-    <AuthProvider>
-      <Router>
-        <AppRoutes />
-      </Router>
-    </AuthProvider>
+    <I18nProvider>
+      <AuthProvider>
+        <Router>
+          <AppRoutes />
+        </Router>
+      </AuthProvider>
+    </I18nProvider>
   );
 }

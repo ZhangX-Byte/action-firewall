@@ -20,11 +20,19 @@ export interface ApproverIdentity {
   can_manage?: boolean;
 }
 
+export interface DemoWorkspace {
+  id: string;
+  label: string;
+  default_role: string;
+  description?: string;
+}
+
 export interface DemoRole {
   id: string;
   label: string;
   kind: string;
   tenant_id: string;
+  workspace?: string;
   allowed_routes?: string[];
   description?: string;
   token?: string;
@@ -46,6 +54,8 @@ export interface MetaResponse {
   storage_mode?: 'memory' | 'mysql';
   approver: ApproverIdentity;
   policies: PolicyMeta[];
+  demo_workspace?: string;
+  demo_workspaces?: DemoWorkspace[];
   demo_roles?: DemoRole[];
 }
 
@@ -212,22 +222,60 @@ export interface DemoPayee {
   version: number;
 }
 
+export interface DemoDatabase {
+  database_id: string;
+  environment: string;
+  estimated_rows: number;
+  row_estimate_available: boolean;
+  rows_updated: number;
+  version: number;
+}
+
+export interface DemoPullRequest {
+  pr_id: string;
+  title: string;
+  base_branch: string;
+  head_sha: string;
+  ai_authored: boolean;
+  changed_lines: number;
+  touches_sensitive_path: boolean;
+  status: string;
+  ci_exit_code: number;
+  version: number;
+}
+
 export interface Ledger {
   tenant_id: string;
+  workspace?: string;
   round: number;
-  orders: DemoOrder[];
-  payees: DemoPayee[];
+  orders?: DemoOrder[];
+  payees?: DemoPayee[];
+  databases?: DemoDatabase[];
+  pull_requests?: DemoPullRequest[];
+}
+
+export interface NotificationPreview {
+  platform: 'feishu' | 'slack' | 'wecom' | 'dingtalk' | 'generic';
+  title: string;
+  markdown: string;
+  payload: unknown;
+}
+
+export interface StepNotificationGroup {
+  channel_id: string;
+  previews: NotificationPreview[];
 }
 
 export interface DemoStep {
-  method: 'POST';
-  path: '/v1/actions/submit';
+  method: 'POST' | 'GET';
+  path: string;
   request: UntrustedAction;
   checked?: {
     source_version: string;
     snapshot_hash: string;
     facts: Record<string, string | number | boolean>;
   };
+  notifications?: StepNotificationGroup[];
   http_status: number;
   response: Partial<PolicyResult> & {
     status?: IntentState;
@@ -235,6 +283,9 @@ export interface DemoStep {
     actor_id?: string;
     failure_reason?: string;
     error?: string;
+    probed_action_id?: string;
+    foreign_workspace?: string;
+    caller_workspace?: string;
   };
 }
 

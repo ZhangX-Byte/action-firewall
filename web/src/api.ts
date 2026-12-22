@@ -163,12 +163,18 @@ export const api = {
     a.click();
     URL.revokeObjectURL(url);
   },
-  demoBootstrap: () => request<{ demo_mode: boolean; default_role: string }>('/api/v1/demo/bootstrap', ''),
+  demoBootstrap: () =>
+    request<{
+      demo_mode: boolean;
+      default_tenant?: string;
+      default_role: string;
+      workspaces?: { id: string; label: string; default_role: string; description?: string }[];
+    }>('/api/v1/demo/bootstrap', ''),
   demoState: (token: string) => request<Ledger>('/api/v1/demo/state', token),
-  demoSession: (role: string) =>
-    request<{ role: { id: string; label: string }; token: string }>('/api/v1/demo/session', '', {
+  demoSession: (role: string, tenantId?: string) =>
+    request<{ tenant_id?: string; role: { id: string; label: string; workspace?: string }; token: string }>('/api/v1/demo/session', '', {
       method: 'POST',
-      body: JSON.stringify({ role }),
+      body: JSON.stringify(tenantId ? { tenant_id: tenantId, role } : { role }),
     }),
   demoTrigger: (token: string, scenarioId: string) =>
     request<DemoRun>('/api/v1/demo/trigger', token, {

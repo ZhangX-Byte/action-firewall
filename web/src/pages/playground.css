@@ -38,7 +38,7 @@
 }
 .lab-guide li.current { color: white; border-color: #9bafc5; }
 .lab-guide li.done { border-color: #70e5c8; color: #92f3d9; }
-.lab-number, .lab-flow li::before {
+.lab-number, .lab-flow > li::before {
   display: grid;
   place-items: center;
   width: 23px;
@@ -100,9 +100,9 @@
 .lab-preview { padding: 20px; border: 1px solid #c8e8e1; background: linear-gradient(135deg,#edfcf8,#f5f9ff); border-radius: 12px; margin-bottom: 24px; }
 .lab-symbol { float: right; color: var(--teal); }
 .lab-flow { counter-reset: phase; overflow-wrap: anywhere; }
-.lab-flow li { position: relative; padding: 1px 0 20px 34px; }
-.lab-flow li:not(:last-child)::after { content: ''; position: absolute; inset: 25px auto 2px 11px; border-left: 1px solid var(--edge); }
-.lab-flow li::before { counter-increment: phase; content: counter(phase); position: absolute; top: 0; left: 0; color: #38516b; background: #edf2f8; }
+.lab-flow > li { position: relative; padding: 1px 0 20px 34px; }
+.lab-flow > li:not(:last-child)::after { content: ''; position: absolute; inset: 25px auto 2px 11px; border-left: 1px solid var(--edge); }
+.lab-flow > li::before { counter-increment: phase; content: counter(phase); position: absolute; top: 0; left: 0; color: #38516b; background: #edf2f8; }
 .lab-flow p { color: #52647a; font-size: 12px; margin-top: 4px; }
 .lab-outcome { margin-top: 8px; border-radius: 9px; background: #f1f5f9; color: #334155; padding: 12px; }
 .lab-outcome.succeeded { background: #e6faf3; color: #06624f; }

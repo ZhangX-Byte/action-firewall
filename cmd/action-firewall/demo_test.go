@@ -65,7 +65,7 @@ func demoDoJSON(h http.Handler, method, path, token string, body any) *httptest.
 func fetchOrderRefundedAmount(t *testing.T, backendURL, factToken string) int64 {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
-		"tenant_id":       "demo",
+		"tenant_id":       "tenant_commerce",
 		"target":          map[string]any{"type": "order", "id": "order_ok"},
 		"requested_facts": []string{"refunded_amount"},
 		"action_id":       "check_order_ok",

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
+	"strings"
 	"sync"
 
 	"action-firewall/internal/demobackend"
@@ -14,26 +16,31 @@ import (
 	"action-firewall/internal/identity"
 )
 
-// Read the current tenant from the isolated downstream, never from the caller.
-// Only the built-in demo identities participate in round switching.
+// Read the current round-scoped tenant from the isolated downstream, never from
+// the caller. Only the built-in demo workspaces participate in round switching,
+// and each token remains strictly bound to its own workspace.
 type roundAuth struct {
 	callers   identity.Authenticator
 	approvers identity.ApproverAuthenticator
 	demo      *httpDemoHandler
 }
 
+func isDemoWorkspace(id string) bool {
+	return id == demobackend.WorkspaceEngineering || id == demobackend.WorkspaceCommerce
+}
+
 func (a roundAuth) Authenticate(ctx context.Context, credential string) (identity.Binding, error) {
 	b, err := a.callers.Authenticate(ctx, credential)
-	if err == nil && b.TenantID == "demo" {
-		b.TenantID, err = a.demo.currentTenant(ctx)
+	if err == nil && isDemoWorkspace(b.TenantID) {
+		b.TenantID, err = a.demo.resolveTenant(ctx, b.TenantID)
 	}
 	return b, err
 }
 
 func (a roundAuth) AuthenticateApprover(ctx context.Context, credential string) (identity.ApproverIdentity, error) {
 	b, err := a.approvers.AuthenticateApprover(ctx, credential)
-	if err == nil && b.TenantID == "demo" {
-		b.TenantID, err = a.demo.currentTenant(ctx)
+	if err == nil && isDemoWorkspace(b.TenantID) {
+		b.TenantID, err = a.demo.resolveTenant(ctx, b.TenantID)
 	}
 	return b, err
 }
@@ -55,27 +62,44 @@ func (d *httpDemoHandler) readBackend(ctx context.Context, path string, out any)
 	return json.NewDecoder(io.LimitReader(res.Body, 128<<10)).Decode(out)
 }
 
-var roundTenant = regexp.MustCompile(`^demo_[0-9a-f]{24}_r[1-9][0-9]*$`)
+var roundTenant = regexp.MustCompile(`^demo_[0-9a-f]{24}_r[1-9][0-9]*_(eng|com)$`)
 
-func (d *httpDemoHandler) currentTenant(ctx context.Context) (string, error) {
+func (d *httpDemoHandler) resolveTenant(ctx context.Context, workspace string) (string, error) {
+	if !isDemoWorkspace(workspace) {
+		return "", errors.New("unknown demo workspace")
+	}
 	if d.onReset != nil {
-		return "demo", nil
+		return workspace, nil
 	}
 	var round struct {
-		TenantID string `json:"tenant_id"`
+		Tenants map[string]string `json:"tenants"`
 	}
 	if err := d.readBackend(ctx, "/demo/round", &round); err != nil {
 		return "", err
 	}
-	if !roundTenant.MatchString(round.TenantID) {
+	tid := round.Tenants[workspace]
+	if !roundTenant.MatchString(tid) {
 		return "", errors.New("invalid demo round")
 	}
-	return round.TenantID, nil
+	return tid, nil
+}
+
+func (d *httpDemoHandler) isActiveTenant(ctx context.Context, tenant string) bool {
+	ws := d.WorkspaceForTenant(tenant)
+	resolved, err := d.resolveTenant(ctx, ws)
+	return err == nil && resolved == tenant
+}
+
+func (d *httpDemoHandler) WorkspaceForTenant(tenantID string) string {
+	if tenantID == demobackend.WorkspaceEngineering || strings.HasSuffix(tenantID, "_eng") {
+		return demobackend.WorkspaceEngineering
+	}
+	return demobackend.WorkspaceCommerce
 }
 
 func (d *httpDemoHandler) ledger(ctx context.Context, tenant string) (demobackend.Ledger, error) {
 	var s demobackend.Ledger
-	if err := d.readBackend(ctx, "/demo/state", &s); err != nil {
+	if err := d.readBackend(ctx, "/demo/state?tenant_id="+url.QueryEscape(tenant), &s); err != nil {
 		return s, err
 	}
 	if s.TenantID != tenant {
@@ -121,7 +145,12 @@ func (f demoFacts) Fetch(ctx context.Context, q facts.Query) (facts.Snapshot, er
 		c.Version = snap.SourceVersion
 		c.Hash = snap.SnapshotHash
 		c.Values = make(map[string]any)
-		for _, key := range []string{"owner_id", "return_received", "currency", "paid_amount", "refunded_amount", "legacy_available_minor", "new_available_minor", "in_monthly_payee_list", "account_frozen"} {
+		for _, key := range []string{
+			"owner_id", "return_received", "currency", "paid_amount", "refunded_amount",
+			"legacy_available_minor", "new_available_minor", "in_monthly_payee_list", "account_frozen",
+			"environment", "database_write_allowed", "row_estimate_available", "estimated_rows",
+			"ci_passed", "security_scan_passed", "touches_sensitive_path", "ai_authored", "changed_lines", "recent_merges_1h",
+		} {
 			if v, ok := snap.Facts[key]; ok {
 				c.Values[key] = v
 			}

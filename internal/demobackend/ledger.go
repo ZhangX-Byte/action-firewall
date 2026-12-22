@@ -9,13 +9,18 @@ import (
 	"strings"
 )
 
-// Ledger contains only synthetic, display-safe records. Amounts are cents.
+// Ledger contains only synthetic, display-safe records scoped strictly to one
+// tenant workspace. Monetary amounts are integer minor units (cents).
 type Ledger struct {
-	TenantID string      `json:"tenant_id"`
-	Round    uint64      `json:"round"`
-	Orders   []OrderView `json:"orders"`
-	Payees   []PayeeView `json:"payees"`
+	TenantID     string            `json:"tenant_id"`
+	Workspace    string            `json:"workspace"`
+	Round        uint64            `json:"round"`
+	Orders       []OrderView       `json:"orders,omitempty"`
+	Payees       []PayeeView       `json:"payees,omitempty"`
+	Databases    []DatabaseView    `json:"databases,omitempty"`
+	PullRequests []PullRequestView `json:"pull_requests,omitempty"`
 }
+
 type OrderView struct {
 	ID        string `json:"order_id"`
 	Currency  string `json:"currency"`
@@ -25,6 +30,7 @@ type OrderView struct {
 	Status    string `json:"status"`
 	Version   int    `json:"version"`
 }
+
 type PayeeView struct {
 	ID       string `json:"payee_id"`
 	Currency string `json:"currency"`
@@ -33,39 +39,146 @@ type PayeeView struct {
 	Version  int    `json:"version"`
 }
 
+type DatabaseView struct {
+	ID                   string `json:"database_id"`
+	Environment          string `json:"environment"`
+	EstimatedRows        int64  `json:"estimated_rows"`
+	RowEstimateAvailable bool   `json:"row_estimate_available"`
+	RowsUpdated          int64  `json:"rows_updated"`
+	Version              int    `json:"version"`
+}
+
+type PullRequestView struct {
+	ID                   string `json:"pr_id"`
+	Title                string `json:"title"`
+	BaseBranch           string `json:"base_branch"`
+	HeadSHA              string `json:"head_sha"`
+	AIAuthored           bool   `json:"ai_authored"`
+	ChangedLines         int64  `json:"changed_lines"`
+	TouchesSensitivePath bool   `json:"touches_sensitive_path"`
+	Status               string `json:"status"`
+	CIExitCode           int    `json:"ci_exit_code"`
+	Version              int    `json:"version"`
+}
+
 // NewWithRounds gives a standalone downstream its own epoch. Restarting only
-// the firewall keeps this tenant. Replacing the in-memory downstream can never
-// pair a fresh ledger with an old MySQL idempotency slot.
+// the firewall keeps these round-scoped tenants. Replacing the in-memory
+// downstream can never pair a fresh ledger with an old MySQL idempotency slot.
 func NewWithRounds(factToken string, secret []byte) *Backend {
 	var epoch [12]byte
-	rand.Read(epoch[:])
+	_, _ = rand.Read(epoch[:])
 	b := &Backend{factToken: factToken, credSecret: append([]byte(nil), secret...), prefix: fmt.Sprintf("demo_%x_r", epoch)}
 	b.Reset()
 	return b
 }
 
+// Snapshot returns the commerce workspace ledger for backward compatibility.
 func (b *Backend) Snapshot() Ledger {
 	b.mu.Lock()
+	com := b.comTenant
+	b.mu.Unlock()
+	return b.SnapshotFor(com)
+}
+
+// SnapshotFor returns ONLY the synthetic resources belonging to tenantID so
+// workspaces are strictly isolated in Live Ledger responses.
+func (b *Backend) SnapshotFor(tenantID string) Ledger {
+	b.mu.Lock()
 	defer b.mu.Unlock()
-	s := Ledger{TenantID: b.tenant, Round: b.round}
-	for k, o := range b.orders {
-		status := "PAID"
-		if o.RefundedAmount == o.PaidAmount {
-			status = "REFUNDED"
-		} else if o.RefundedAmount > 0 {
-			status = "PARTIALLY_REFUNDED"
+
+	if tenantID == "" {
+		tenantID = b.comTenant
+	}
+	switch tenantID {
+	case b.engTenant:
+		s := Ledger{TenantID: b.engTenant, Workspace: WorkspaceEngineering, Round: b.round}
+		for k, d := range b.databases {
+			if !strings.HasPrefix(k, key(b.engTenant, "")) {
+				continue
+			}
+			s.Databases = append(s.Databases, DatabaseView{
+				ID:                   strings.TrimPrefix(k, key(b.engTenant, "")),
+				Environment:          d.Environment,
+				EstimatedRows:        d.EstimatedRows,
+				RowEstimateAvailable: d.RowEstimateAvailable,
+				RowsUpdated:          d.RowsUpdated,
+				Version:              d.Version,
+			})
 		}
-		s.Orders = append(s.Orders, OrderView{
-			ID: strings.TrimPrefix(k, key(b.tenant, "")), Currency: o.Currency, Paid: o.PaidAmount * 100,
-			Refunded: o.RefundedAmount * 100, Remaining: (o.PaidAmount - o.RefundedAmount) * 100, Status: status, Version: o.Version,
-		})
+		for k, pr := range b.pullRequests {
+			if !strings.HasPrefix(k, key(b.engTenant, "")) {
+				continue
+			}
+			s.PullRequests = append(s.PullRequests, PullRequestView{
+				ID:                   strings.TrimPrefix(k, key(b.engTenant, "")),
+				Title:                pr.Title,
+				BaseBranch:           pr.BaseBranch,
+				HeadSHA:              pr.HeadSHA,
+				AIAuthored:           pr.AIAuthored,
+				ChangedLines:         pr.ChangedLines,
+				TouchesSensitivePath: pr.TouchesSensitivePath,
+				Status:               pr.Status,
+				CIExitCode:           pr.CIExitCode,
+				Version:              pr.Version,
+			})
+		}
+		sort.Slice(s.Databases, func(i, j int) bool { return s.Databases[i].ID < s.Databases[j].ID })
+		sort.Slice(s.PullRequests, func(i, j int) bool { return s.PullRequests[i].ID < s.PullRequests[j].ID })
+		return s
+
+	case b.comTenant:
+		s := Ledger{TenantID: b.comTenant, Workspace: WorkspaceCommerce, Round: b.round}
+		for k, o := range b.orders {
+			if !strings.HasPrefix(k, key(b.comTenant, "")) {
+				continue
+			}
+			status := "PAID"
+			if o.RefundedAmount == o.PaidAmount {
+				status = "REFUNDED"
+			} else if o.RefundedAmount > 0 {
+				status = "PARTIALLY_REFUNDED"
+			}
+			s.Orders = append(s.Orders, OrderView{
+				ID: strings.TrimPrefix(k, key(b.comTenant, "")), Currency: o.Currency, Paid: o.PaidAmount * 100,
+				Refunded: o.RefundedAmount * 100, Remaining: (o.PaidAmount - o.RefundedAmount) * 100, Status: status, Version: o.Version,
+			})
+		}
+		for k, p := range b.payees {
+			if !strings.HasPrefix(k, key(b.comTenant, "")) {
+				continue
+			}
+			s.Payees = append(s.Payees, PayeeView{
+				ID: strings.TrimPrefix(k, key(b.comTenant, "")), Currency: p.Currency,
+				Legacy: p.LegacyAvailableMinor, New: p.NewAvailableMinor, Version: p.Version,
+			})
+		}
+		sort.Slice(s.Orders, func(i, j int) bool { return s.Orders[i].ID < s.Orders[j].ID })
+		sort.Slice(s.Payees, func(i, j int) bool { return s.Payees[i].ID < s.Payees[j].ID })
+		return s
+
+	default:
+		return Ledger{}
 	}
-	for k, p := range b.payees {
-		s.Payees = append(s.Payees, PayeeView{ID: strings.TrimPrefix(k, key(b.tenant, "")), Currency: p.Currency, Legacy: p.LegacyAvailableMinor, New: p.NewAvailableMinor, Version: p.Version})
+}
+
+// ActiveTenants returns the active round-scoped tenant IDs for both workspaces.
+func (b *Backend) ActiveTenants() map[string]string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return map[string]string{
+		WorkspaceEngineering: b.engTenant,
+		WorkspaceCommerce:    b.comTenant,
 	}
-	sort.Slice(s.Orders, func(i, j int) bool { return s.Orders[i].ID < s.Orders[j].ID })
-	sort.Slice(s.Payees, func(i, j int) bool { return s.Payees[i].ID < s.Payees[j].ID })
-	return s
+}
+
+func (b *Backend) handleState(w http.ResponseWriter, r *http.Request) {
+	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	snap := b.SnapshotFor(tenantID)
+	if snap.TenantID == "" {
+		http.Error(w, "unknown demo tenant", http.StatusNotFound)
+		return
+	}
+	writeJSON(w, http.StatusOK, snap)
 }
 
 func (b *Backend) control(fn http.HandlerFunc) http.HandlerFunc {
@@ -81,7 +194,16 @@ func (b *Backend) control(fn http.HandlerFunc) http.HandlerFunc {
 
 func (b *Backend) handleRound(w http.ResponseWriter, _ *http.Request) {
 	b.mu.Lock()
-	id := b.tenant
+	com := b.comTenant
+	eng := b.engTenant
+	round := b.round
 	b.mu.Unlock()
-	writeJSON(w, http.StatusOK, map[string]string{"tenant_id": id})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"tenant_id": com,
+		"round":     round,
+		"tenants": map[string]string{
+			WorkspaceEngineering: eng,
+			WorkspaceCommerce:    com,
+		},
+	})
 }

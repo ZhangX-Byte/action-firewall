@@ -51,10 +51,10 @@ func TestDemoGuidedLedger(t *testing.T) {
 	}
 	boot := get("demo/bootstrap", "")
 	var info map[string]any
-	if boot.Code != 200 || json.Unmarshal(boot.Body.Bytes(), &info) != nil || len(info) != 2 || info["demo_mode"] != true || info["default_role"] != "finance_reviewer" {
-		t.Fatal("invalid bootstrap")
+	if boot.Code != 200 || json.Unmarshal(boot.Body.Bytes(), &info) != nil || info["demo_mode"] != true || info["default_tenant"] != "tenant_engineering" || info["default_role"] != "user_alice" {
+		t.Fatalf("invalid bootstrap: %s", boot.Body.String())
 	}
-	session := demoDoJSON(rt.handler, "POST", "/api/v1/demo/session", "", map[string]any{"role": info["default_role"]})
+	session := demoDoJSON(rt.handler, "POST", "/api/v1/demo/session", "", map[string]any{"tenant_id": "tenant_commerce", "role": "finance_reviewer"})
 	var login struct{ Token string }
 	if session.Code != 200 || json.Unmarshal(session.Body.Bytes(), &login) != nil || login.Token == "" {
 		t.Fatal("missing finance session")
@@ -166,10 +166,14 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	backend := demobackend.NewWithRounds(factToken, []byte(secret))
 	server := httptest.NewServer(backend.Handler())
 	defer server.Close()
-	first := backend.Snapshot().TenantID
+	firstTenants := backend.ActiveTenants()
+	firstCom := firstTenants[demobackend.WorkspaceCommerce]
+	firstEng := firstTenants[demobackend.WorkspaceEngineering]
 	defer func() {
+		afterTenants := backend.ActiveTenants()
 		for _, table := range []string{"approval_grants", "action_intents", "idempotency_slots"} {
-			if _, err := db.Exec("DELETE FROM "+table+" WHERE tenant_id IN (?, ?)", first, backend.Snapshot().TenantID); err != nil {
+			if _, err := db.Exec("DELETE FROM "+table+" WHERE tenant_id IN (?, ?, ?, ?)",
+				firstCom, firstEng, afterTenants[demobackend.WorkspaceCommerce], afterTenants[demobackend.WorkspaceEngineering]); err != nil {
 				t.Error(err)
 			}
 		}
@@ -245,8 +249,12 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	}
 	call("demo/reset", "{}", 200)
 	newRound := call("demo/state", "", 200)
-	if newRound["tenant_id"] == first || newRound["round"] != float64(2) || newRound["tenant_id"] != backend.Snapshot().TenantID {
-		t.Fatal("tenant did not advance")
+	afterTenants := backend.ActiveTenants()
+	if newRound["tenant_id"] == firstCom || newRound["round"] != float64(2) || newRound["tenant_id"] != afterTenants[demobackend.WorkspaceCommerce] {
+		t.Fatal("commerce tenant did not advance")
+	}
+	if afterTenants[demobackend.WorkspaceEngineering] == firstEng {
+		t.Fatal("engineering tenant did not advance on reset")
 	}
 	call("intents/"+id, "", 404)
 	for _, url := range []string{"intents", "audit", "stats"} {
@@ -259,7 +267,7 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 		t.Fatal("old action reused")
 	}
 	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM action_intents WHERE tenant_id=? AND action_id=? AND state='SUCCEEDED'", first, id).Scan(&count); err != nil || count != 1 {
+	if err := db.QueryRow("SELECT COUNT(*) FROM action_intents WHERE tenant_id=? AND action_id=? AND state='SUCCEEDED'", firstCom, id).Scan(&count); err != nil || count != 1 {
 		t.Fatal("previous intent lost")
 	}
 	if data, err := os.ReadFile(path); err != nil || !bytes.Contains(data, []byte(id)) {

@@ -151,6 +151,7 @@ type Dispatcher struct {
 	audit        audit.Sink
 	consoleBase  string
 	shadowNotify bool
+	previewOnly  bool
 	client       *http.Client
 
 	mu     sync.Mutex
@@ -204,7 +205,7 @@ func (d *Dispatcher) ValidateChannels(ids []string) error {
 // Dispatch enqueues a redacted informational notification for each logical
 // channel. Failures never block or fail the main action state machine.
 func (d *Dispatcher) Dispatch(channels []string, base Message) {
-	if d == nil || len(channels) == 0 {
+	if d == nil || d.previewOnly || len(channels) == 0 {
 		return
 	}
 	sanitized := sanitizeMessage(base, d.consoleBase)
@@ -258,7 +259,7 @@ func (d *Dispatcher) Dispatch(channels []string, base Message) {
 // Close stops accepting new notifications and drains queued deliveries until
 // completion or ctx cancellation.
 func (d *Dispatcher) Close(ctx context.Context) error {
-	if d == nil {
+	if d == nil || d.previewOnly {
 		return nil
 	}
 	d.mu.Lock()

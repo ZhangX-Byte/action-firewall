@@ -4,11 +4,14 @@ import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
+import { useI18n } from '../i18n';
 import { CopyHash, formatTime, StatusBadge } from '../components/ui';
 import type { AuditEvent } from '../types';
 
 export function Audit() {
   const { token, meta } = useAuth();
+  const { t } = useI18n();
+  const A = t.audit;
   const { inspected } = useDemo();
   const [searchParams] = useSearchParams();
   const [actionId, setActionId] = useState(searchParams.get('action_id') || '');
@@ -53,8 +56,8 @@ export function Audit() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">Audit Explorer</h1>
-          <p className="text-xs text-slate-500">Append-only, hash-stamped, token-redacted JSONL audit log ({total} matching).</p>
+          <h1 className="text-lg font-semibold tracking-tight text-slate-900">{A.title}</h1>
+          <p className="text-xs text-slate-500">{A.subtitlePrefix}{total}{A.subtitleSuffix}</p>
         </div>
         <div className="flex items-center gap-2">
           <button
@@ -63,7 +66,7 @@ export function Audit() {
             className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Export JSONL</span>
+            <span>{A.exportJSONL}</span>
           </button>
           <button
             type="button"
@@ -71,7 +74,7 @@ export function Audit() {
             className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
           >
             <Download className="h-3.5 w-3.5" />
-            <span>Export CSV</span>
+            <span>{A.exportCSV}</span>
           </button>
         </div>
       </div>
@@ -106,18 +109,18 @@ export function Audit() {
           onChange={(e) => setDecision(e.target.value)}
           className="rounded-md border border-border bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-400 focus:outline-none"
         >
-          <option value="">All decisions</option>
-          <option value="allow">allow</option>
-          <option value="deny">deny</option>
-          <option value="approve">approve</option>
-          <option value="quarantine">quarantine</option>
+          <option value="">{A.allDecisions}</option>
+          <option value="allow">ALLOW</option>
+          <option value="deny">DENY</option>
+          <option value="approve">APPROVE</option>
+          <option value="quarantine">QUARANTINE</option>
         </select>
         <button
           type="submit"
           className="inline-flex items-center justify-center gap-1.5 rounded-md border border-border bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100"
         >
           <Search className="h-3.5 w-3.5" />
-          <span>Search</span>
+          <span>{t.common.search}</span>
         </button>
       </form>
 
@@ -127,20 +130,20 @@ export function Audit() {
             <thead className="border-b border-border bg-slate-50/70 text-[11px] font-medium uppercase tracking-wider text-slate-500">
               <tr>
                 <th className="w-8 px-3 py-2.5" />
-                <th className="px-3 py-2.5">Time</th>
-                <th className="px-3 py-2.5">Event</th>
-                <th className="px-3 py-2.5">Action</th>
-                <th className="px-3 py-2.5">Decision</th>
-                <th className="px-3 py-2.5">State</th>
-                <th className="px-3 py-2.5">Event Hash</th>
-                <th className="px-3 py-2.5">Token</th>
+                <th className="px-3 py-2.5">{A.colTime}</th>
+                <th className="px-3 py-2.5">{A.colEvent}</th>
+                <th className="px-3 py-2.5">{A.colAction}</th>
+                <th className="px-3 py-2.5">{A.colDecision}</th>
+                <th className="px-3 py-2.5">{A.colState}</th>
+                <th className="px-3 py-2.5">{A.colEventHash}</th>
+                <th className="px-3 py-2.5">{A.colToken}</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {events.length === 0 ? (
                 <tr>
                   <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
-                    {loading ? 'Searching audit log…' : 'No matching audit events.'}
+                    {loading ? A.searching : A.empty}
                   </td>
                 </tr>
               ) : (

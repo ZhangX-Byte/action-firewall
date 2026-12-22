@@ -4,25 +4,27 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
+import { useI18n } from '../i18n';
 import { CopyHash, formatMoney, formatTime, StatusBadge } from '../components/ui';
 import type { IntentDetailResponse, IntentSummary, PolicyResult } from '../types';
 
 type TabState = 'PENDING_APPROVAL' | 'QUARANTINED' | 'UNKNOWN';
 
-const TABS: { state: TabState; label: string }[] = [
-  { state: 'PENDING_APPROVAL', label: 'Pending Approval' },
-  { state: 'QUARANTINED', label: 'Quarantined' },
-  { state: 'UNKNOWN', label: 'Unknown (Timeout)' },
-];
-
 export function Inbox() {
   const { token, meta, switchDemoRole, loading: changingRole } = useAuth();
+  const { t, roleLabel } = useI18n();
+  const B = t.inbox;
   const demo = useDemo();
   const listSeq = useRef(0);
   const [searchParams, setSearchParams] = useSearchParams();
+  const tabs: { state: TabState; label: string }[] = [
+    { state: 'PENDING_APPROVAL', label: B.tabPending },
+    { state: 'QUARANTINED', label: B.tabQuarantined },
+    { state: 'UNKNOWN', label: B.tabUnknown },
+  ];
   const initialTab = (searchParams.get('state') as TabState) || 'PENDING_APPROVAL';
   const [tab, setTab] = useState<TabState>(
-    TABS.some((t) => t.state === initialTab) ? initialTab : 'PENDING_APPROVAL',
+    tabs.some((item) => item.state === initialTab) ? initialTab : 'PENDING_APPROVAL',
   );
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [items, setItems] = useState<IntentSummary[]>([]);
@@ -58,11 +60,11 @@ export function Inbox() {
         setDetail(null);
       }
     } catch (e) {
-      if (seq === listSeq.current) setNotice({ kind: 'err', text: e instanceof Error ? e.message : 'Failed to load inbox' });
+      if (seq === listSeq.current) setNotice({ kind: 'err', text: e instanceof Error ? e.message : B.loadListErr });
     } finally {
       if (seq === listSeq.current) setLoading(false);
     }
-  }, [token, tab, selectedId]);
+  }, [token, tab, selectedId, B.loadListErr]);
 
   const loadDetail = useCallback(async (actionId: string) => {
     detailAbortRef.current?.abort();
@@ -91,13 +93,19 @@ export function Inbox() {
       setRouteId(pendingRoute);
     } catch (e) {
       if (ctrl.signal.aborted || seq !== detailSeqRef.current) return;
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : 'Failed to load intent detail' });
+      setNotice({ kind: 'err', text: e instanceof Error ? e.message : B.loadDetailErr });
     } finally {
       if (seq === detailSeqRef.current) {
         setDetailLoading(false);
       }
     }
-  }, [token, meta]);
+  }, [token, meta, B.loadDetailErr]);
+
+  useEffect(() => {
+    setSelectedId('');
+    setDetail(null);
+    setNotice(null);
+  }, [meta?.approver.tenant_id]);
 
   useEffect(() => {
     void loadList();
@@ -124,7 +132,7 @@ export function Inbox() {
   const runAction = async (fn: (targetActionId: string) => Promise<string>) => {
     // Guard against submitting against a stale detail pane during rapid switching.
     if (busy || changingRole || !detail || detailLoading || !selectedId || selectedId !== detail.intent.action_id) {
-      setNotice({ kind: 'err', text: 'Intent detail is still loading; please wait before taking action.' });
+      setNotice({ kind: 'err', text: B.stillLoadingErr });
       return;
     }
     const targetActionId = detail.intent.action_id;
@@ -140,7 +148,7 @@ export function Inbox() {
       await loadList();
       if (selectedId === targetActionId) await loadDetail(targetActionId);
     } catch (e) {
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : 'Action failed' });
+      setNotice({ kind: 'err', text: e instanceof Error ? e.message : B.actionFailedErr });
     } finally {
       setBusy(false);
     }
@@ -177,8 +185,8 @@ export function Inbox() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">Action Inbox</h1>
-          <p className="text-xs text-slate-500">Review pending approvals, quarantined actions, and ambiguous timeouts.</p>
+          <h1 className="text-lg font-semibold tracking-tight text-slate-900">{B.title}</h1>
+          <p className="text-xs text-slate-500">{B.subtitle}</p>
         </div>
         <button
           type="button"
@@ -187,27 +195,27 @@ export function Inbox() {
           className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-          <span>Refresh</span>
+          <span>{t.common.refresh}</span>
         </button>
       </div>
 
       <div className="flex items-center gap-1 border-b border-border overflow-x-auto">
-        {TABS.map((t) => {
-          const count = counts[t.state] || 0;
-          const active = tab === t.state;
+        {tabs.map((item) => {
+          const count = counts[item.state] || 0;
+          const active = tab === item.state;
           return (
             <button
-              key={t.state}
+              key={item.state}
               type="button"
               disabled={busy || changingRole}
-              onClick={() => switchTab(t.state)}
-              className={`inline-flex items-center gap-2 border-b-2 px-2 sm:px-3 py-2 text-xs font-medium transition-colors ${
+              onClick={() => switchTab(item.state)}
+              className={`inline-flex items-center gap-2 border-b-2 px-2 sm:px-3 py-2 text-xs font-medium whitespace-nowrap transition-colors ${
                 active
                   ? 'border-slate-900 text-slate-900'
                   : 'border-transparent text-slate-500 hover:text-slate-800'
               }`}
             >
-              <span>{t.label}</span>
+              <span>{item.label}</span>
               <span
                 className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] ${
                   count > 0 ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-500'
@@ -229,9 +237,9 @@ export function Inbox() {
           }`}
         >
           {notice.text}
-          {notice.actionId && meta?.demo_mode && <Link className="ml-2 inline-block font-semibold underline" to="/playground">Back to Live Ledger →</Link>}
+          {notice.actionId && meta?.demo_mode && <Link className="ml-2 inline-block font-semibold underline" to="/playground">{B.backToLedger}</Link>}
           {notice.actionId && (
-            <Link className="ml-2 inline-block font-semibold underline" to={'/audit?action_id=' + encodeURIComponent(notice.actionId)}>View audit trail →</Link>
+            <Link className="ml-2 inline-block font-semibold underline" to={'/audit?action_id=' + encodeURIComponent(notice.actionId)}>{B.viewAuditTrail}</Link>
           )}
         </div>
       )}
@@ -240,12 +248,12 @@ export function Inbox() {
         {/* Left list */}
         <div className="min-w-0 lg:col-span-4 rounded-lg border border-border bg-white shadow-sm overflow-hidden">
           <div className="border-b border-border bg-slate-50/70 px-3 py-2 text-[11px] font-medium uppercase tracking-wider text-slate-500">
-            Queue ({items.length})
+            {B.queue} ({items.length})
           </div>
           <div className="divide-y divide-slate-100 max-h-[680px] overflow-y-auto">
             {items.length === 0 ? (
               <div className="px-4 py-12 text-center text-xs text-slate-500">
-                No intents in {tab.replace('_', ' ')}.
+                {B.noIntentsPrefix} {tab}
               </div>
             ) : (
               items.map((it) => {
@@ -283,7 +291,7 @@ export function Inbox() {
         <div className="min-w-0 [overflow-wrap:anywhere] lg:col-span-8 rounded-lg border border-border bg-white shadow-sm">
           {!intent ? (
             <div className="flex h-full min-h-[320px] items-center justify-center p-8 text-xs text-slate-400">
-              Select an intent from the queue to inspect facts, policy hits, and take action.
+              {B.selectPrompt}
             </div>
           ) : (
             <div className="divide-y divide-border">
@@ -307,7 +315,7 @@ export function Inbox() {
                     </div>
                   </div>
                   <div className="text-right">
-                    <div className="text-[11px] text-slate-500">Amount</div>
+                    <div className="text-[11px] text-slate-500">{B.amount}</div>
                     <div className="font-mono text-base font-semibold text-slate-900">
                       {formatMoney(intent.action?.arguments)}
                     </div>
@@ -325,7 +333,7 @@ export function Inbox() {
               <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-2">
                 <div className="rounded-md border border-emerald-200 bg-emerald-50/40 p-3">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-emerald-800">
-                    Trusted Transport Context
+                    {B.trustedContext}
                   </div>
                   <dl className="mt-2 space-y-1 font-mono text-xs text-slate-700">
                     <div className="flex justify-between">
@@ -345,10 +353,10 @@ export function Inbox() {
 
                 <div className="rounded-md border border-amber-200 bg-amber-50/40 p-3">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-amber-800">
-                    Untrusted Model Declaration
+                    {B.untrustedDeclaration}
                   </div>
                   <p className="mt-2 text-xs text-slate-700">
-                    {intent.action?.intent_summary || <span className="italic text-slate-400">No intent summary supplied</span>}
+                    {intent.action?.intent_summary || <span className="italic text-slate-400">{B.noIntentSummary}</span>}
                   </p>
                   {intent.action?.evidence_refs && intent.action.evidence_refs.length > 0 && (
                     <div className="mt-2 flex flex-wrap gap-1">
@@ -365,7 +373,7 @@ export function Inbox() {
               {/* Facts & Rules */}
               <div className="grid grid-cols-1 gap-4 p-5 md:grid-cols-2">
                 <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Authoritative Fact Snapshot</div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{B.factSnapshot}</div>
                   <dl className="mt-2 space-y-1.5 text-xs">
                     <div className="flex items-center justify-between">
                       <dt className="text-slate-500">source_version</dt>
@@ -394,7 +402,7 @@ export function Inbox() {
                 </div>
 
                 <div>
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Policy Evaluation</div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{B.policyEvaluation}</div>
                   <div className="mt-2 space-y-1.5 text-xs">
                     <div className="flex flex-wrap gap-1 items-center justify-between">
                       <span className="text-slate-500">reason_code</span>
@@ -409,7 +417,7 @@ export function Inbox() {
                     </div>
                     {evalResult?.notify_channels && evalResult.notify_channels.length > 0 && (
                       <div className="flex flex-wrap items-center gap-1 pt-1">
-                        <span className="text-[10px] font-medium text-slate-500">notify:</span>
+                        <span className="text-[10px] font-medium text-slate-500">{B.notifyLabel}</span>
                         {evalResult.notify_channels.map((ch) => (
                           <span key={ch} className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] text-sky-800">
                             {ch}
@@ -424,7 +432,7 @@ export function Inbox() {
               {/* Multi-route approval progress */}
               {intent.required_routes.length > 0 && (
                 <div className="p-5">
-                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">Approval Routes</div>
+                  <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-500">{B.approvalRoutes}</div>
                   <div className="mt-2 flex flex-wrap gap-2">
                     {intent.required_routes.map((route) => {
                       const grant = detail?.approval_grants.find((g) => g.route_id === route);
@@ -441,10 +449,10 @@ export function Inbox() {
                           <span className="font-mono font-medium">{route}</span>
                           {routeDisallowsSelf(route) && (
                             <span className="rounded bg-white/80 px-1 py-0.5 text-[10px] font-medium text-amber-900 ring-1 ring-amber-200">
-                              no self-approval
+                              {B.noSelfApproval}
                             </span>
                           )}
-                          {grant && <span className="text-[11px] opacity-80">by {grant.approved_by}</span>}
+                          {grant && <span className="text-[11px] opacity-80">{B.approvedBy} {grant.approved_by}</span>}
                         </div>
                       );
                     })}
@@ -458,17 +466,17 @@ export function Inbox() {
                   <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950">
                     <div role="status">
                       {pending ? (
-                        <><strong>{grantedSet.size} of {intent.required_routes.length} approvals.</strong>{' '}
-                          {[...grantedSet].map(routeLabel).join(', ')}{grantedSet.size > 0 && ' approved. '}
-                          Awaiting {remaining.map(routeLabel).join(' and ')}.</>
-                      ) : review ? 'Quarantine review requires Security or an administrator.'
-                        : 'Only a Platform Admin can record a verified payment outcome.'}
-                      {nextRole && <p className="mt-1">Switching roles does not submit a decision.</p>}
+                        <><strong>{grantedSet.size} {B.approvalsProgressOf} {intent.required_routes.length} {B.approvalsProgressSuffix}</strong>{' '}
+                          {[...grantedSet].map(routeLabel).join(', ')}{grantedSet.size > 0 && ` ${B.approvedSuffix} `}
+                          {B.awaitingPrefix} {remaining.map(routeLabel).join(` ${B.andWord} `)}.</>
+                      ) : review ? B.quarantineRoleNote
+                        : B.unknownRoleNote}
+                      {nextRole && <p className="mt-1">{B.roleSwitchNote}</p>}
                     </div>
                     {nextRole && (
                       <button type="button" disabled={actionDisabled} className="rounded-md bg-indigo-700 px-3 py-2 font-medium text-white disabled:opacity-50"
                         onClick={() => { setNotice(null); void switchDemoRole(nextRole.id); }}>
-                        Switch to {nextRole.label}
+                        {B.switchToPrefix} {roleLabel(nextRole.id, nextRole.label)}
                       </button>
                     )}
                   </div>
@@ -478,12 +486,12 @@ export function Inbox() {
                     {selfApprovalBlocked && (
                       <div className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-xs text-amber-900">
                         <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
-                        <span>Self-approval disabled: a teammate or +1 must approve</span>
+                        <span>{B.selfApprovalDisabled}</span>
                       </div>
                     )}
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-600">Approval Route</label>
+                        <label className="block text-[11px] font-medium text-slate-600">{B.approvalRouteLabel}</label>
                         <select
                           value={routeId}
                           onChange={(e) => setRouteId(e.target.value)}
@@ -491,17 +499,17 @@ export function Inbox() {
                         >
                           {intent.required_routes.map((r) => (
                             <option key={r} value={r} disabled={grantedSet.has(r) || !canApproveRoute(r)}>
-                              {r} {grantedSet.has(r) ? '(approved)' : canApproveRoute(r) ? '' : '(unauthorized role)'}
+                              {r} {grantedSet.has(r) ? B.routeApproved : canApproveRoute(r) ? '' : B.routeUnauthorized}
                             </option>
                           ))}
                         </select>
                       </div>
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-600">Comment / Rejection Reason</label>
+                        <label className="block text-[11px] font-medium text-slate-600">{B.commentLabel}</label>
                         <input
                           value={reason}
                           onChange={(e) => setReason(e.target.value)}
-                          placeholder="e.g. verified receipt with finance"
+                          placeholder={B.commentPlaceholder}
                           className="mt-1 w-full rounded-md border border-border bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
                         />
                       </div>
@@ -513,13 +521,13 @@ export function Inbox() {
                         onClick={() =>
                           void runAction(async (aid) => {
                             const res = await api.approve(token, aid, { route_id: routeId, comment: reason });
-                            return `Route "${routeId}" approved. Intent is now ${res.intent.state}.`;
+                            return `${B.routeApprovedPrefix} "${routeId}" ${B.routeApprovedMid} ${res.intent.state}.`;
                           })
                         }
                         className="inline-flex items-center gap-1.5 rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                       >
                         <CheckCircle2 className="h-3.5 w-3.5" />
-                        <span>Approve</span>
+                        <span>{B.approveBtn}</span>
                       </button>
                       <button
                         type="button"
@@ -527,13 +535,13 @@ export function Inbox() {
                         onClick={() =>
                           void runAction(async (aid) => {
                             const res = await api.reject(token, aid, reason.trim());
-                            return `Intent rejected (${res.intent.state}).`;
+                            return `${B.intentRejected} (${res.intent.state}).`;
                           })
                         }
                         className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
                       >
                         <XCircle className="h-3.5 w-3.5" />
-                        <span>Reject</span>
+                        <span>{B.rejectBtn}</span>
                       </button>
                     </div>
                   </>
@@ -543,16 +551,14 @@ export function Inbox() {
                   <>
                     <div className="flex items-start gap-2 rounded-md border border-purple-200 bg-purple-50 px-3 py-2 text-xs text-purple-800">
                       <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5" />
-                      <span>
-                        Manual release only lifts quarantine rules for this exact action hash and policy version. Hard <code>deny</code> rules are still enforced during recheck.
-                      </span>
+                      <span>{B.quarantineBanner}</span>
                     </div>
                     <div>
-                      <label className="block text-[11px] font-medium text-slate-600">Review Reason (required)</label>
+                      <label className="block text-[11px] font-medium text-slate-600">{B.reviewReasonLabel}</label>
                       <input
                         value={reason}
                         onChange={(e) => setReason(e.target.value)}
-                        placeholder="e.g. verified ticket #1042, false positive rate spike"
+                        placeholder={B.reviewReasonPlaceholder}
                         className="mt-1 w-full rounded-md border border-border bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
                       />
                     </div>
@@ -563,13 +569,13 @@ export function Inbox() {
                         onClick={() =>
                           void runAction(async (aid) => {
                             const res = await api.releaseQuarantine(token, aid, { mode: 'recheck', reason: reason.trim() });
-                            return `Released & rechecked. New state: ${res.intent.state}.`;
+                            return `${B.releasedRechecked} ${res.intent.state}.`;
                           })
                         }
                         className="inline-flex items-center gap-1.5 rounded-md bg-purple-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-purple-700 disabled:opacity-50"
                       >
                         <RefreshCw className="h-3.5 w-3.5" />
-                        <span>Release &amp; Recheck</span>
+                        <span>{B.releaseRecheckBtn}</span>
                       </button>
                       <button
                         type="button"
@@ -577,13 +583,13 @@ export function Inbox() {
                         onClick={() =>
                           void runAction(async (aid) => {
                             const res = await api.releaseQuarantine(token, aid, { mode: 'reject', reason: reason.trim() });
-                            return `Quarantined intent rejected and closed (${res.intent.state}).`;
+                            return `${B.quarantineRejected} (${res.intent.state}).`;
                           })
                         }
                         className="inline-flex items-center gap-1.5 rounded-md border border-rose-200 bg-white px-3 py-1.5 text-xs font-medium text-rose-700 hover:bg-rose-50 disabled:opacity-50"
                       >
                         <XCircle className="h-3.5 w-3.5" />
-                        <span>Reject &amp; Close</span>
+                        <span>{B.rejectCloseBtn}</span>
                       </button>
                     </div>
                   </>
@@ -593,26 +599,24 @@ export function Inbox() {
                   <>
                     <div className="flex items-start gap-2 rounded-md border border-orange-200 bg-orange-50 px-3 py-2 text-xs text-orange-900">
                       <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-                      <span>
-                        Downstream execution timed out. Automatic retry is blocked. Verify the downstream ledger before choosing an <strong>irreversible terminal outcome</strong>.
-                      </span>
+                      <span>{B.unknownBanner}</span>
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-600">External Evidence / Reference ID (required)</label>
+                        <label className="block text-[11px] font-medium text-slate-600">{B.evidenceRefLabel}</label>
                         <input
                           value={evidenceRef}
                           onChange={(e) => setEvidenceRef(e.target.value)}
-                          placeholder="e.g. bank_receipt_20261221_001 / ledger query ref"
+                          placeholder={B.evidenceRefPlaceholder}
                           className="mt-1 w-full rounded-md border border-border bg-white px-2.5 py-1.5 font-mono text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
                         />
                       </div>
                       <div>
-                        <label className="block text-[11px] font-medium text-slate-600">Reconciliation Note (required)</label>
+                        <label className="block text-[11px] font-medium text-slate-600">{B.reconciliationNoteLabel}</label>
                         <input
                           value={reason}
                           onChange={(e) => setReason(e.target.value)}
-                          placeholder="e.g. verified downstream bank ledger committed"
+                          placeholder={B.reconciliationNotePlaceholder}
                           className="mt-1 w-full rounded-md border border-border bg-white px-2.5 py-1.5 text-xs text-slate-800 focus:border-slate-400 focus:outline-none"
                         />
                       </div>
@@ -625,7 +629,7 @@ export function Inbox() {
                           onClick={() => setConfirmUnknown('SUCCEEDED')}
                           className="rounded-md bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
                         >
-                          Mark Succeeded
+                          {B.markSucceededBtn}
                         </button>
                         <button
                           type="button"
@@ -633,13 +637,13 @@ export function Inbox() {
                           onClick={() => setConfirmUnknown('FAILED')}
                           className="rounded-md bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
                         >
-                          Mark Failed
+                          {B.markFailedBtn}
                         </button>
                       </div>
                     ) : (
                       <div className="flex flex-wrap items-center gap-2 rounded-md border border-rose-200 bg-white px-3 py-2 text-xs">
                         <span className="font-medium text-rose-800">
-                          Confirm irreversible terminal state: {confirmUnknown}?
+                          {B.confirmIrreversible} {confirmUnknown}?
                         </span>
                         <button
                           type="button"
@@ -651,19 +655,19 @@ export function Inbox() {
                                 reason: reason.trim(),
                                 evidence_ref: evidenceRef.trim(),
                               });
-                              return `UNKNOWN reconciled to ${res.intent.state}.`;
+                              return `${B.unknownReconciled} ${res.intent.state}.`;
                             })
                           }
                           className="rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800"
                         >
-                          Confirm {confirmUnknown}
+                          {B.confirmBtn} {confirmUnknown}
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmUnknown(null)}
                           className="rounded-md border border-border px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50"
                         >
-                          Cancel
+                          {t.common.cancel}
                         </button>
                       </div>
                     )}

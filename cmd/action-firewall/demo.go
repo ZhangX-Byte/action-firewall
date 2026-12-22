@@ -28,6 +28,7 @@ import (
 	"action-firewall/internal/facts"
 	"action-firewall/internal/firewall"
 	"action-firewall/internal/identity"
+	"action-firewall/internal/notify"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/memory"
@@ -256,6 +257,10 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		return nil, err
 	}
 
+	previewNotify, err := notify.NewPreviewDispatcher([]string{"team-db-alerts", "team-ci-alerts"})
+	if err != nil {
+		return nil, err
+	}
 	memStore := memory.New()
 	svc, err := firewall.New(firewall.Config{
 		Store:             memStore,
@@ -265,6 +270,7 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		CredentialSecret:  []byte(credHex),
 		ExecutorID:        "action-firewall-demo",
 		FactMaxAge:        2 * time.Minute,
+		ChannelNotifier:   previewNotify,
 	})
 	if err != nil {
 		return nil, err
@@ -272,6 +278,12 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 
 	factEndpoint := backendURL + "/facts"
 	execEndpoint := backendURL + "/execute"
+	if err := registerDemoSQL(svc, factEndpoint, factToken, execEndpoint); err != nil {
+		return nil, err
+	}
+	if err := registerDemoCIMerge(svc, factEndpoint, factToken, execEndpoint); err != nil {
+		return nil, err
+	}
 	if err := registerEmbeddedRefund(svc, factEndpoint, factToken, execEndpoint); err != nil {
 		return nil, err
 	}
@@ -290,7 +302,7 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		selfHandle: func() http.Handler { return apiServer.Handler() },
 		onReset: func() error {
 			memStore.Reset()
-			svc.ResetEvalStats("demo")
+			svc.ResetEvalStats("")
 			return auditMgr.Reset()
 		},
 	}

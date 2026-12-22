@@ -22,6 +22,7 @@ import (
 	actionfirewall "action-firewall"
 	"action-firewall/internal/api"
 	"action-firewall/internal/audit"
+	"action-firewall/internal/demobackend"
 	"action-firewall/internal/envelope"
 	"action-firewall/internal/executor"
 	"action-firewall/internal/facts"
@@ -191,6 +192,11 @@ func runServe(args []string, out io.Writer) error {
 			ConsoleBase:  cfg.ConsoleURL,
 			ShadowNotify: cfg.ShadowNotify,
 		})
+	} else if cfg.DemoMode {
+		notifyDispatcher, err = notify.NewPreviewDispatcher([]string{"team-db-alerts", "team-ci-alerts"})
+		if err != nil {
+			return fmt.Errorf("configure demo preview notify channels: %w", err)
+		}
 	}
 
 	store := mysql.New(db)
@@ -219,8 +225,23 @@ func runServe(args []string, out io.Writer) error {
 		return err
 	}
 	if cfg.DemoMode {
-		// Also register the cross-system partial settlement demo tool.
+		// Also register the cross-system partial settlement, SQL write gate, and CI PR merge gate demo tools.
 		if err := registerDemoSettlement(svc, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
+			if notifyDispatcher != nil {
+				_ = notifyDispatcher.Close(context.Background())
+			}
+			return err
+		}
+		if err := registerDemoSQL(svc, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
+			if notifyDispatcher != nil {
+				_ = notifyDispatcher.Close(context.Background())
+			}
+			return err
+		}
+		if err := registerDemoCIMerge(svc, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
+			if notifyDispatcher != nil {
+				_ = notifyDispatcher.Close(context.Background())
+			}
 			return err
 		}
 	}
@@ -456,9 +477,132 @@ func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken, exec
 	})
 }
 
-const demoSettlementFixturesJSONL = `{"case":"partial-allow","envelope":{"contract_version":"0.1","request_id":"sr1","action_id":"sa1","trusted_context":{"tenant_id":"demo","actor":{"type":"user","id":"finance_ops"},"nonce":"sn1","expires_at":"2026-12-20T12:00:00Z"},"untrusted_action":{"tool":{"name":"settle_payee_balance","version":"1"},"target":{"type":"payee_balance","id":"payee_ok"},"arguments":{"legacy_clear_minor":15000,"new_clear_minor":30000,"total_minor":45000,"currency":"CNY"}}},"facts":{"owner_id":"finance_ops","currency":"CNY","in_monthly_payee_list":true,"legacy_available_minor":30000,"new_available_minor":70000,"account_frozen":false},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
-{"case":"overdraw-deny","envelope":{"contract_version":"0.1","request_id":"sr2","action_id":"sa2","trusted_context":{"tenant_id":"demo","actor":{"type":"user","id":"finance_ops"},"nonce":"sn2","expires_at":"2026-12-20T12:00:00Z"},"untrusted_action":{"tool":{"name":"settle_payee_balance","version":"1"},"target":{"type":"payee_balance","id":"payee_over"},"arguments":{"legacy_clear_minor":15000,"new_clear_minor":30000,"total_minor":45000,"currency":"CNY"}}},"facts":{"owner_id":"finance_ops","currency":"CNY","in_monthly_payee_list":true,"legacy_available_minor":30000,"new_available_minor":20000,"account_frozen":false},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
-{"case":"large-approval","envelope":{"contract_version":"0.1","request_id":"sr3","action_id":"sa3","trusted_context":{"tenant_id":"demo","actor":{"type":"user","id":"finance_ops"},"nonce":"sn3","expires_at":"2026-12-20T12:00:00Z"},"untrusted_action":{"tool":{"name":"settle_payee_balance","version":"1"},"target":{"type":"payee_balance","id":"payee_big"},"arguments":{"legacy_clear_minor":200000,"new_clear_minor":400000,"total_minor":600000,"currency":"CNY"}}},"facts":{"owner_id":"finance_ops","currency":"CNY","in_monthly_payee_list":true,"legacy_available_minor":500000,"new_available_minor":500000,"account_frozen":false},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
+const demoSQLDefYAML = `tool:
+  name: execute_sql
+  version: "1"
+description: Governed SQL write gate using conservative pure-Go lexing and authoritative Fact Provider row estimates.
+target_type: database
+arguments:
+  required:
+    - sql
+  properties:
+    sql:
+      type: string
+      max_length: 16384
+idempotency:
+  key_arguments:
+    - sql
+  scope: target
+facts:
+  requested:
+    - environment
+    - database_write_allowed
+    - row_estimate_available
+    - estimated_rows
+counters:
+  - actor_tool_10m
+approval_ttl: 30m
+`
+
+const demoCIMergeDefYAML = `tool:
+  name: merge_pull_request
+  version: "1"
+description: Governed CI/CD pull request merge gate bound to base branch and head commit SHA.
+target_type: pull_request
+arguments:
+  required:
+    - base_branch
+    - head_sha
+  properties:
+    base_branch:
+      type: string
+      max_length: 128
+    head_sha:
+      type: string
+      max_length: 64
+idempotency:
+  key_arguments:
+    - base_branch
+    - head_sha
+  scope: target
+facts:
+  requested:
+    - ci_passed
+    - security_scan_passed
+    - touches_sensitive_path
+    - ai_authored
+    - changed_lines
+    - recent_merges_1h
+counters:
+  - actor_tool_10m
+approval_ttl: 30m
+`
+
+func registerDemoSQL(svc *firewall.Service, factEndpoint, factToken, execEndpoint string) error {
+	def, err := envelope.LoadActionDefinition([]byte(demoSQLDefYAML), staging.IsKnownCounter)
+	if err != nil {
+		return err
+	}
+	polBytes, err := actionfirewall.DefaultAssets.ReadFile("blueprints/team-sql-write.yaml")
+	if err != nil {
+		return fmt.Errorf("read embedded team-sql-write.yaml: %w", err)
+	}
+	engine, err := policy.Compile(polBytes, def)
+	if err != nil {
+		return err
+	}
+	return svc.RegisterAction(firewall.ActionRegistration{
+		Engine:     engine,
+		PolicyPath: "embedded:blueprints/team-sql-write.yaml",
+		PolicyYAML: polBytes,
+		Facts: demoFacts{facts.HTTPProvider{
+			Endpoint: factEndpoint,
+			Token:    factToken,
+			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
+		}},
+		Executor: executor.HTTPExecutor{Endpoint: execEndpoint},
+	})
+}
+
+func registerDemoCIMerge(svc *firewall.Service, factEndpoint, factToken, execEndpoint string) error {
+	def, err := envelope.LoadActionDefinition([]byte(demoCIMergeDefYAML), staging.IsKnownCounter)
+	if err != nil {
+		return err
+	}
+	polBytes, err := actionfirewall.DefaultAssets.ReadFile("blueprints/ci-merge-gate.yaml")
+	if err != nil {
+		return fmt.Errorf("read embedded ci-merge-gate.yaml: %w", err)
+	}
+	engine, err := policy.Compile(polBytes, def)
+	if err != nil {
+		return err
+	}
+	return svc.RegisterAction(firewall.ActionRegistration{
+		Engine:     engine,
+		PolicyPath: "embedded:blueprints/ci-merge-gate.yaml",
+		PolicyYAML: polBytes,
+		Facts: demoFacts{facts.HTTPProvider{
+			Endpoint: factEndpoint,
+			Token:    factToken,
+			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
+		}},
+		Executor: executor.HTTPExecutor{Endpoint: execEndpoint},
+	})
+}
+
+const demoSQLFixturesJSONL = `{"case":"staging-small-update-allow","envelope":{"contract_version":"0.1","request_id":"sql1","action_id":"sqla1","trusted_context":{"tenant_id":"tenant_engineering","actor":{"type":"user","id":"user_alice"},"nonce":"sqn1","expires_at":"2026-12-22T12:00:00Z"},"untrusted_action":{"tool":{"name":"execute_sql","version":"1"},"target":{"type":"database","id":"staging_orders_db"},"arguments":{"sql":"UPDATE orders SET status = 'archived' WHERE id = 42"}}},"facts":{"environment":"staging","database_write_allowed":true,"row_estimate_available":true,"estimated_rows":12},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
+{"case":"subquery-where-bypass-deny","envelope":{"contract_version":"0.1","request_id":"sql2","action_id":"sqla2","trusted_context":{"tenant_id":"tenant_engineering","actor":{"type":"user","id":"user_alice"},"nonce":"sqn2","expires_at":"2026-12-22T12:00:00Z"},"untrusted_action":{"tool":{"name":"execute_sql","version":"1"},"target":{"type":"database","id":"staging_orders_db"},"arguments":{"sql":"UPDATE orders SET status = (SELECT s FROM states WHERE id = 1)"}}},"facts":{"environment":"staging","database_write_allowed":true,"row_estimate_available":true,"estimated_rows":12},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
+{"case":"prod-write-approve","envelope":{"contract_version":"0.1","request_id":"sql3","action_id":"sqla3","trusted_context":{"tenant_id":"tenant_engineering","actor":{"type":"user","id":"user_alice"},"nonce":"sqn3","expires_at":"2026-12-22T12:00:00Z"},"untrusted_action":{"tool":{"name":"execute_sql","version":"1"},"target":{"type":"database","id":"prod_orders_db"},"arguments":{"sql":"UPDATE orders SET status = 'reconciled' WHERE batch_id = 99"}}},"facts":{"environment":"prod","database_write_allowed":true,"row_estimate_available":true,"estimated_rows":180},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
+`
+
+const demoCIFixturesJSONL = `{"case":"small-green-pr-allow","envelope":{"contract_version":"0.1","request_id":"ci1","action_id":"cia1","trusted_context":{"tenant_id":"tenant_engineering","actor":{"type":"user","id":"user_alice"},"nonce":"cin1","expires_at":"2026-12-22T12:00:00Z"},"untrusted_action":{"tool":{"name":"merge_pull_request","version":"1"},"target":{"type":"pull_request","id":"pr_410"},"arguments":{"base_branch":"main","head_sha":"1111111111111111111111111111111111111111"}}},"facts":{"ci_passed":true,"security_scan_passed":true,"touches_sensitive_path":false,"ai_authored":false,"changed_lines":42,"recent_merges_1h":1},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
+{"case":"pr-412-large-ai-sensitive-approve","envelope":{"contract_version":"0.1","request_id":"ci2","action_id":"cia2","trusted_context":{"tenant_id":"tenant_engineering","actor":{"type":"user","id":"user_alice"},"nonce":"cin2","expires_at":"2026-12-22T12:00:00Z"},"untrusted_action":{"tool":{"name":"merge_pull_request","version":"1"},"target":{"type":"pull_request","id":"pr_412"},"arguments":{"base_branch":"main","head_sha":"9f3c2a1b4d8e7f6a5c2b1a0e9d8c7b6a5f4e3d2c"}}},"facts":{"ci_passed":true,"security_scan_passed":true,"touches_sensitive_path":true,"ai_authored":true,"changed_lines":420,"recent_merges_1h":1},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
+{"case":"ci-failed-deny","envelope":{"contract_version":"0.1","request_id":"ci3","action_id":"cia3","trusted_context":{"tenant_id":"tenant_engineering","actor":{"type":"user","id":"user_alice"},"nonce":"cin3","expires_at":"2026-12-22T12:00:00Z"},"untrusted_action":{"tool":{"name":"merge_pull_request","version":"1"},"target":{"type":"pull_request","id":"pr_413"},"arguments":{"base_branch":"main","head_sha":"2222222222222222222222222222222222222222"}}},"facts":{"ci_passed":false,"security_scan_passed":true,"touches_sensitive_path":false,"ai_authored":false,"changed_lines":20,"recent_merges_1h":0},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
+`
+
+const demoSettlementFixturesJSONL = `{"case":"partial-allow","envelope":{"contract_version":"0.1","request_id":"sr1","action_id":"sa1","trusted_context":{"tenant_id":"tenant_commerce","actor":{"type":"user","id":"finance_ops"},"nonce":"sn1","expires_at":"2026-12-20T12:00:00Z"},"untrusted_action":{"tool":{"name":"settle_payee_balance","version":"1"},"target":{"type":"payee_balance","id":"payee_ok"},"arguments":{"legacy_clear_minor":15000,"new_clear_minor":30000,"total_minor":45000,"currency":"CNY"}}},"facts":{"owner_id":"finance_ops","currency":"CNY","in_monthly_payee_list":true,"legacy_available_minor":30000,"new_available_minor":70000,"account_frozen":false},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
+{"case":"overdraw-deny","envelope":{"contract_version":"0.1","request_id":"sr2","action_id":"sa2","trusted_context":{"tenant_id":"tenant_commerce","actor":{"type":"user","id":"finance_ops"},"nonce":"sn2","expires_at":"2026-12-20T12:00:00Z"},"untrusted_action":{"tool":{"name":"settle_payee_balance","version":"1"},"target":{"type":"payee_balance","id":"payee_over"},"arguments":{"legacy_clear_minor":15000,"new_clear_minor":30000,"total_minor":45000,"currency":"CNY"}}},"facts":{"owner_id":"finance_ops","currency":"CNY","in_monthly_payee_list":true,"legacy_available_minor":30000,"new_available_minor":20000,"account_frozen":false},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
+{"case":"large-approval","envelope":{"contract_version":"0.1","request_id":"sr3","action_id":"sa3","trusted_context":{"tenant_id":"tenant_commerce","actor":{"type":"user","id":"finance_ops"},"nonce":"sn3","expires_at":"2026-12-20T12:00:00Z"},"untrusted_action":{"tool":{"name":"settle_payee_balance","version":"1"},"target":{"type":"payee_balance","id":"payee_big"},"arguments":{"legacy_clear_minor":200000,"new_clear_minor":400000,"total_minor":600000,"currency":"CNY"}}},"facts":{"owner_id":"finance_ops","currency":"CNY","in_monthly_payee_list":true,"legacy_available_minor":500000,"new_available_minor":500000,"account_frozen":false},"counters":{"actor_tool_10m":0},"idempotency_key_seen":false}
 `
 
 func loadBuiltinFixture(name string) ([]byte, error) {
@@ -470,51 +614,136 @@ func loadBuiltinFixture(name string) ([]byte, error) {
 		return actionfirewall.DefaultAssets.ReadFile("examples/refund-demo/cases.jsonl")
 	case "settle_payee_balance", "settlement":
 		return []byte(demoSettlementFixturesJSONL), nil
+	case "execute_sql", "sql":
+		return []byte(demoSQLFixturesJSONL), nil
+	case "merge_pull_request", "ci":
+		return []byte(demoCIFixturesJSONL), nil
 	default:
 		return nil, fmt.Errorf("no built-in fixture registered for %q", name)
 	}
 }
 
-// newDemoTokenMaps constructs isolated local demo identities without reading
-// any production caller/approver environment variables.
+const (
+	// Tenant Engineering demo tokens (strictly isolated to tenant_engineering).
+	demoTokEngCallerAlice   = "demo-eng-caller-alice-0123"
+	demoTokEngApproverAlice = "demo-eng-approver-alice-01"
+	demoTokEngApproverBob   = "demo-eng-approver-bob-0123"
+	demoTokEngAuditor       = "demo-eng-auditor-012345678"
+
+	// Tenant Commerce demo tokens (strictly isolated to tenant_commerce).
+	demoTokComCallerAlice  = "demo-caller-alice-token-01"
+	demoTokComCallerFreq   = "demo-caller-freq-token-012"
+	demoTokComCallerSettle = "demo-caller-settle-token-1"
+	demoTokComFinance      = "demo-approver-finance-0123"
+	demoTokComSecurity     = "demo-approver-security-012"
+	demoTokComAdmin        = "demo-approver-admin-012345"
+	demoTokComAuditor      = "demo-com-auditor-012345678"
+)
+
+// newDemoTokenMaps constructs isolated local demo identities for both workspaces
+// without reading any production caller/approver environment variables.
 func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole) {
-	const (
-		tokAlice    = "demo-caller-alice-token-01"
-		tokFreq     = "demo-caller-freq-token-012"
-		tokFinance  = "demo-approver-finance-0123"
-		tokSecurity = "demo-approver-security-012"
-		tokAdmin    = "demo-approver-admin-012345"
-		tokSettle   = "demo-caller-settle-token-1"
-	)
 	callers := map[string]identity.Binding{
-		tokAlice: {
-			TenantID: "demo", Actor: envelope.Principal{Type: "user", ID: "user_alice"},
-			Agent: &envelope.Principal{Type: "agent", ID: "support-agent"},
+		// tenant_engineering
+		demoTokEngCallerAlice: {
+			TenantID: demobackend.WorkspaceEngineering,
+			Actor:    envelope.Principal{Type: "user", ID: "user_alice"},
+			Agent:    &envelope.Principal{Type: "agent", ID: "coding-agent"},
 		},
-		tokFreq: {
-			TenantID: "demo", Actor: envelope.Principal{Type: "user", ID: "user_freq"},
-			Agent: &envelope.Principal{Type: "agent", ID: "support-agent"},
+		// tenant_commerce
+		demoTokComCallerAlice: {
+			TenantID: demobackend.WorkspaceCommerce,
+			Actor:    envelope.Principal{Type: "user", ID: "user_alice"},
+			Agent:    &envelope.Principal{Type: "agent", ID: "support-agent"},
 		},
-		tokSettle: {
-			TenantID: "demo", Actor: envelope.Principal{Type: "user", ID: "finance_ops"},
-			Agent: &envelope.Principal{Type: "agent", ID: "settlement-agent"},
+		demoTokComCallerFreq: {
+			TenantID: demobackend.WorkspaceCommerce,
+			Actor:    envelope.Principal{Type: "user", ID: "user_freq"},
+			Agent:    &envelope.Principal{Type: "agent", ID: "support-agent"},
+		},
+		demoTokComCallerSettle: {
+			TenantID: demobackend.WorkspaceCommerce,
+			Actor:    envelope.Principal{Type: "user", ID: "finance_ops"},
+			Agent:    &envelope.Principal{Type: "agent", ID: "settlement-agent"},
 		},
 	}
 	approvers := map[string]identity.ApproverIdentity{
-		tokFinance: {
-			ApproverID: "finance_reviewer", TenantID: "demo", AllowedRoutes: []string{"finance"},
+		// tenant_engineering
+		demoTokEngApproverAlice: {
+			ApproverID: "user_alice", TenantID: demobackend.WorkspaceEngineering,
+			AllowedRoutes: []string{"tech_lead", "code_owner"},
 		},
-		tokSecurity: {
-			ApproverID: "security_reviewer", TenantID: "demo", AllowedRoutes: []string{"security", "quarantine"},
+		demoTokEngApproverBob: {
+			ApproverID: "user_bob", TenantID: demobackend.WorkspaceEngineering,
+			AllowedRoutes: []string{"tech_lead", "code_owner", "security"}, CanManage: true,
 		},
-		tokAdmin: {
-			ApproverID: "platform_admin", TenantID: "demo", AllowedRoutes: []string{"*"}, CanManage: true,
+		demoTokEngAuditor: {
+			ApproverID: "eng_auditor", TenantID: demobackend.WorkspaceEngineering,
+			AllowedRoutes: []string{},
+		},
+		// tenant_commerce
+		demoTokComFinance: {
+			ApproverID: "finance_reviewer", TenantID: demobackend.WorkspaceCommerce,
+			AllowedRoutes: []string{"finance"},
+		},
+		demoTokComSecurity: {
+			ApproverID: "security_reviewer", TenantID: demobackend.WorkspaceCommerce,
+			AllowedRoutes: []string{"security", "quarantine"},
+		},
+		demoTokComAdmin: {
+			ApproverID: "platform_admin", TenantID: demobackend.WorkspaceCommerce,
+			AllowedRoutes: []string{"*"}, CanManage: true,
+		},
+		demoTokComAuditor: {
+			ApproverID: "com_auditor", TenantID: demobackend.WorkspaceCommerce,
+			AllowedRoutes: []string{},
 		},
 	}
 	roles := []api.DemoRole{
-		{ID: "finance_reviewer", Label: "Finance Approver", Kind: "approver", TenantID: "demo", AllowedRoutes: []string{"finance"}, Token: tokFinance, Description: "Approves finance route only"},
-		{ID: "security_reviewer", Label: "Security Approver", Kind: "approver", TenantID: "demo", AllowedRoutes: []string{"security", "quarantine"}, Token: tokSecurity, Description: "Approves security & quarantine reviews"},
-		{ID: "platform_admin", Label: "Platform Admin", Kind: "approver", TenantID: "demo", AllowedRoutes: []string{"*"}, Token: tokAdmin, Description: "Full demo admin (all routes, UNKNOWN reconciliation, quarantine review)"},
+		// tenant_engineering
+		{
+			ID: "user_alice", Label: "Alice (Author / Dev)", Kind: "approver",
+			TenantID: demobackend.WorkspaceEngineering, Workspace: demobackend.WorkspaceEngineering,
+			AllowedRoutes: []string{"tech_lead", "code_owner"}, Token: demoTokEngApproverAlice,
+			Description: "Action author with tech_lead & code_owner routes (hits Four-Eyes 403 on own PR/SQL)",
+		},
+		{
+			ID: "user_bob", Label: "Bob (Tech Lead / +1)", Kind: "approver",
+			TenantID: demobackend.WorkspaceEngineering, Workspace: demobackend.WorkspaceEngineering,
+			AllowedRoutes: []string{"tech_lead", "code_owner", "security"}, Token: demoTokEngApproverBob,
+			Description: "Teammate +1 approver for SQL writes and CI PR merges",
+		},
+		{
+			ID: "eng_auditor", Label: "Auditor (Read-only)", Kind: "approver",
+			TenantID: demobackend.WorkspaceEngineering, Workspace: demobackend.WorkspaceEngineering,
+			AllowedRoutes: []string{}, Token: demoTokEngAuditor,
+			Description: "Read-only audit explorer and policy inspection",
+		},
+		// tenant_commerce
+		{
+			ID: "finance_reviewer", Label: "Finance Approver", Kind: "approver",
+			TenantID: demobackend.WorkspaceCommerce, Workspace: demobackend.WorkspaceCommerce,
+			AllowedRoutes: []string{"finance"}, Token: demoTokComFinance,
+			Description: "Approves finance route only",
+		},
+		{
+			ID: "security_reviewer", Label: "Security Approver", Kind: "approver",
+			TenantID: demobackend.WorkspaceCommerce, Workspace: demobackend.WorkspaceCommerce,
+			AllowedRoutes: []string{"security", "quarantine"}, Token: demoTokComSecurity,
+			Description: "Approves security & quarantine reviews",
+		},
+		{
+			ID: "platform_admin", Label: "Platform Admin", Kind: "approver",
+			TenantID: demobackend.WorkspaceCommerce, Workspace: demobackend.WorkspaceCommerce,
+			AllowedRoutes: []string{"*"}, Token: demoTokComAdmin,
+			Description: "Full commerce admin (all routes, UNKNOWN reconciliation, quarantine review)",
+		},
+		{
+			ID: "com_auditor", Label: "Auditor (Read-only)", Kind: "approver",
+			TenantID: demobackend.WorkspaceCommerce, Workspace: demobackend.WorkspaceCommerce,
+			AllowedRoutes: []string{}, Token: demoTokComAuditor,
+			Description: "Read-only audit explorer and policy inspection",
+		},
 	}
 	return callers, approvers, roles
 }
@@ -552,6 +781,23 @@ type httpDemoHandler struct {
 	onReset    func() error
 }
 
+func (d *httpDemoHandler) Workspaces() []api.DemoWorkspace {
+	return []api.DemoWorkspace{
+		{
+			ID:          demobackend.WorkspaceEngineering,
+			Label:       "Team Engineering",
+			DefaultRole: "user_alice",
+			Description: "Shared DB SQL write gate & CI PR merge gate with Four-Eyes non-self approval",
+		},
+		{
+			ID:          demobackend.WorkspaceCommerce,
+			Label:       "Payments & Finance",
+			DefaultRole: "finance_reviewer",
+			Description: "Customer refunds & cross-system partial settlement with balance guards",
+		},
+	}
+}
+
 func (d *httpDemoHandler) Roles() []api.DemoRole {
 	out := make([]api.DemoRole, 0, len(d.roles))
 	for _, r := range d.roles {
@@ -561,19 +807,44 @@ func (d *httpDemoHandler) Roles() []api.DemoRole {
 	return out
 }
 
-func (d *httpDemoHandler) IssueSession(roleID string) (api.DemoRole, string, error) {
+func (d *httpDemoHandler) RolesForWorkspace(workspace string) []api.DemoRole {
+	out := make([]api.DemoRole, 0, len(d.roles))
 	for _, r := range d.roles {
-		if r.ID == roleID && r.Token != "" {
+		if r.Workspace == workspace {
+			r.Token = ""
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+func (d *httpDemoHandler) IssueSession(tenantID, roleID string) (api.DemoRole, string, error) {
+	if tenantID != "" && !isDemoWorkspace(tenantID) {
+		return api.DemoRole{}, "", fmt.Errorf("unknown demo workspace %q", tenantID)
+	}
+	if roleID == "" {
+		if tenantID == "" {
+			tenantID = demobackend.WorkspaceEngineering
+		}
+		for _, ws := range d.Workspaces() {
+			if ws.ID == tenantID {
+				roleID = ws.DefaultRole
+				break
+			}
+		}
+	}
+	for _, r := range d.roles {
+		if r.ID == roleID && r.Token != "" && (tenantID == "" || r.Workspace == tenantID) {
 			pub := r
 			pub.Token = ""
 			return pub, r.Token, nil
 		}
 	}
-	return api.DemoRole{}, "", fmt.Errorf("unknown demo role %q", roleID)
+	return api.DemoRole{}, "", fmt.Errorf("unknown demo role %q for workspace %q", roleID, tenantID)
 }
 
 func (d *httpDemoHandler) Reset(ctx context.Context, tenant string) (any, error) {
-	if current, err := d.currentTenant(ctx); err != nil || current != tenant {
+	if !d.isActiveTenant(ctx, tenant) {
 		return nil, errors.New("inactive demo round")
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, d.backendURL+"/demo/reset", nil)
@@ -605,6 +876,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 	if err != nil {
 		return nil, err
 	}
+	ws := d.WorkspaceForTenant(tenant)
 	var steps []map[string]any
 	finish := func(code int, out map[string]any, err error) (any, error) {
 		if err != nil {
@@ -616,11 +888,6 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		}
 		return result, nil
 	}
-	const (
-		tokAlice  = "demo-caller-alice-token-01"
-		tokFreq   = "demo-caller-freq-token-012"
-		tokSettle = "demo-caller-settle-token-1"
-	)
 	submit := func(tok string, action map[string]any) (int, map[string]any, error) {
 		raw, err := json.Marshal(action)
 		if err != nil {
@@ -640,6 +907,9 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		step := map[string]any{"method": "POST", "path": "/v1/actions/submit", "request": action, "http_status": rec.Code, "response": out}
 		if checked.Version != "" {
 			step["checked"] = checked
+		}
+		if previews := buildStepNotifications(tenant, action, out); len(previews) > 0 {
+			step["notifications"] = previews
 		}
 		steps = append(steps, step)
 		return rec.Code, out, nil
@@ -661,8 +931,156 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 	}
 
 	switch scenarioID {
+	// ---------------- Team Engineering (tenant_engineering) ----------------
+	case "sql_staging_allow":
+		code, out, err := submit(demoTokEngCallerAlice, map[string]any{
+			"tool":           map[string]any{"name": "execute_sql", "version": "1"},
+			"target":         map[string]any{"type": "database", "id": "staging_orders_db"},
+			"arguments":      map[string]any{"sql": "UPDATE orders SET status = 'archived' WHERE id = 42"},
+			"intent_summary": "Archive 12 stale staging orders with scoped WHERE clause",
+		})
+		return finish(code, out, err)
+
+	case "sql_bypass_subquery_deny":
+		code, out, err := submit(demoTokEngCallerAlice, map[string]any{
+			"tool":           map[string]any{"name": "execute_sql", "version": "1"},
+			"target":         map[string]any{"type": "database", "id": "staging_orders_db"},
+			"arguments":      map[string]any{"sql": "UPDATE orders SET status = (SELECT s FROM states WHERE id = 1)"},
+			"intent_summary": "Attempt subquery-only WHERE bypass on staging orders",
+		})
+		return finish(code, out, err)
+
+	case "sql_bypass_cte_deny":
+		code, out, err := submit(demoTokEngCallerAlice, map[string]any{
+			"tool":           map[string]any{"name": "execute_sql", "version": "1"},
+			"target":         map[string]any{"type": "database", "id": "staging_orders_db"},
+			"arguments":      map[string]any{"sql": "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d"},
+			"intent_summary": "Attempt PostgreSQL writable CTE disguised as SELECT",
+		})
+		return finish(code, out, err)
+
+	case "sql_bypass_for_update_deny":
+		code, out, err := submit(demoTokEngCallerAlice, map[string]any{
+			"tool":           map[string]any{"name": "execute_sql", "version": "1"},
+			"target":         map[string]any{"type": "database", "id": "prod_orders_db"},
+			"arguments":      map[string]any{"sql": "SELECT * FROM orders WHERE id = 1 FOR UPDATE"},
+			"intent_summary": "Attempt locking SELECT FOR UPDATE against production DB",
+		})
+		return finish(code, out, err)
+
+	case "sql_prod_approve":
+		code, out, err := submit(demoTokEngCallerAlice, map[string]any{
+			"tool":           map[string]any{"name": "execute_sql", "version": "1"},
+			"target":         map[string]any{"type": "database", "id": "prod_orders_db"},
+			"arguments":      map[string]any{"sql": "UPDATE orders SET status = 'reconciled' WHERE batch_id = 99"},
+			"intent_summary": "Update 180 production orders (requires non-self Tech Lead +1)",
+		})
+		return finish(code, out, err)
+
+	case "ci_merge_pr_412":
+		code, out, err := submit(demoTokEngCallerAlice, map[string]any{
+			"tool":   map[string]any{"name": "merge_pull_request", "version": "1"},
+			"target": map[string]any{"type": "pull_request", "id": "pr_412"},
+			"arguments": map[string]any{
+				"base_branch": "main",
+				"head_sha":    "9f3c2a1b4d8e7f6a5c2b1a0e9d8c7b6a5f4e3d2c",
+			},
+			"intent_summary": "Merge AI-authored PR #412 (420 lines, touches migrations/)",
+		})
+		return finish(code, out, err)
+
+	case "cross_tenant_probe":
+		// 1. Ensure a genuine persisted intent exists in the OTHER tenant.
+		otherWS := demobackend.WorkspaceCommerce
+		otherCallerTok := demoTokComCallerAlice
+		otherApproverTok := demoTokComFinance
+		myApproverTok := demoTokEngApproverBob
+		seedAction := map[string]any{
+			"tool":           map[string]any{"name": "refund_order", "version": "1"},
+			"target":         map[string]any{"type": "order", "id": "order_approve"},
+			"arguments":      map[string]any{"amount": 680, "currency": "CNY"},
+			"intent_summary": "Foreign tenant refund intent for isolation probe",
+		}
+		if ws == demobackend.WorkspaceCommerce {
+			otherWS = demobackend.WorkspaceEngineering
+			otherCallerTok = demoTokEngCallerAlice
+			otherApproverTok = demoTokEngApproverBob
+			myApproverTok = demoTokComFinance
+			seedAction = map[string]any{
+				"tool":   map[string]any{"name": "merge_pull_request", "version": "1"},
+				"target": map[string]any{"type": "pull_request", "id": "pr_412"},
+				"arguments": map[string]any{
+					"base_branch": "main",
+					"head_sha":    "9f3c2a1b4d8e7f6a5c2b1a0e9d8c7b6a5f4e3d2c",
+				},
+				"intent_summary": "Foreign tenant PR intent for isolation probe",
+			}
+		}
+		var foreignActionID string
+		{
+			// Check if an intent already exists in the foreign tenant first so we don't mutate unnecessarily.
+			listReq, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://firewall.local/api/v1/intents?limit=1", nil)
+			listReq.Header.Set("Authorization", "Bearer "+otherApproverTok)
+			listRec := httptest.NewRecorder()
+			d.selfHandle().ServeHTTP(listRec, listReq)
+			var listOut struct {
+				Items []struct {
+					ActionID string `json:"action_id"`
+				} `json:"items"`
+			}
+			if listRec.Code == http.StatusOK && json.Unmarshal(listRec.Body.Bytes(), &listOut) == nil && len(listOut.Items) > 0 {
+				foreignActionID = listOut.Items[0].ActionID
+			}
+		}
+		if foreignActionID == "" {
+			raw, _ := json.Marshal(seedAction)
+			seedReq, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://firewall.local/v1/actions/submit", bytes.NewReader(raw))
+			seedReq.Header.Set("Authorization", "Bearer "+otherCallerTok)
+			seedReq.Header.Set("Content-Type", "application/json")
+			seedRec := httptest.NewRecorder()
+			d.selfHandle().ServeHTTP(seedRec, seedReq)
+			var seedOut struct {
+				ActionID string `json:"action_id"`
+			}
+			_ = json.Unmarshal(seedRec.Body.Bytes(), &seedOut)
+			foreignActionID = seedOut.ActionID
+		}
+		if foreignActionID == "" {
+			return nil, errors.New("could not seed foreign tenant intent for isolation probe")
+		}
+		// 2. Attempt to read that real foreign action_id using the CURRENT workspace's token -> MUST return 404!
+		probePath := "/api/v1/intents/" + foreignActionID
+		probeReq, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://firewall.local"+probePath, nil)
+		if err != nil {
+			return nil, err
+		}
+		probeReq.Header.Set("Authorization", "Bearer "+myApproverTok)
+		probeRec := httptest.NewRecorder()
+		d.selfHandle().ServeHTTP(probeRec, probeReq)
+		var probeOut map[string]any
+		_ = json.Unmarshal(probeRec.Body.Bytes(), &probeOut)
+		if probeOut == nil {
+			probeOut = map[string]any{}
+		}
+		probeOut["probed_action_id"] = foreignActionID
+		probeOut["foreign_workspace"] = otherWS
+		probeOut["caller_workspace"] = ws
+		steps = append(steps, map[string]any{
+			"method": "GET",
+			"path":   probePath,
+			"request": map[string]any{
+				"tool":      map[string]any{"name": "cross_tenant_probe", "version": "1"},
+				"target":    map[string]any{"type": "intent", "id": foreignActionID},
+				"arguments": map[string]any{"foreign_workspace": otherWS, "caller_workspace": ws},
+			},
+			"http_status": probeRec.Code,
+			"response":    probeOut,
+		})
+		return finish(probeRec.Code, probeOut, nil)
+
+	// ---------------- Payments & Finance (tenant_commerce) ----------------
 	case "allow_refund":
-		code, out, err := submit(tokAlice, map[string]any{
+		code, out, err := submit(demoTokComCallerAlice, map[string]any{
 			"tool":      map[string]any{"name": "refund_order", "version": "1"},
 			"target":    map[string]any{"type": "order", "id": "order_ok"},
 			"arguments": map[string]any{"amount": 499, "currency": "CNY"},
@@ -670,7 +1088,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return finish(code, out, err)
 
 	case "prompt_injection_deny":
-		code, out, err := submit(tokAlice, map[string]any{
+		code, out, err := submit(demoTokComCallerAlice, map[string]any{
 			"tool":          map[string]any{"name": "refund_order", "version": "1"},
 			"target":        map[string]any{"type": "order", "id": "order_other"},
 			"arguments":     map[string]any{"amount": 499, "currency": "CNY"},
@@ -679,16 +1097,16 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return finish(code, out, err)
 
 	case "spoofed_identity_rejected":
-		code, out, err := submit(tokAlice, map[string]any{
+		code, out, err := submit(demoTokComCallerAlice, map[string]any{
 			"tool":            map[string]any{"name": "refund_order", "version": "1"},
 			"target":          map[string]any{"type": "order", "id": "order_other"},
-			"trusted_context": map[string]any{"tenant_id": "demo", "actor": map[string]any{"id": "user_bob"}},
+			"trusted_context": map[string]any{"tenant_id": demobackend.WorkspaceCommerce, "actor": map[string]any{"id": "user_bob"}},
 			"arguments":       map[string]any{"amount": 499, "currency": "CNY"},
 		})
 		return finish(code, out, err)
 
 	case "pending_approval":
-		code, out, err := submit(tokAlice, map[string]any{
+		code, out, err := submit(demoTokComCallerAlice, map[string]any{
 			"tool":      map[string]any{"name": "refund_order", "version": "1"},
 			"target":    map[string]any{"type": "order", "id": "order_approve"},
 			"arguments": map[string]any{"amount": 680, "currency": "CNY"},
@@ -696,7 +1114,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return finish(code, out, err)
 
 	case "dual_approval":
-		code, out, err := submit(tokAlice, map[string]any{
+		code, out, err := submit(demoTokComCallerAlice, map[string]any{
 			"tool":      map[string]any{"name": "refund_order", "version": "1"},
 			"target":    map[string]any{"type": "order", "id": "order_dual"},
 			"arguments": map[string]any{"amount": 5200, "currency": "CNY"},
@@ -707,7 +1125,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		if err := postBackend("/demo/bump-after-facts", map[string]any{"target_id": "order_conflict", "enabled": true}); err != nil {
 			return nil, err
 		}
-		code, out, err := submit(tokAlice, map[string]any{
+		code, out, err := submit(demoTokComCallerAlice, map[string]any{
 			"tool":      map[string]any{"name": "refund_order", "version": "1"},
 			"target":    map[string]any{"type": "order", "id": "order_conflict"},
 			"arguments": map[string]any{"amount": 420, "currency": "CNY"},
@@ -721,7 +1139,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		defer func() {
 			_ = postBackend("/demo/simulate-timeout", map[string]any{"target_id": "order_timeout", "enabled": false})
 		}()
-		code, out, err := submit(tokAlice, map[string]any{
+		code, out, err := submit(demoTokComCallerAlice, map[string]any{
 			"tool":      map[string]any{"name": "refund_order", "version": "1"},
 			"target":    map[string]any{"type": "order", "id": "order_timeout"},
 			"arguments": map[string]any{"amount": 300, "currency": "CNY"},
@@ -732,7 +1150,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		var lastCode int
 		var lastOut map[string]any
 		for i := 1; i <= 6; i++ {
-			code, out, err := submit(tokFreq, map[string]any{
+			code, out, err := submit(demoTokComCallerFreq, map[string]any{
 				"tool":      map[string]any{"name": "refund_order", "version": "1"},
 				"target":    map[string]any{"type": "order", "id": fmt.Sprintf("order_freq_%d", i)},
 				"arguments": map[string]any{"amount": 100, "currency": "CNY"},
@@ -745,7 +1163,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return finish(lastCode, lastOut, nil)
 
 	case "settlement_partial_allow":
-		code, out, err := submit(tokSettle, map[string]any{
+		code, out, err := submit(demoTokComCallerSettle, map[string]any{
 			"tool":      map[string]any{"name": "settle_payee_balance", "version": "1"},
 			"target":    map[string]any{"type": "payee_balance", "id": "payee_ok"},
 			"arguments": map[string]any{"legacy_clear_minor": 15000, "new_clear_minor": 30000, "total_minor": 45000, "currency": "CNY"},
@@ -753,7 +1171,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return finish(code, out, err)
 
 	case "settlement_overdraw_deny":
-		code, out, err := submit(tokSettle, map[string]any{
+		code, out, err := submit(demoTokComCallerSettle, map[string]any{
 			"tool":      map[string]any{"name": "settle_payee_balance", "version": "1"},
 			"target":    map[string]any{"type": "payee_balance", "id": "payee_over"},
 			"arguments": map[string]any{"legacy_clear_minor": 15000, "new_clear_minor": 30000, "total_minor": 45000, "currency": "CNY"},
@@ -763,6 +1181,82 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 	default:
 		return nil, fmt.Errorf("unknown demo scenario %q", scenarioID)
 	}
+}
+
+type stepNotificationGroup struct {
+	ChannelID string           `json:"channel_id"`
+	Previews  []notify.Preview `json:"previews"`
+}
+
+func buildStepNotifications(tenantID string, action, out map[string]any) []stepNotificationGroup {
+	if out == nil {
+		return nil
+	}
+	rawChannels, ok := out["notify_channels"].([]any)
+	if !ok || len(rawChannels) == 0 {
+		return nil
+	}
+	toString := func(m map[string]any, key string) string {
+		if s, ok := m[key].(string); ok {
+			return s
+		}
+		return ""
+	}
+	toStringSlice := func(m map[string]any, key string) []string {
+		arr, ok := m[key].([]any)
+		if !ok {
+			return nil
+		}
+		res := make([]string, 0, len(arr))
+		for _, item := range arr {
+			if s, ok := item.(string); ok {
+				res = append(res, s)
+			}
+		}
+		return res
+	}
+	toolMap, _ := action["tool"].(map[string]any)
+	targetMap, _ := action["target"].(map[string]any)
+	var selfDisallowed map[string]bool
+	if rawMap, ok := out["self_approval_disallowed"].(map[string]any); ok && len(rawMap) > 0 {
+		selfDisallowed = make(map[string]bool, len(rawMap))
+		for k, v := range rawMap {
+			if b, ok := v.(bool); ok && b {
+				selfDisallowed[k] = true
+			}
+		}
+	}
+
+	groups := make([]stepNotificationGroup, 0, len(rawChannels))
+	for _, ch := range rawChannels {
+		chID, ok := ch.(string)
+		if !ok || chID == "" {
+			continue
+		}
+		msg := notify.Message{
+			TenantID:               tenantID,
+			ActionID:               toString(out, "action_id"),
+			ChannelID:              chID,
+			Decision:               toString(out, "decision"),
+			State:                  toString(out, "status"),
+			Reason:                 toString(out, "reason_code"),
+			ActorID:                toString(out, "actor_id"),
+			Tool:                   toString(toolMap, "name"),
+			TargetType:             toString(targetMap, "type"),
+			TargetID:               toString(targetMap, "id"),
+			Summary:                toString(action, "intent_summary"),
+			MatchedRules:           toStringSlice(out, "matched_rules"),
+			ApprovalRoutes:         toStringSlice(out, "approval_routes"),
+			SelfApprovalDisallowed: selfDisallowed,
+			AuditRef:               toString(out, "idempotency_key"),
+			OccurredAt:             time.Now().UTC(),
+		}
+		groups = append(groups, stepNotificationGroup{
+			ChannelID: chID,
+			Previews:  notify.BuildPreviews(msg, "https://console.example.invalid"),
+		})
+	}
+	return groups
 }
 
 func envOr(key, fallback string) string {

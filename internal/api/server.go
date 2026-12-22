@@ -29,7 +29,15 @@ import (
 	"action-firewall/internal/storage/mysql"
 )
 
-const Version = "0.3.0"
+const Version = "0.3.1"
+
+// DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
+type DemoWorkspace struct {
+	ID          string `json:"id"`
+	Label       string `json:"label"`
+	DefaultRole string `json:"default_role"`
+	Description string `json:"description,omitempty"`
+}
 
 // DemoRole describes a selectable demo identity surfaced only when demo_mode=true.
 type DemoRole struct {
@@ -37,6 +45,7 @@ type DemoRole struct {
 	Label         string   `json:"label"`
 	Kind          string   `json:"kind"` // "caller" | "approver"
 	TenantID      string   `json:"tenant_id"`
+	Workspace     string   `json:"workspace,omitempty"`
 	AllowedRoutes []string `json:"allowed_routes,omitempty"`
 	Description   string   `json:"description,omitempty"`
 	Token         string   `json:"token,omitempty"`
@@ -44,8 +53,11 @@ type DemoRole struct {
 
 // DemoHandler handles optional demo Playground triggers when demo_mode=true.
 type DemoHandler interface {
+	Workspaces() []DemoWorkspace
+	WorkspaceForTenant(tenantID string) string
 	Roles() []DemoRole
-	IssueSession(roleID string) (DemoRole, string, error)
+	RolesForWorkspace(workspace string) []DemoRole
+	IssueSession(tenantID, roleID string) (DemoRole, string, error)
 	State(ctx context.Context, tenantID string) (any, error)
 	Trigger(ctx context.Context, tenantID, scenarioID string) (any, error)
 	Reset(ctx context.Context, tenantID string) (any, error)
@@ -134,7 +146,18 @@ func New(opts Options) (*Server, error) {
 	if opts.DemoMode && opts.Demo != nil {
 		// Demo-only session switcher (strictly 404 when DEMO_MODE=false).
 		s.mux.HandleFunc("GET /api/v1/demo/bootstrap", func(w http.ResponseWriter, _ *http.Request) {
-			writeJSON(w, http.StatusOK, map[string]any{"demo_mode": true, "default_role": "finance_reviewer"})
+			workspaces := opts.Demo.Workspaces()
+			defaultTenant, defaultRole := "tenant_engineering", "user_alice"
+			if len(workspaces) > 0 {
+				defaultTenant = workspaces[0].ID
+				defaultRole = workspaces[0].DefaultRole
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"demo_mode":      true,
+				"default_tenant": defaultTenant,
+				"default_role":   defaultRole,
+				"workspaces":     workspaces,
+			})
 		})
 		s.mux.Handle("GET /api/v1/demo/state", s.requireApprover(s.handleDemoState))
 		s.mux.HandleFunc("POST /api/v1/demo/session", s.handleDemoSession)
@@ -211,24 +234,26 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 // Generic REST Action Submit
 
 type restSubmitResponse struct {
-	Status          string          `json:"status"`
-	ActionID        string          `json:"action_id"`
-	ActorID         string          `json:"actor_id,omitempty"`
-	IdempotencyKey  string          `json:"idempotency_key"`
-	Decision        string          `json:"decision"`
-	Reason          string          `json:"reason_code,omitempty"`
-	FailureClass    string          `json:"failure_class,omitempty"`
-	FailureReason   string          `json:"failure_reason,omitempty"`
-	PolicyVersion   string          `json:"policy_version"`
-	MatchedRules    []string        `json:"matched_rules,omitempty"`
-	Hits            []policyHitView `json:"hits,omitempty"`
-	ApprovalRoutes  []string        `json:"approval_routes,omitempty"`
-	ExpiresAt       string          `json:"expires_at,omitempty"`
-	Message         string          `json:"message,omitempty"`
-	ShadowMode      bool            `json:"shadow_mode"`
-	Executed        bool            `json:"executed"`
-	ExecutionResult json.RawMessage `json:"execution_result,omitempty"`
-	AuditError      string          `json:"audit_error,omitempty"`
+	Status                 string          `json:"status"`
+	ActionID               string          `json:"action_id"`
+	ActorID                string          `json:"actor_id,omitempty"`
+	IdempotencyKey         string          `json:"idempotency_key"`
+	Decision               string          `json:"decision"`
+	Reason                 string          `json:"reason_code,omitempty"`
+	FailureClass           string          `json:"failure_class,omitempty"`
+	FailureReason          string          `json:"failure_reason,omitempty"`
+	PolicyVersion          string          `json:"policy_version"`
+	MatchedRules           []string        `json:"matched_rules,omitempty"`
+	Hits                   []policyHitView `json:"hits,omitempty"`
+	ApprovalRoutes         []string        `json:"approval_routes,omitempty"`
+	SelfApprovalDisallowed map[string]bool `json:"self_approval_disallowed,omitempty"`
+	NotifyChannels         []string        `json:"notify_channels,omitempty"`
+	ExpiresAt              string          `json:"expires_at,omitempty"`
+	Message                string          `json:"message,omitempty"`
+	ShadowMode             bool            `json:"shadow_mode"`
+	Executed               bool            `json:"executed"`
+	ExecutionResult        json.RawMessage `json:"execution_result,omitempty"`
+	AuditError             string          `json:"audit_error,omitempty"`
 }
 
 // policyHitView keeps the REST shape stable and explicit for console clients.
@@ -295,23 +320,25 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := restSubmitResponse{
-		Status:          string(sub.Intent.State),
-		ActionID:        sub.ActionID,
-		ActorID:         sub.Intent.ActorID,
-		IdempotencyKey:  sub.IdempotencyKey,
-		Decision:        string(sub.Evaluation.Decision),
-		Reason:          redact.Text(sub.Evaluation.Reason),
-		FailureClass:    redact.Text(sub.Intent.FailureClass),
-		FailureReason:   redact.Text(sub.Intent.FailureReason),
-		PolicyVersion:   sub.Evaluation.PolicyVersion,
-		MatchedRules:    sub.Evaluation.Matched,
-		Hits:            policyHitViews(sub.Evaluation.Hits),
-		ApprovalRoutes:  sub.Evaluation.ApprovalRoutes,
-		Message:         sub.Message,
-		ShadowMode:      sub.ShadowMode,
-		Executed:        sub.Executed,
-		ExecutionResult: redact.JSON(sub.ExecutionResult),
-		AuditError:      redact.Text(sub.AuditError),
+		Status:                 string(sub.Intent.State),
+		ActionID:               sub.ActionID,
+		ActorID:                sub.Intent.ActorID,
+		IdempotencyKey:         sub.IdempotencyKey,
+		Decision:               string(sub.Evaluation.Decision),
+		Reason:                 redact.Text(sub.Evaluation.Reason),
+		FailureClass:           redact.Text(sub.Intent.FailureClass),
+		FailureReason:          redact.Text(sub.Intent.FailureReason),
+		PolicyVersion:          sub.Evaluation.PolicyVersion,
+		MatchedRules:           sub.Evaluation.Matched,
+		Hits:                   policyHitViews(sub.Evaluation.Hits),
+		ApprovalRoutes:         sub.Evaluation.ApprovalRoutes,
+		SelfApprovalDisallowed: sub.Evaluation.SelfApprovalDisallowed,
+		NotifyChannels:         sub.Evaluation.NotifyChannels,
+		Message:                sub.Message,
+		ShadowMode:             sub.ShadowMode,
+		Executed:               sub.Executed,
+		ExecutionResult:        redact.JSON(sub.ExecutionResult),
+		AuditError:             redact.Text(sub.AuditError),
 	}
 	if sub.Intent.State == staging.PendingApproval {
 		resp.ExpiresAt = sub.Intent.ExpiresAt.UTC().Format(time.RFC3339)
@@ -373,13 +400,16 @@ func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request, approver ide
 		"policies":     policies,
 	}
 	if s.opts.DemoMode && s.opts.Demo != nil {
-		roles := s.opts.Demo.Roles()
+		ws := s.opts.Demo.WorkspaceForTenant(approver.TenantID)
+		roles := s.opts.Demo.RolesForWorkspace(ws)
 		sanitized := make([]DemoRole, 0, len(roles))
 		for _, r := range roles {
 			r.TenantID = approver.TenantID
 			r.Token = "" // Never return reusable tokens from /api/v1/meta.
 			sanitized = append(sanitized, r)
 		}
+		resp["demo_workspace"] = ws
+		resp["demo_workspaces"] = s.opts.Demo.Workspaces()
 		resp["demo_roles"] = sanitized
 	}
 	writeJSON(w, http.StatusOK, resp)
@@ -935,25 +965,23 @@ func auditQueryFromRequest(r *http.Request, tenantID string) audit.Query {
 
 func (s *Server) handleDemoSession(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		Role string `json:"role"`
+		TenantID string `json:"tenant_id,omitempty"`
+		Role     string `json:"role,omitempty"`
 	}
 	if err := decodeStrictJSON(r.Body, 4<<10, &body); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_request"})
 		return
 	}
-	roleID := strings.TrimSpace(body.Role)
-	if roleID == "" {
-		roleID = "finance_reviewer"
-	}
-	role, token, err := s.opts.Demo.IssueSession(roleID)
+	role, token, err := s.opts.Demo.IssueSession(strings.TrimSpace(body.TenantID), strings.TrimSpace(body.Role))
 	if err != nil {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "unknown_demo_role"})
 		return
 	}
 	role.Token = ""
 	writeJSON(w, http.StatusOK, map[string]any{
-		"role":  role,
-		"token": token,
+		"tenant_id": role.Workspace,
+		"role":      role,
+		"token":     token,
 	})
 }
 
