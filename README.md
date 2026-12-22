@@ -1,9 +1,9 @@
 # Action Firewall
 
-[Website](https://zhangx-byte.github.io/action-firewall/) · [Try Live Demo](https://zhangx-byte.github.io/action-firewall/demo/) · [Interactive playground](https://zhangx-byte.github.io/action-firewall/#playground) · [Downloads](https://github.com/ZhangX-Byte/action-firewall/releases/latest)
+[Website](https://zhangx-byte.github.io/action-firewall/) · [Try Live Demo](https://zhangx-byte.github.io/action-firewall/demo/) · [Interactive playground](https://zhangx-byte.github.io/action-firewall/#playground) · [Downloads](https://github.com/ZhangX-Byte/action-firewall/releases/latest) · [Release notes](https://github.com/ZhangX-Byte/action-firewall/releases)
 
-Go implementation of the v1.0 Action Firewall: a business-agnostic control layer
-for agent tool calls.
+Action Firewall is a Go service that checks agent tool calls against trusted
+facts and CEL policies before they can change business state.
 
 Hardcode your happy paths. Action Firewall is for the messy 10%—legacy
 migrations, unstructured disputes, cross-system reconciliations—where you
@@ -92,9 +92,21 @@ guard several classes of high-consequence action.
 | Reconciliation writeback | Automated matching with isolated exceptions | [YAML](blueprints/reconciliation-writeback.yaml) |
 | Operations data fix | High-risk internal data corrections | [YAML](blueprints/ops-data-fix.yaml) |
 | Team SQL write gate | Shared staging/prod SQL writes with conservative lexer & non-self approval | [YAML](blueprints/team-sql-write.yaml) |
-| CI/CD merge gate | Automated & agent PR merges (`eval --ci-exit-code` + online gate) | [YAML](blueprints/ci-merge-gate.yaml) |
+| CI/CD merge gate | Automated PR merges with [offline and online CI examples](examples/ci-gate/README.md) | [YAML](blueprints/ci-merge-gate.yaml) |
 
-The `internal/` kernel contains zero domain-specific types or tool names:
+## How it works
+
+`action-firewall serve` accepts actions over REST (`POST /v1/actions/submit`)
+and Streamable HTTP MCP (`POST /mcp`). It authenticates the caller, fetches
+facts from your provider, then evaluates the policy. Use `action-firewall serve --shadow-mode`
+to record decisions without invoking the downstream executor.
+
+An approval rule can require a different reviewer with
+`disallow_self_approval: true`. After approval, the service fetches fresh facts
+and checks the policy again. If the outcome of a write is `UNKNOWN`, an
+operator must verify it externally and record an evidence reference.
+
+### Core components
 
 - `internal/envelope`: protocol-neutral `ActionEnvelope` (`trusted_context` vs
   `untrusted_action`), schema validation, canonical action hashing, and
@@ -129,26 +141,6 @@ The customer-service refund demonstration lives under
 [![Watch the Action Firewall v0.1.0 demo on Bilibili](https://i0.hdslb.com/bfs/archive/03a96394e0f1b10e984fe7266da5aa1611885e8e.jpg)](https://www.bilibili.com/video/BV1yjUVzUEAW/)
 
 [Watch the 40-second English demo on Bilibili](https://www.bilibili.com/video/BV1yjUVzUEAW/)
-
-## v0.3.0 Team Governance & CI/SQL Gates
-
-Building on `v0.2.0`–`v0.2.3`, `v0.3.0` adds:
-
-- **Non-self approval (`disallow_self_approval`)**: policy-level or per-rule flag persisted in `action_intents.result_payload` (no schema change), enforced inside core `Service.Approve` *before* writing `approval_grants` or consuming single-use approval tokens (`403 SELF_APPROVAL_FORBIDDEN`).
-- **Conservative pure-Go SQL lexer in CEL**: bounded 16 KiB `sql_op`, `sql_has_where`, and `sql_multi_stmt` helpers (fail-closed `UNKNOWN` on comments/quotes/subquery obfuscation, `SELECT FOR UPDATE`, `LOCK IN SHARE MODE`, `INTO OUTFILE/DUMPFILE`, `WITH` CTEs, and malformed/oversized input) plus [`blueprints/team-sql-write.yaml`](blueprints/team-sql-write.yaml).
-- **CI/CD merge gate**: [`blueprints/ci-merge-gate.yaml`](blueprints/ci-merge-gate.yaml), deterministic `action-firewall eval --ci-exit-code` (`0=allow`, `10=approve`, `11=quarantine`, `12=deny`, `20=error`), and ready-to-use [`examples/ci-gate/`](examples/ci-gate/README.md).
-- **Independent notification subsystem (`internal/notify/`)**: zero-dependency formatters for Generic Webhook (HMAC-SHA256), Feishu, Slack, DingTalk, and WeCom configured exclusively via server-side `ACTION_FIREWALL_NOTIFY_CHANNELS`, physically isolated from `ApprovalHook`, with redirect blocking, Shadow Mode suppression (`ACTION_FIREWALL_SHADOW_NOTIFY`), and URL/secret-free audit trails.
-
-## v0.2.0 Full-Stack Control Plane
-
-Building on the `v0.1.0` core verification release, `v0.2.0` adds:
-
-- Independent `action-firewall serve` daemon with automatic idempotent SQL migrations (`migrations/002_*.sql`, `migrations/003_*.sql`).
-- Generic REST submission (`POST /v1/actions/submit`) alongside Streamable HTTP MCP (`POST /mcp`).
-- Full `QUARANTINED` manual review lifecycle (`QUARANTINED → REJECTED / RECHECKING` without ever overriding hard `deny` rules).
-- Authenticated console & approval APIs (`/api/v1/*`) with route-scoped approver tokens and JSONL/CSV audit export.
-- Embedded React + TypeScript + Tailwind Web Console (`internal/webui`) served directly from the Go binary (zero separate Nginx/Node container).
-- Standalone `cmd/demo-backend` (`refund_order` & `settle_payee_balance`) and multi-stage `Dockerfile` + `docker-compose.yml`.
 
 ## Local checks
 
@@ -189,10 +181,9 @@ ACTION_FIREWALL_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/action_firewall?parseTi
 
 ## MySQL 8.0+ integration tests (verified on MySQL 8.4)
 
-Apply `migrations/002_generic_intents_mysql.sql` with an administrative MySQL
-account (any legacy tables are preserved), start a local MySQL instance or an
-SSH tunnel configured for your environment, and run the full suite including
-all nine end-to-end demo paths:
+For an existing test database, apply migrations 002 through 004 in the order
+shown above. Connect directly or through an SSH tunnel and run the MySQL
+storage and refund demo tests.
 
 ```sh
 ssh -N -L 13306:127.0.0.1:3306 <your-ssh-host>

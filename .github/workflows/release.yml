@@ -15,6 +15,30 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Prepare release notes
+        id: notes
+        shell: bash
+        run: |
+          notes="docs/releases/${GITHUB_REF_NAME}.md"
+          if [[ ! -f "$notes" ]]; then
+            echo "::error::Missing release notes at $notes"
+            exit 1
+          fi
+
+          # The first Markdown heading becomes the release title.
+          heading=$(head -n 1 "$notes")
+          if [[ "$heading" != "# Action Firewall ${GITHUB_REF_NAME} — "?* ]]; then
+            echo "::error file=$notes::Expected a title matching the release tag"
+            exit 1
+          fi
+          body="$RUNNER_TEMP/release-notes.md"
+          sed '1d; 2{/^$/d;}' "$notes" > "$body"
+          if ! grep -q '[^[:space:]]' "$body"; then
+            echo "::error file=$notes::Release notes need a nonempty body"
+            exit 1
+          fi
+          printf 'title=%s\n' "${heading:2}" >> "$GITHUB_OUTPUT"
+
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
         with:
@@ -72,7 +96,9 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: ${{ steps.notes.outputs.title }}
+          body_path: ${{ runner.temp }}/release-notes.md
+          generate_release_notes: false
           files: |
             dist/action-firewall_*.tar.gz
             dist/checksums.txt
