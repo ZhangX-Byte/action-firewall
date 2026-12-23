@@ -51,6 +51,17 @@ export const zh: Messages = {
     tokenNotice: '令牌只保存在这个标签页，关闭后失效，也不会写入日志。',
     tokenRequired: '请先粘贴令牌',
     unreachable: '无法连接到 Action Firewall 服务',
+    signInWith: '用{name}登录',
+    opening: '正在打开登录页…',
+    useToken: '改用令牌登录',
+    failures: {
+      no_access: '该账号没有本控制台的权限，请联系管理员。',
+      second_factor_required: '本控制台要求二次验证，例如手机上的动态码。请用二次验证重新登录。',
+      sign_in_unavailable: '目前无法登录，请稍后再试，或联系管理员。',
+      too_many_sign_ins: '同时登录的人太多，请几秒后再试。',
+      sign_in_cancelled: '登录已取消。',
+      sign_in_failed: '登录没有成功，请重试。',
+    },
   },
   overview: {
     title: '总览',

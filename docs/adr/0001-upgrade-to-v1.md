@@ -660,6 +660,7 @@ is no identifier, such as this one, or a person without an id is answered with 4
 An invalid credential is always a 401. If there is an `Authorization` header, `X-API-Key` is not
 looked at, and a token that OIDC refuses is not tried in any weaker way. Credentials come in
 headers only; the gateway sets and reads no cookie, so there is nothing that another site could use.
+Only `/api/v1/sign-in` and what is below it need no credential, because they lead to one.
 `GET /api/v1/meta` has `approver.issuer` if the person signed in with OIDC.
 
 `resolve-unknown` accepts the outcome `NOT_APPLIED` next to `SUCCEEDED` and
@@ -1370,6 +1371,22 @@ policy_admin}}) and optional `required_amr`. Unknown keys are errors, like in a 
   e-mail address cannot be a caller. An approver may have any 128 visible characters.
 - A refused token is logged with the issuer and the reason, each once a minute, and never with
   anything from the token.
+- `sign_in` in an entry for approvers (`name`, `client_id`, `client_secret_env`, `scopes`, `token`) puts a
+  button into the console: authorization code flow with PKCE. The gateway asks the token endpoint, so that the
+  client secret stays with it and the provider needs no CORS, but it keeps nothing: `POST
+  /api/v1/sign-in/start` returns the address, `state` and `verifier`, the tab keeps them in
+  `sessionStorage`, and `finish` takes them back with the code. So any process can answer any step.
+  An answer whose `state` this tab has not asked for is refused before it reaches the gateway. `iss`
+  (RFC 9207) is compared if it is there, and demanded if the provider announces it.
+- The token of a sign-in is checked like that of every request, for exactly the entry of the button. The
+  refresh token stays in the tab, too, and `POST /api/v1/sign-in/renew` exchanges it. Whoever has it can get
+  tokens as long as the provider permits, no longer than with a session there; without it people would sign in
+  again every few minutes, or providers would be set to long tokens, which nobody can withdraw.
+- These endpoints work without a credential, so at most 16 requests of them wait for a provider at the same
+  time, and their answers have a fixed code: `sign_in_failed`, `no_access`, `second_factor_required`,
+  `sign_in_unavailable`, `too_many_sign_ins`. Requests to the token endpoint follow no redirect.
+- Signing out forgets the tokens of the tab, and the next sign-in in this browser asks with `prompt=login`.
+  Approvals are bound to persons, so the next one at the computer must not become the last one with one click.
 - Migration 008 widens the columns of approvers, reviewers and resolvers to utf8mb4, 128
   characters (section 6).
 

@@ -1,9 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom';
-import { AuthProvider, useAuth } from './AuthContext';
+import { api } from './api';
+import { AuthProvider, explainSignIn, useAuth } from './AuthContext';
 import { DemoProvider } from './DemoContext';
-import { I18nProvider, LangToggle, useI18n } from './i18n';
+import { fill, I18nProvider, LangToggle, useI18n } from './i18n';
 import { isLive } from './live';
+import { startSignIn } from './signin';
 import { Art } from './components/art';
 import { Layout } from './components/Layout';
 import { Note } from './components/ui';
@@ -20,6 +22,31 @@ function LoginScreen() {
   const { t } = useI18n();
   const { ui } = useWords();
   const [input, setInput] = useState('');
+  const [providers, setProviders] = useState<string[]>(); // unknown until the gateway has answered
+  const [byToken, setByToken] = useState(false);
+  const [opening, setOpening] = useState('');
+  const [failure, setFailure] = useState('');
+  const withToken = byToken || providers?.length === 0;
+
+  useEffect(() => {
+    let current = true;
+    api.signIns().then((r) => r.providers, () => []).then((names) => { if (current) setProviders(names); });
+    // Somebody who comes back with the button of the browser finds the page as it was left.
+    const shown = (e: PageTransitionEvent) => { if (e.persisted) setOpening(''); };
+    window.addEventListener('pageshow', shown);
+    return () => { current = false; window.removeEventListener('pageshow', shown); };
+  }, []);
+
+  const open = async (name: string) => {
+    setOpening(name);
+    setFailure('');
+    try {
+      await startSignIn(name);
+    } catch (e) {
+      setFailure(explainSignIn(e, t));
+      setOpening('');
+    }
+  };
 
   return (
     <main className="grid min-h-screen lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
@@ -31,36 +58,46 @@ function LoginScreen() {
           <span className="flex items-center gap-2.5 text-lg font-extrabold text-slate-900"><Art name="gate" className="h-11 w-11" />{t.common.brand}</span>
           <LangToggle />
         </div>
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void login(input).catch(() => {});
-          }}
-          className="my-auto w-full max-w-[34rem] space-y-6 py-10"
-        >
-          <div>
-            {/* A line may end after a comma, not within a phrase. */}
-            <h1 className="text-3xl font-black text-slate-900 xl:text-4xl">{ui.welcome.split(/(?<=[，、])/).map((part) => <span key={part} className="inline-block">{part}</span>)}</h1>
-          </div>
-          <div>
-            <label htmlFor="bearer" className="label">{t.login.tokenLabel}</label>
-            <input
-              id="bearer"
-              type="password"
-              autoComplete="off"
-              autoFocus
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              placeholder={t.login.tokenPlaceholder}
-              className="input !py-3.5 text-base"
-            />
-          </div>
-          {error && <Note kind="err">{error}</Note>}
-          <button type="submit" disabled={loading} className="btn-primary w-full !py-3.5 text-lg">
-            {loading ? t.login.verifying : t.login.signIn}
-          </button>
-          <p className="text-slate-500">{t.login.tokenNotice}</p>
-        </form>
+        <div className="my-auto w-full max-w-[34rem] space-y-6 py-10">
+          {/* A line may end after a comma, not within a phrase. */}
+          <h1 className="text-3xl font-black text-slate-900 xl:text-4xl">{ui.welcome.split(/(?<=[，、])/).map((part) => <span key={part} className="inline-block">{part}</span>)}</h1>
+          {(failure || error) && <Note kind="err">{failure || error}</Note>}
+          {providers?.map((name) => (
+            <button key={name} type="button" autoFocus={name === providers[0]} disabled={loading || opening !== ''} onClick={() => void open(name)}
+              className="btn-primary w-full !whitespace-normal !py-3.5 text-lg [overflow-wrap:anywhere] [text-autospace:normal]">
+              {opening === name ? t.login.opening : fill(t.login.signInWith, { name })}
+            </button>
+          ))}
+          {providers && !withToken && <button type="button" className="btn-link" onClick={() => setByToken(true)}>{t.login.useToken}</button>}
+          {withToken && (
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                setFailure('');
+                void login(input).catch(() => {});
+              }}
+              className="space-y-6"
+            >
+              <div>
+                <label htmlFor="bearer" className="label">{t.login.tokenLabel}</label>
+                <input
+                  id="bearer"
+                  type="password"
+                  autoComplete="off"
+                  autoFocus
+                  value={input}
+                  onChange={(e) => setInput(e.target.value)}
+                  placeholder={t.login.tokenPlaceholder}
+                  className="input !py-3.5 text-base"
+                />
+              </div>
+              <button type="submit" disabled={loading} className={`${providers?.length ? 'btn-quiet' : 'btn-primary'} w-full !py-3.5 text-lg`}>
+                {loading ? t.login.verifying : t.login.signIn}
+              </button>
+              <p className="text-slate-500">{t.login.tokenNotice}</p>
+            </form>
+          )}
+        </div>
         <p className="text-xs text-slate-500">{t.common.consoleSubtitle} · v1.0.0</p>
       </div>
     </main>
@@ -68,10 +105,11 @@ function LoginScreen() {
 }
 
 function AppRoutes() {
-  const { meta, loading } = useAuth();
+  const { meta, started } = useAuth();
   const { t } = useI18n();
 
-  if (loading && !meta) {
+  // Not during a sign-in: the page would lose what somebody has typed.
+  if (!started && !meta) {
     return (
       <div className="flex min-h-screen items-center justify-center text-sm text-slate-600">
         {t.common.connecting}

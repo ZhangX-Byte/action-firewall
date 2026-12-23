@@ -51,6 +51,17 @@ export const ja: Messages = {
     tokenNotice: 'トークンは sessionStorage のみに保持され、ログには出力されません。',
     tokenRequired: 'Bearer Token を入力してください',
     unreachable: 'Action Firewall に接続できません',
+    signInWith: '{name}でサインイン',
+    opening: 'サインインページを開いています…',
+    useToken: 'トークンでサインイン',
+    failures: {
+      no_access: 'このアカウントにはこのコンソールの権限がありません。管理者に連絡してください。',
+      second_factor_required: 'このコンソールには、スマートフォンのコードなどによる二段階認証が必要です。',
+      sign_in_unavailable: '現在サインインできません。しばらくしてからもう一度試すか、管理者に連絡してください。',
+      too_many_sign_ins: 'サインインが混み合っています。数秒後にもう一度お試しください。',
+      sign_in_cancelled: 'サインインはキャンセルされました。',
+      sign_in_failed: 'サインインできませんでした。もう一度お試しください。',
+    },
   },
   overview: {
     title: '概要',

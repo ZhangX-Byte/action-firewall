@@ -27,6 +27,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
 	"github.com/ZhangX-Byte/action-firewall/internal/identity"
 	afmcp "github.com/ZhangX-Byte/action-firewall/internal/mcp"
+	"github.com/ZhangX-Byte/action-firewall/internal/oidc"
 	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 	"github.com/ZhangX-Byte/action-firewall/internal/redact"
@@ -78,6 +79,7 @@ type Options struct {
 	// Approvers names the approvers who are not signed in. nil takes ApproverAuth if it is
 	// an identity.Directory too. Without one, names cannot be checked before their use.
 	Approvers     identity.Directory
+	SignIn        *oidc.Provider // nil without OIDC: people paste a token
 	Version       string
 	StorageMode   string // "mysql" (default) or "memory"
 	DemoMode      bool
@@ -132,6 +134,7 @@ func New(opts Options) (*Server, error) {
 	s.mux.Handle("POST /v2/actions/{action_id}/cancel", s.requireCaller(s.handleCancelAction))
 
 	// Authenticated console & approval APIs (/api/v1/*)
+	s.mountSignIn()
 	s.mux.Handle("GET /api/v1/meta", s.requireApprover(s.handleMeta))
 	s.mux.Handle("GET /api/v1/stats", s.requireApprover(s.handleStats))
 	s.mux.Handle("GET /api/v1/intents", s.requireApprover(s.handleListIntents))

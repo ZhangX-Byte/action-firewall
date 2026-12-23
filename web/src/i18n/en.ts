@@ -49,6 +49,17 @@ export const en = {
     tokenNotice: 'Tokens are held only in sessionStorage and never logged.',
     tokenRequired: 'Bearer token is required',
     unreachable: 'Unable to reach Action Firewall',
+    signInWith: 'Sign in with {name}',
+    opening: 'Opening the sign-in page…',
+    useToken: 'Use a token instead',
+    failures: {
+      no_access: 'This account has no rights in this console. Ask your administrator.',
+      second_factor_required: 'This console needs a sign-in with a second factor, such as a code from your phone.',
+      sign_in_unavailable: 'The sign-in does not work at the moment. Try again later or tell your administrator.',
+      too_many_sign_ins: 'Too many people are signing in right now. Try again in a few seconds.',
+      sign_in_cancelled: 'The sign-in was cancelled.',
+      sign_in_failed: 'The sign-in did not work. Please try again.',
+    },
   },
   overview: {
     title: 'Overview',

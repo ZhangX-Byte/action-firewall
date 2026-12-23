@@ -1,11 +1,20 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { api, ApiError, endsSession, getStoredToken, onTokenRefused, setStoredToken } from './api';
-import { useI18n } from './i18n';
+import { api, ApiError, endsSession, onTokenRefused } from './api';
+import { useI18n, type Messages } from './i18n';
+import { getStoredToken, setStoredToken } from './session';
+import { finishSignIn, hasAnswer, noteSignedOut } from './signin';
 import type { MetaResponse } from './types';
+
+// What went wrong with a sign-in, in the words of the sign-in page.
+export function explainSignIn(e: unknown, t: Messages): string {
+  if (!(e instanceof ApiError)) return t.login.unreachable;
+  return (t.login.failures as Record<string, string>)[e.code] || (e.status === 401 ? t.login.refused : e.message);
+}
 
 interface AuthContextValue {
   token: string;
   meta: MetaResponse | null;
+  started: boolean; // it is known whether this tab was signed in already
   loading: boolean;
   error: string;
   login: (token: string) => Promise<void>;
@@ -23,6 +32,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   tRef.current = t;
   const [token, setToken] = useState('');
   const [meta, setMeta] = useState<MetaResponse | null>(null);
+  const [started, setStarted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const sequence = useRef(0);
@@ -41,7 +51,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLoading(true);
     setError('');
     try {
-      let key = mode === 'start' ? getStoredToken() : value.trim();
+      const back = mode === 'start' && hasAnswer();
+      let key = back ? await finishSignIn() : mode === 'start' ? getStoredToken() : value.trim();
       if (mode === 'role') {
         const ws = tenantId || workspaceRef.current || undefined;
         key = (await api.demoSession(value, ws)).token;
@@ -51,7 +62,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         try {
           info = await api.meta(key);
         } catch (e) {
-          if (mode !== 'start' || !(e instanceof ApiError && e.status === 401)) throw e;
+          if (back || mode !== 'start' || !(e instanceof ApiError && e.status === 401)) throw e;
           if (id !== sequence.current) return;
           setStoredToken('');
         }
@@ -72,7 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMeta(info);
     } catch (e) {
       if (id === sequence.current) {
-        setError(e instanceof ApiError ? (e.status === 401 ? tRef.current.login.refused : e.message) : tRef.current.login.unreachable);
+        setError(explainSignIn(e, tRef.current));
         if (e instanceof ApiError && e.status === 401 && mode === 'login') {
           setToken('');
           setStoredToken('');
@@ -80,7 +91,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       }
     } finally {
-      if (id === sequence.current) setLoading(false);
+      if (id === sequence.current) {
+        setLoading(false);
+        setStarted(true);
+      }
     }
   }, []);
 
@@ -113,16 +127,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [connect]);
   const refreshMeta = useCallback(() => login(token), [login, token]);
   const logout = useCallback(() => {
+    if (meta?.approver?.issuer) noteSignedOut();
     sequence.current++;
     setLoading(false);
     setToken('');
     setMeta(null);
     setError('');
     setStoredToken('');
-  }, []);
+  }, [meta]);
 
   return (
-    <AuthContext.Provider value={{ token, meta, loading, error, login, switchDemoRole, switchDemoWorkspace, logout, refreshMeta }}>
+    <AuthContext.Provider value={{ token, meta, started, loading, error, login, switchDemoRole, switchDemoWorkspace, logout, refreshMeta }}>
       {children}
     </AuthContext.Provider>
   );

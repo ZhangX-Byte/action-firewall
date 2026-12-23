@@ -19,7 +19,7 @@ export function explainError(e: unknown, t: Messages, fallback: string, liveUnti
       ? fill(t.errors.credentialLive, { time: formatTime(new Date(liveUntil).toISOString()) })
       : t.errors.credentialLiveSoon;
   }
-  const text = (t.errors as Record<string, string>)[e.code];
+  const text = (t.errors as Record<string, string>)[e.code] || (t.login.failures as Record<string, string>)[e.code];
   if (!text) return e.message;
   const trace = e.body && typeof e.body === 'object' && 'trace_id' in e.body ? ` · ${String(e.body.trace_id)}` : '';
   return `${text} (${e.code}${trace})`;

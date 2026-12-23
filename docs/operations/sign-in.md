@@ -8,6 +8,7 @@ tokens. The rules behind it are in
 - [Set up the identity provider](#set-up-the-identity-provider)
 - [The file](#the-file)
 - [Every key](#every-key)
+- [The sign-in button of the console](#the-sign-in-button-of-the-console)
 - [Move from fixed tokens](#move-from-fixed-tokens)
 - [When somebody leaves](#when-somebody-leaves)
 - [If a sign-in fails](#if-a-sign-in-fails)
@@ -16,11 +17,12 @@ tokens. The rules behind it are in
 
 `ACTION_FIREWALL_OIDC_CONFIG` names a file with the issuers that you trust. A request brings a
 signed token (a JWT) as `Authorization: Bearer ...`, and the gateway checks its signature, issuer, audience and
-times. It keeps no sessions and stores no token.
+times. It keeps no sessions, stores no token and sets no cookie.
 
-- **It does not get the token.** There is no login page of the provider and no redirect. Services get their token
-  from the provider themselves. A person pastes one into the sign-in page of the console, where it
-  stays in this browser tab until it expires.
+- **People** press a button of the console and sign in on the page of the provider, see
+  [The sign-in button of the console](#the-sign-in-button-of-the-console). Without `sign_in` in the file
+  they paste a token.
+- **Services** get their token from the provider themselves.
 - **A token counts for one use.** Tokens of callers and of approvers have different audiences.
   Otherwise an agent could approve its own actions with its own token.
 - **Without the variable nothing changes.** Fixed tokens also go on working next to it.
@@ -68,6 +70,10 @@ issuers:
         finance-lead: {routes: [finance]}
         security: {routes: [security, quarantine]}
         rules: {policy_admin: true}
+    sign_in:
+      name: Example account
+      client_id: action-firewall-console
+      client_secret_env: OIDC_CLIENT_SECRET
 ```
 
 ```sh
@@ -75,7 +81,7 @@ ACTION_FIREWALL_OIDC_CONFIG=/etc/action-firewall/oidc.yaml action-firewall serve
 ```
 
 An unknown key, a key without a value or two issuers that contradict each other stop the start. The message
-names an unknown key or a missing value first. When those are corrected, it names all other mistakes together. The file has no secrets, but whoever can change it can give
+names an unknown key or a missing value first. When those are corrected, it names all other mistakes together. The file has no secrets, only the name of the variable with one, but whoever can change it can give
 themselves every right: protect it like the token maps.
 
 The start does not wait for the provider. If it is down, `serve` runs and refuses its tokens
@@ -102,6 +108,12 @@ until it can read the keys.
 | `approvers.principal_claim` | required | Who approves. The same claim as for callers of this issuer |
 | `approvers.roles_claim` | required | The claim with the roles, a list or one name |
 | `approvers.roles` | required | What each role may do: `routes`, a list or `["*"]`, and `policy_admin`. Somebody without a role that is named here cannot sign in, because every approver can read the actions of the tenant |
+| `sign_in` | none | The button of the console, only in an entry with `approvers` |
+| `sign_in.name` | required | What the button says: "Sign in with ...". Every entry needs its own |
+| `sign_in.client_id` | required | The client of the console at the provider |
+| `sign_in.client_secret_env` | none | The environment variable with the secret of this client. Leave it out for a public client |
+| `sign_in.scopes` | `[openid]` | What the provider needs to issue the claims and a refresh token, often also `offline_access` |
+| `sign_in.token` | `access_token` | `id_token` for providers whose access tokens are not signed tokens of your `audience`. Then `audience` has to be the `client_id` |
 
 **Ids.** Tenants and callers may have letters, digits and `_ . : -`, at most 128 characters, so an e-mail
 address cannot be a caller. An approver may have any 128 visible characters. If an id comes from the
@@ -109,6 +121,35 @@ claim `email`, the token also needs `email_verified: true`. An id that does not 
 
 **One tenant, two issuers.** They share its people: the same id from both is the same person. If
 that is not true in your organization, give each issuer a tenant of its own.
+
+## The sign-in button of the console
+
+1. Create a client for the console at the provider, with the **authorization code flow** and
+   **PKCE** (`S256`). If it has a secret, give it to every process that serves the console, in the
+   variable that `client_secret_env` names. With `docker-compose.yml` this is `OIDC_CLIENT_SECRET`;
+   any other name has to be added to the list there.
+2. Permit exactly one redirect address: that of the console with the path `/sign-in`, for example
+   `https://firewall.example.com/sign-in`. Serve the console with `https`.
+3. The gateway itself talks to the provider: it needs a way to the discovery document, the token endpoint and
+   the keys. Browsers never get the client secret.
+
+What people notice:
+
+- **A sign-in lasts as long as the provider says.** Shortly before a token expires the console gets the next one.
+  Each time the provider decides again, so a closed account or a role that was taken away counts with the next
+  token. If the provider gives no refresh token, people press the button again when the token has expired.
+- **If the provider is down,** those who are signed in go on until their token expires.
+- **After signing out** the console asks the provider for the password again (`prompt=login`), so that
+  the next person at this computer does not act as the last one. The session at the provider itself stays, as do those of
+  other programs.
+- **Tokens stay in the browser tab** (`sessionStorage`) and are gone when it is closed. Another tab needs one
+  click, usually without a password.
+- **A fixed or pasted token** works as before, behind "Use a token instead". Keep one for the day when the
+  provider is down.
+
+To replace the client secret, create a second one at the provider, restart the processes with it, and withdraw the
+first. If the provider keeps only one, nobody can sign in between the two steps, but those who are signed in stay
+until their token expires.
 
 ## Move from fixed tokens
 
@@ -135,7 +176,8 @@ that is not true in your organization, give each issuer a tenant of its own.
 
 ## If a sign-in fails
 
-The answer is always `401` without a reason, so that nobody learns how to do it better. The log has the reason,
+A refused token is always answered with `401` without a reason, so that nobody learns how to do it better. The
+sign-in page says only what a person can do about it. The log has the reason,
 once a minute for each issuer and reason, and nothing from the token:
 
 ```text
@@ -155,4 +197,9 @@ action-firewall refused an OIDC token  issuer=https://login.example.com  reason=
 | `the claim "..." has no configured role` | The person has none of the names below `approvers.roles`. Compare them letter by letter |
 | `the claim "..." is missing or not a list of names` | The mapper of the roles: the claim has to be at the top level of the token |
 | `the claim "..." is missing or cannot be an id` | The claim for the tenant, the person or the agent is not in the token, or has characters that an id must not have, see [Every key](#every-key) |
+| `the issuer has refused it: invalid_grant` | The code was too old or used twice. If it happens always, compare the redirect address |
+| `its token endpoint says invalid_client` (or another code) | `client_id`, the secret, the scopes, and whether the client may use the authorization code flow |
+| `its access_token is not a signed token`, `its answer has no access_token` | Use `sign_in.token: id_token`, or let the provider issue signed access tokens for your audience |
+| `the answer comes from another issuer` | `issuer` has to be equal to the parameter `iss` that the provider sends back |
+| `discovery document: ...` | The document of the provider at `/.well-known/openid-configuration` |
 | `action-firewall cannot read the keys of an OIDC issuer` | The network, the certificate or `jwks_url`. Redirects to another host are not followed |

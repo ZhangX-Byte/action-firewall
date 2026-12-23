@@ -1,4 +1,5 @@
 import { isLive, liveRequest } from './live';
+import { present, type Grant } from './session';
 import type {
   ActivePolicy,
   DelegationView,
@@ -47,35 +48,6 @@ const transport = isLive ? liveRequest : (path: string, init: RequestInit) => fe
   if (e instanceof Error && e.name === 'AbortError') throw e;
   throw new UnreachableError(e instanceof Error ? e.message : String(e));
 });
-let tabToken = '';
-
-const TOKEN_STORAGE_KEY = 'af_console_bearer_token';
-
-export function getStoredToken(): string {
-  if (isLive) return tabToken;
-  try {
-    return sessionStorage.getItem(TOKEN_STORAGE_KEY) || '';
-  } catch {
-    return '';
-  }
-}
-
-export function setStoredToken(token: string): void {
-  if (isLive) {
-    tabToken = token;
-    return;
-  }
-  try {
-    if (token) {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-    } else {
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    }
-  } catch {
-    // ignore storage errors
-  }
-}
-
 // Told when the server refuses the token of a request: it has expired or was withdrawn.
 let refused: (token: string) => void = () => {};
 export function onTokenRefused(fn: (token: string) => void): void {
@@ -85,10 +57,23 @@ export function onTokenRefused(fn: (token: string) => void): void {
 // A late answer to the token of an earlier sign-in must not end the present one.
 export const endsSession = (current: string, used: string): boolean => current !== '' && used === current;
 
+// What an identity provider says about the person is final, everything else may pass.
+const ended = (e: unknown): boolean => e instanceof ApiError && (e.status === 401 || e.status === 403);
+
+async function bearer(token: string): Promise<string> {
+  try {
+    return `Bearer ${await present(token, api.renewSignIn, ended)}`;
+  } catch (e) {
+    if (!ended(e)) throw e;
+    refused(token);
+    throw new ApiError(401, 'unauthorized', { error: 'unauthorized' });
+  }
+}
+
 async function request<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (token) {
-    headers.set('Authorization', `Bearer ${token}`);
+    headers.set('Authorization', await bearer(token));
   }
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -122,6 +107,13 @@ const releasePath = (r: Pick<PolicyRelease, 'tool' | 'release_id'>) =>
   `/api/v1/policies/releases/${encodeURIComponent(r.tool)}/${encodeURIComponent(r.release_id)}`;
 
 export const api = {
+  signIns: () => request<{ providers: string[] }>('/api/v1/sign-in', ''),
+  startSignIn: (body: { provider: string; redirect_uri: string; again: boolean }) =>
+    request<{ url: string; state: string; verifier: string }>('/api/v1/sign-in/start', '', { method: 'POST', body: JSON.stringify(body) }),
+  finishSignIn: (body: { provider: string; code: string; verifier: string; redirect_uri: string; iss: string }) =>
+    request<Grant>('/api/v1/sign-in/finish', '', { method: 'POST', body: JSON.stringify(body) }),
+  renewSignIn: (provider: string, refresh_token: string) =>
+    request<Grant>('/api/v1/sign-in/renew', '', { method: 'POST', body: JSON.stringify({ provider, refresh_token }) }),
   meta: (token: string) => request<MetaResponse>('/api/v1/meta', token),
   stats: (token: string) => request<StatsResponse>('/api/v1/stats', token),
   listIntents: (token: string, params: { state?: string; tool_name?: string; actor_id?: string; limit?: number; offset?: number } = {}) => {
@@ -248,7 +240,7 @@ export const api = {
     if (params.tool) q.set('tool', params.tool);
     if (params.decision) q.set('decision', params.decision);
     const res = await transport(`/api/v1/audit/export?${q.toString()}`, {
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: await bearer(token) },
     });
     if (!res.ok) throw new ApiError(res.status, `Export failed (HTTP ${res.status})`);
     const blob = await res.blob();

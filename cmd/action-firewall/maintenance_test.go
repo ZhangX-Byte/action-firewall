@@ -139,6 +139,7 @@ func TestSignInSettings(t *testing.T) {
 		"demo":          {text: good, demo: true, says: "ACTION_FIREWALL_DEMO_MODE"},
 		"wrong field":   {text: strings.Replace(good, "audience: gateway-callers", "audience: ''", 1), says: "issuers[0].audience"},
 		"unknown field": {text: strings.Replace(good, "audience: gateway-callers", "client_secret: hunter2", 1), says: "client_secret"},
+		"no secret":     {text: strings.TrimRight(good, "\n") + "\n    sign_in: {name: Company, client_id: gateway-approvers, client_secret_env: AF_TEST_CLIENT_SECRET}\n", says: "AF_TEST_CLIENT_SECRET is not set"},
 		"wrong type":    {text: strings.Replace(good, "algorithms: [ES256]", "algorithms: hunter2", 1), says: "line 4"},
 	} {
 		t.Run(name, func(t *testing.T) {

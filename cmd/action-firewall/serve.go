@@ -470,6 +470,7 @@ func newConsole(cfg serverConfig, svc *firewall.Service, ready func(context.Cont
 		Service:       svc,
 		CallerAuth:    callers,
 		ApproverAuth:  approvers,
+		SignIn:        cfg.SignIn,
 		StorageMode:   "mysql",
 		DemoMode:      cfg.DemoMode,
 		Demo:          demoHandler,

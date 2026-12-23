@@ -14,6 +14,7 @@ import (
 	"math"
 	"math/big"
 	"net/http"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -44,6 +45,7 @@ type Options struct {
 	Client *http.Client // for keys and discovery; its CheckRedirect is not used
 	Now    func() time.Time
 	Log    *slog.Logger
+	Getenv func(string) string // for client secrets, default os.Getenv
 }
 
 // Provider checks tokens. It implements identity.Authenticator for callers and
@@ -51,6 +53,8 @@ type Options struct {
 // reason that contains nothing from the token.
 type Provider struct {
 	issuers map[string]*issuer
+	signIns []*signIn
+	signing chan struct{} // the sign-ins that wait for an issuer
 	now     func() time.Time
 	log     *slog.Logger
 
@@ -59,8 +63,9 @@ type Provider struct {
 }
 
 type issuer struct {
-	keys *keySet
-	uses []Issuer
+	keys      *keySet
+	endpoints *endpointCache
+	uses      []Issuer
 }
 
 // New does not talk to an issuer, so that a gateway starts while one is down.
@@ -77,14 +82,27 @@ func New(cfg Config, opts Options) (*Provider, error) {
 	if opts.Log == nil {
 		opts.Log = slog.Default()
 	}
-	p := &Provider{issuers: map[string]*issuer{}, now: opts.Now, log: opts.Log, logged: map[string]time.Time{}}
-	for _, use := range cfg.Issuers {
+	if opts.Getenv == nil {
+		opts.Getenv = os.Getenv
+	}
+	p := &Provider{issuers: map[string]*issuer{}, signing: make(chan struct{}, maxSignIns), now: opts.Now, log: opts.Log, logged: map[string]time.Time{}}
+	for i, use := range cfg.Issuers {
 		is := p.issuers[use.Issuer]
 		if is == nil {
 			is = &issuer{keys: &keySet{issuer: use.Issuer, url: use.JWKSURL, client: opts.Client, now: opts.Now, log: opts.Log}}
+			is.endpoints = &endpointCache{keys: is.keys}
 			p.issuers[use.Issuer] = is
 		}
 		is.uses = append(is.uses, use)
+		if use.SignIn != nil {
+			s := &signIn{SignIn: *use.SignIn, issuer: is, name: use.Issuer, endpoints: is.endpoints}
+			if env := s.ClientSecretEnv; env != "" {
+				if s.secret = opts.Getenv(env); s.secret == "" {
+					return nil, fmt.Errorf("issuers[%d].sign_in.client_secret_env: %s is not set", i, env)
+				}
+			}
+			p.signIns = append(p.signIns, s)
+		}
 	}
 	return p, nil
 }
@@ -185,18 +203,23 @@ func (a approversNextTo) Approvers(tenantID string) ([]identity.ApproverIdentity
 // issuer it was no JWT, for example a wrong static token, and is not logged.
 func (p *Provider) refuse(issuer string, reason error) error {
 	if issuer != "" {
-		id := issuer + " " + reason.Error()
-		p.mu.Lock()
-		quiet := within(p.now(), p.logged[id], logPause)
-		if !quiet {
-			p.logged[id] = wall(p.now())
-		}
-		p.mu.Unlock()
-		if !quiet {
-			p.log.Warn("action-firewall refused an OIDC token", "issuer", issuer, "reason", reason.Error())
-		}
+		p.report(issuer, "action-firewall refused an OIDC token", reason.Error())
 	}
 	return fmt.Errorf("%w: %w", identity.ErrUnauthenticated, reason)
+}
+
+// report logs the same thing once a minute.
+func (p *Provider) report(issuer, message, reason string) {
+	id := issuer + " " + message + " " + reason
+	p.mu.Lock()
+	quiet := within(p.now(), p.logged[id], logPause)
+	if !quiet {
+		p.logged[id] = wall(p.now())
+	}
+	p.mu.Unlock()
+	if !quiet {
+		p.log.Warn(message, "issuer", issuer, "reason", reason)
+	}
 }
 
 // verify checks everything about a token that does not depend on its use.
@@ -259,7 +282,7 @@ func (p *Provider) verify(ctx context.Context, credential string, use func(Issue
 		return none(name, errors.New("the signature is wrong"))
 	}
 	if methods, _ := texts(claims["amr"]); slices.ContainsFunc(cfg.RequiredAMR, func(m string) bool { return !slices.Contains(methods, m) }) {
-		return none(name, errors.New("a required authentication method is missing in amr"))
+		return none(name, ErrMethodMissing)
 	}
 	return cfg, claims, nil
 }

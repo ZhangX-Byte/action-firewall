@@ -144,12 +144,14 @@ func (i *idp) config() Config {
 
 func (i *idp) provider(cfg Config) *Provider {
 	i.t.Helper()
-	p, err := New(cfg, Options{Now: i.now, Client: i.Client(), Log: slog.New(slog.NewTextHandler(lockedWriter{i}, nil))})
+	p, err := New(cfg, Options{Now: i.now, Client: i.Client(), Log: i.logger()})
 	if err != nil {
 		i.t.Fatal(err)
 	}
 	return p
 }
+
+func (i *idp) logger() *slog.Logger { return slog.New(slog.NewTextHandler(lockedWriter{i}, nil)) }
 
 type lockedWriter struct{ i *idp }
 

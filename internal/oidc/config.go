@@ -43,6 +43,7 @@ type Issuer struct {
 	RequiredAMR []string       `yaml:"required_amr"` // a token needs all of them
 	Callers     *Callers       `yaml:"callers"`
 	Approvers   *Approvers     `yaml:"approvers"`
+	SignIn      *SignIn        `yaml:"sign_in"`
 }
 
 type Callers struct {
@@ -140,6 +141,9 @@ func (c Config) Check() error {
 				// Otherwise a caller could approve with the own token.
 				failf("audience: is that of issuers[%d], too; callers and approvers, and every use of one issuer, need their own", j)
 			}
+			if is.SignIn != nil && other.SignIn != nil && is.SignIn.Name == other.SignIn.Name {
+				failf("sign_in.name: is that of issuers[%d], too; nobody could tell the buttons apart", j)
+			}
 			if is.Issuer != other.Issuer {
 				continue
 			}
@@ -199,6 +203,7 @@ func (is Issuer) check(failf func(string, ...any)) {
 			failf("required_amr: %q is not the name of a method", method)
 		}
 	}
+	is.checkSignIn(failf)
 	switch {
 	case (is.Callers == nil) == (is.Approvers == nil):
 		failf("callers: an entry has either callers or approvers; list the issuer twice, with two audiences, for both")

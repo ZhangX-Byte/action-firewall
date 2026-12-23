@@ -51,6 +51,17 @@ export const ko: Messages = {
     tokenNotice: '토큰은 sessionStorage에만 보관되며 로그에 기록되지 않습니다.',
     tokenRequired: 'Bearer Token을 입력해 주세요',
     unreachable: 'Action Firewall에 연결할 수 없습니다',
+    signInWith: '{name}(으)로 로그인',
+    opening: '로그인 페이지를 여는 중…',
+    useToken: '토큰으로 로그인',
+    failures: {
+      no_access: '이 계정에는 이 콘솔의 권한이 없습니다. 관리자에게 문의하세요.',
+      second_factor_required: '이 콘솔은 휴대전화 코드와 같은 2단계 인증이 필요합니다.',
+      sign_in_unavailable: '지금은 로그인할 수 없습니다. 잠시 후 다시 시도하거나 관리자에게 알리세요.',
+      too_many_sign_ins: '로그인하는 사람이 너무 많습니다. 몇 초 후 다시 시도하세요.',
+      sign_in_cancelled: '로그인이 취소되었습니다.',
+      sign_in_failed: '로그인하지 못했습니다. 다시 시도하세요.',
+    },
   },
   overview: {
     title: '개요',

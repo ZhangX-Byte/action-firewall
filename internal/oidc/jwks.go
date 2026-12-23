@@ -130,12 +130,9 @@ func within(now, since time.Time, d time.Duration) bool {
 func (s *keySet) load(ctx context.Context) (map[string]key, int, error) {
 	url := s.url
 	if url == "" {
-		doc, err := s.get(ctx, strings.TrimSuffix(s.issuer, "/")+"/.well-known/openid-configuration")
+		doc, err := s.discover(ctx)
 		if err != nil {
-			return nil, 0, fmt.Errorf("discovery document: %w", err)
-		}
-		if doc["issuer"] != s.issuer {
-			return nil, 0, errors.New("discovery document: is that of another issuer")
+			return nil, 0, err
 		}
 		url, _ = doc["jwks_uri"].(string)
 		if _, err := safeURL(url); err != nil {
@@ -152,6 +149,17 @@ func (s *keySet) load(ctx context.Context) (map[string]key, int, error) {
 	}
 	keys, skipped := parseKeys(list)
 	return keys, skipped, nil
+}
+
+func (s *keySet) discover(ctx context.Context) (map[string]any, error) {
+	doc, err := s.get(ctx, strings.TrimSuffix(s.issuer, "/")+"/.well-known/openid-configuration")
+	if err != nil {
+		return nil, fmt.Errorf("discovery document: %w", err)
+	}
+	if doc["issuer"] != s.issuer {
+		return nil, errors.New("discovery document: is that of another issuer")
+	}
+	return doc, nil
 }
 
 func (s *keySet) get(ctx context.Context, url string) (map[string]any, error) {
