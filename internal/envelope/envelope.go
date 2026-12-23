@@ -407,6 +407,22 @@ func NormalizeJSON(raw []byte) (any, error) {
 	return normalizeValue(value), nil
 }
 
+// CanonicalJSON writes a value for hashing: sorted keys, no spaces, the escapes of
+// encoding/json, and numbers exactly as they are. The order of Go fields is free.
+func CanonicalJSON(v any) ([]byte, error) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return nil, err
+	}
+	var fields any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&fields); err != nil {
+		return nil, err
+	}
+	return json.Marshal(fields)
+}
+
 func normalizeValue(value any) any {
 	switch current := value.(type) {
 	case json.Number:

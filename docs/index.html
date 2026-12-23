@@ -82,8 +82,8 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <a class="release-pill" href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer">
-            <span class="release-ver">v0.3.1</span><span aria-hidden="true">·</span>
-            <span data-i18n="hero.releaseText">Team Governance &amp; SQL/CI Gates</span>
+            <span class="release-ver">v1.0.0</span><span aria-hidden="true">·</span>
+            <span data-i18n="hero.releaseText">Stable formats, OIDC sign-in &amp; a Go SDK</span>
           </a>
           <h1 data-i18n-html="hero.title"><span>Hardcode your happy paths.</span><em>Guard the messy AI writes.</em></h1>
           <p class="hero-sub" data-i18n="hero.desc">Action Firewall sits between AI agents, MCP clients, or CI pipelines and your production write APIs—enforcing trusted identity, authoritative facts, deterministic CEL rules, and non-self (+1) approvals before money or data changes.</p>
@@ -403,14 +403,14 @@
         <p class="lead" data-i18n="cap.lead">No prompt-based guessing. Every control is enforced deterministically in Go with bounded evaluation, database CAS locks, and redacted audit trails.</p>
         <div class="cap-grid">
           <article class="cap-cell">
-            <div class="cap-meta"><svg><use href="#database"/></svg><span>01 / LEXER</span></div>
-            <h3 data-i18n="cap.c1Title">Conservative SQL Lexer</h3>
-            <p data-i18n="cap.c1Desc">Pure-Go, 16 KiB-bounded lexical scanner exposing sql_op, sql_has_where, and sql_multi_stmt to CEL. Fails closed on comment tricks, subquery-only WHERE, SELECT FOR UPDATE, and writable WITH CTEs.</p>
+            <div class="cap-meta"><svg><use href="#database"/></svg><span>01 / SQL</span></div>
+            <h3 data-i18n="cap.c1Title">SQL Gate with a Real Parser</h3>
+            <p data-i18n="cap.c1Desc">A MySQL parser reads every statement before the rules. Second statements, other tables, files and unknown functions are refused, and a rule can allow only statements that name their rows. The browser demo uses a simpler word scanner.</p>
           </article>
           <article class="cap-cell">
             <div class="cap-meta"><svg><use href="#approve"/></svg><span>02 / FOUR-EYES</span></div>
             <h3 data-i18n="cap.c2Title">Four-Eyes (+1) &amp; Multi-Route Approval</h3>
-            <p data-i18n="cap.c2Desc">Enforces disallow_self_approval at the core service layer (403 SELF_APPROVAL_FORBIDDEN before token consumption) with non-blocking PENDING_APPROVAL and multi-route grants.</p>
+            <p data-i18n="cap.c2Desc">Nobody approves an own action, and several routes can need different people. An approver can hand an action over or let a colleague stand in for up to 14 days, and a reminder goes out when an action waits too long.</p>
           </article>
           <article class="cap-cell">
             <div class="cap-meta"><svg><use href="#bell"/></svg><span>03 / NOTIFY</span></div>
@@ -425,12 +425,12 @@
           <article class="cap-cell">
             <div class="cap-meta"><svg><use href="#lock"/></svg><span>05 / EXECUTION</span></div>
             <h3 data-i18n="cap.c5Title">Strict Execution &amp; Concurrency</h3>
-            <p data-i18n="cap.c5Desc">MySQL 8.0+ / 8.4 three-table CAS state machine, cross-restart HMAC idempotency, If-Match 409 conflict handling, strict 2xx/202 parsing, and mandatory evidence references for UNKNOWN timeouts.</p>
+            <p data-i18n="cap.c5Desc">While an action holds its slot in MySQL 8.0+ it is never sent a second time, also when processes crash or an answer is lost. Unknown results are asked for at the downstream, or resolved by a person with evidence.</p>
           </article>
           <article class="cap-cell">
             <div class="cap-meta"><svg><use href="#eye"/></svg><span>06 / AUDIT</span></div>
-            <h3 data-i18n="cap.c6Title">Shadow Mode, Replay Diff &amp; Redacted Audit</h3>
-            <p data-i18n="cap.c6Desc">Run --shadow-mode for zero-write traffic observation, diff policy drafts against historical JSONL fixtures, and export hash-chained, token-redacted JSONL/CSV logs per tenant.</p>
+            <h3 data-i18n="cap.c6Title">Policy Releases &amp; Provable Audit</h3>
+            <p data-i18n="cap.c6Desc">Compare new rules with recent actions, watch them in shadow, let a second person approve them and go back at any time. Hash chains with hourly anchors show whether somebody has changed or shortened the audit log.</p>
           </article>
         </div>
       </div>
@@ -620,7 +620,7 @@ action-firewall demo</code></pre>
             <pre><code>git clone https://github.com/ZhangX-Byte/action-firewall.git
 cd action-firewall
 docker compose up --build</code></pre>
-            <p class="code-foot" data-i18n-html="qs.dockerFoot">Starts MySQL 8.4, auto-applies migrations <code>002</code>–<code>004</code>, and binds the console strictly to <code>127.0.0.1:8080</code>. Stop with <code>docker compose down</code>.</p>
+            <p class="code-foot" data-i18n-html="qs.dockerFoot">Starts MySQL 8.4, auto-applies migrations <code>002</code>–<code>008</code>, and binds the console strictly to <code>127.0.0.1:8080</code>. Stop with <code>docker compose down</code>.</p>
           </div>
 
           <div class="code-tab-panel" id="qs-ci" role="tabpanel" hidden>

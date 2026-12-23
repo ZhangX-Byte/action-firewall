@@ -31,6 +31,8 @@ type Harness struct {
 	// DropUsage deletes every row of the usage ledger, like a cleanup that went too
 	// far.
 	DropUsage func(t *testing.T)
+	// DropIntent deletes an action that has no grants and no attempts, but not its slot.
+	DropIntent func(t *testing.T, it staging.Intent)
 }
 
 // Run executes the contract of ports.Store. open must return an empty
@@ -117,6 +119,7 @@ func Run(t *testing.T, open func(*testing.T) Harness) {
 		})
 	}
 	runUsage(t, open)
+	runOperations(t, open)
 }
 
 // ---------------------------------------------------------------------------
@@ -565,7 +568,7 @@ func testStageExpiresAnOverdueHolder(f fixture) {
 		if res.Replayed || res.Context.KeySeen || res.Intent.State != staging.Approved || !f.slotHeld(res.Intent) {
 			f.Errorf("%s: a new action after the deadline = %+v", d.State, res)
 		}
-		if res.Expired == nil || show(*res.Expired) != show(f.reload(holder)) {
+		if len(res.Expired) != 1 || show(res.Expired[0]) != show(f.reload(holder)) {
 			f.Errorf("%s: the expired holder is not reported: %+v", d.State, res.Expired)
 		}
 		if old := f.reload(holder); old.State != staging.Expired || old.Version != holder.Version+1 || len(f.chain(old.TenantID, old.ActionID)) != 2 {
@@ -688,6 +691,9 @@ func mutations() []mutation {
 		}, staging.Failed, staging.FailureDownstreamRejected, "BECAUSE", false},
 		{"grant the last route", pending, grant, staging.Approved, "", "", true},
 		{"grant one of two routes", twoRoutes, grant, staging.PendingApproval, "", "", true},
+		{"reassign", pending, func(f fixture, ref ports.Ref, _ string, fx ports.EffectsFunc) (staging.Intent, error) {
+			return f.s.ReassignRoute(f.ctx, f.reassignInput(ref, "ops", "bob", "dave", fx))
+		}, staging.PendingApproval, "", "", true},
 		{"deny", pending, func(f fixture, ref ports.Ref, _ string, fx ports.EffectsFunc) (staging.Intent, error) {
 			return f.s.DenyApproval(f.ctx, ports.DenyInput{Ref: ref, DeniedBy: "bob", Now: f.now, Effects: fx})
 		}, staging.Rejected, "", ports.ReasonApprovalRejected, true},

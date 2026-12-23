@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"action-firewall/internal/executor"
+	"action-firewall/internal/keys"
 )
 
 // receipt is the lasting proof of an effect. There is one per idempotency key.
@@ -78,6 +79,20 @@ func (b *Backend) SetClock(now func() time.Time) {
 	b.now = now
 }
 
+// SetCredentialKeys replaces the secrets that credentials are checked with. During a
+// rotation the ring has both, before the gateway signs with the new one.
+func (b *Backend) SetCredentialKeys(ring *keys.Ring) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.credentials = ring
+}
+
+func (b *Backend) credentialKeys() *keys.Ring {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.credentials
+}
+
 func (b *Backend) time() time.Time {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -92,7 +107,7 @@ func (b *Backend) Journal() Journal {
 }
 
 func (b *Backend) handleExecute(w http.ResponseWriter, r *http.Request) {
-	scope, err := executor.VerifyCredential(b.credSecret, r.Header.Get("Authorization"), b.time())
+	scope, err := executor.VerifyCredentialWith(b.credentialKeys(), r.Header, b.time())
 	if err != nil {
 		http.Error(w, "invalid execution credential", http.StatusUnauthorized)
 		return
@@ -226,7 +241,7 @@ func (b *Backend) applyLocked(req executor.HTTPRequestBody, ifMatch string, expi
 
 // handleQuery implements the read-only query of exec/v2.
 func (b *Backend) handleQuery(w http.ResponseWriter, r *http.Request) {
-	scope, err := executor.VerifyQueryCredential(b.credSecret, r.Header.Get("Authorization"), b.time())
+	scope, err := executor.VerifyQueryCredentialWith(b.credentialKeys(), r.Header, b.time())
 	if err != nil {
 		http.Error(w, "invalid query credential", http.StatusUnauthorized)
 		return

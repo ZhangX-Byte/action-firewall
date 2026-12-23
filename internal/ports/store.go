@@ -62,8 +62,9 @@ func ReconcileDelay(queries uint32) (time.Duration, bool) {
 // Rules for every method that changes an action:
 //
 //   - The input is checked with its Validate method first, then against the
-//     columns: ids of workers, executors, attempts, approvers, reviewers and
-//     resolvers are ASCII of at most 128 characters. A bad input returns
+//     columns: ids of workers, executors and attempts are ASCII of at most 128
+//     characters. Those of approvers, reviewers and resolvers are UTF-8 of at most
+//     128 characters without control characters. A bad input returns
 //     ErrInvalidInput and changes nothing.
 //   - Everything happens in one transaction at READ COMMITTED: the row, its
 //     grants and slot, and the Effects built by BuildEffects. Any error, also one
@@ -83,7 +84,9 @@ func ReconcileDelay(queries uint32) (time.Duration, bool) {
 //   - Whenever an action is permitted (it enters APPROVED other than by
 //     ReleaseExpiredLeases), expires_at becomes PermitUntil, next_run_at becomes
 //     Now and claim_count becomes 0.
-//   - Overdue rule: StageIntent (for the slot holder), GrantApproval,
+//   - Whenever a round of approvals starts, round_started_at becomes Now and
+//     escalated_at NULL.
+//   - Overdue rule: StageIntent (for the slot holder), GrantApproval, ReassignRoute,
 //     DenyApproval, CancelIntent, ClaimIntent and BeginExecution do not act on an action whose
 //     expires_at is not after Now. They commit it as EXPIRED like ExpireOverdue
 //     does, with its own effects. All but StageIntent then return the expired row
@@ -107,13 +110,36 @@ func ReconcileDelay(queries uint32) (time.Duration, bool) {
 //     given, because redaction would change what is approved and executed. An
 //     action_payload that no column can hold is ErrInvalidInput.
 //
-// Lock order, for every transaction: idempotency slots in key order, usage rows
-// in primary-key order, intent row, approval_grants, execution_attempts,
-// audit_events, outbox_events. A method that starts from an action therefore
-// reads the immutable idempotency key and UsageKeysOf(intent) without a lock, locks
-// the slot if it needs it, then those usage rows, and only then the intent, whose
-// state it checks again. Usage rows are taken in the order of LockOrder. A change
-// that can neither settle nor release a reservation need not lock them.
+// Lock order, for every transaction:
+//
+//  1. the row of policy_heads of the tool, and under it policy_versions,
+//     policy_releases and policy_activations
+//  2. idempotency_slots in key order (one tenant, keys compared by bytes)
+//  3. usage_ledger rows in the order of LockOrder
+//  4. the intent row
+//  5. approval_reassignments, 6. the row of approval_delegations (shared for an
+//     approval, exclusive for its end), 7. approval_grants, 8. execution_attempts,
+//  9. audit_events, 10. outbox_events
+//
+// RenewCurrentVersion is alone with one row of policy_versions and takes no other lock.
+// CloseAnchor and the verification take their row of audit_jobs first and no intent.
+// PurgeOutbox and PurgeUsage are alone with rows of one table and wait for none.
+//
+// Those that store a decision of a policy (StageIntent, FinishRecheck, BeginExecution
+// and ReevaluateIntent) lock the head FOR SHARE, those of PolicyReleases FOR UPDATE.
+// All others do not touch it. So an activation waits for the decisions that are being
+// stored, and every later one is compared with the new seq. A missing row is created
+// with seq 0 and locked then, because a lock on nothing holds nobody up. It must not be
+// created without looking first: an INSERT locks an existing row exclusively, and all
+// submissions of a tool would take turns.
+//
+// A method that starts from an action reads what never changes without a lock: the tool,
+// the idempotency key and UsageKeysOf(intent). It locks the head and the slots if it
+// needs them, then those usage rows, and only then the intent, whose state it checks
+// again. A change that can neither settle nor release a reservation need not lock
+// usage rows. StageIntent is the only one that may wait for a second intent, if two
+// slots have different holders. It takes them in the order of their action ids. No
+// other transaction holds one intent and waits for another.
 //
 // Batch methods lock intents with SKIP LOCKED and never wait for one while they
 // hold another. They take at most Limit rows. Each row stands alone: one that fails
@@ -135,6 +161,10 @@ type Store interface {
 	Sweeper
 	AuditLog
 	Outbox
+	Governance
+	ApprovalOperations
+	Anchors
+	Retention
 }
 
 // Ref binds a change to the row it was decided on.
@@ -169,6 +199,7 @@ type Stager interface {
 
 	// StageIntent stores a new action in the state its Decide callback chooses:
 	//
+	//  0. Lock the head and compare it with PolicySeq (*PolicyMovedError).
 	//  1. Create the slot row if missing and lock it. Lock the usage rows UsageKeys
 	//     and UsageKeysOf(holder) in one LockOrder; those of UsageKeys are created if
 	//     missing. Then lock the holder. An overdue holder expires (see Store) and no
@@ -188,6 +219,13 @@ type Stager interface {
 	//     point the slot at it, add the amounts of Limits to reserved and store
 	//     Reserved(usage) in reservations, next to the counters. Otherwise nothing is
 	//     reserved and reservations has no limits. Write the effects.
+	//
+	// With a Previous key there are two slots, created and locked in key order, and
+	// everything above goes for both. The slot is held if either is. The holder is the
+	// one that blocks. If both do, which only a wrong order of a rotation can cause, it
+	// is the one that makes this a replay, else that of Intent.IdempotencyKey. If neither
+	// does, Decide gets the one of Intent.IdempotencyKey, or else the other one. An
+	// action that claims takes both slots, and both get KeyID.
 	//
 	// Usage rows stay locked until the end, so submissions that share a principal of
 	// a limit or of a counter take turns: each is told what the one before it did.
@@ -210,6 +248,8 @@ type ReplayQuery struct {
 	ActionHash     string
 	ActorID        string
 	Now            time.Time
+	// PreviousKey is StageInput.Previous.Key.
+	PreviousKey string
 }
 
 type StageInput struct {
@@ -220,18 +260,27 @@ type StageInput struct {
 	// Limits is what the action reserves if it takes its slot, one entry for each
 	// limit of the tool, built by staging.Limit.Reservation at Now. Before is
 	// ignored. Names are unique.
-	Limits  []staging.LimitReservation
-	Now     time.Time
-	Decide  func(staging.DecisionContext) (staging.InitialDecision, error)
-	Effects EffectsFunc
+	Limits []staging.LimitReservation
+	// PolicySeq is release.Head.Seq of the policy that Decide evaluates.
+	PolicySeq uint64
+	// KeyID names the secret that made Intent.IdempotencyKey. It is stored with the
+	// slot, NULL when empty.
+	KeyID string
+	// Previous is what the previous secret gives for the same action. It is empty in a
+	// process with one secret. Otherwise KeyID is required.
+	Previous SlotKey
+	Now      time.Time
+	Decide   func(staging.DecisionContext) (staging.InitialDecision, error)
+	Effects  EffectsFunc
 }
 
 type StageResult struct {
 	Intent   staging.Intent
 	Replayed bool
-	// Expired is the overdue holder if this call expired it. A try that was rolled
-	// back may have called Effects for a holder that this call did not change.
-	Expired *staging.Intent
+	// Expired are the overdue holders that this call expired, at most one per slot. A
+	// try that was rolled back may have called Effects for a holder that this call did
+	// not change.
+	Expired []staging.Intent
 	// Context is what Decide saw. A replay sets only Holder and KeySeen.
 	Context staging.DecisionContext
 }
@@ -261,6 +310,10 @@ type Worker interface {
 	// PENDING_APPROVAL (approval_round + 1, new required_routes, approval_rules and
 	// expires_at), QUARANTINED (new approval_rules) or REJECTED. A non-empty
 	// Evaluation replaces result_payload.
+	//
+	// The head has to be at PolicySeq (*PolicyMovedError). With a NewVersion, which has
+	// to be the current one of the tool (ErrVersionNotCurrent), policy_version changes
+	// to it. Both are checked before Ref and before the overdue rule, and change nothing.
 	FinishRecheck(context.Context, FinishRecheckInput) (staging.Intent, error)
 
 	// BeginExecution commits RECHECKING -> EXECUTING. Only after it returned
@@ -270,6 +323,15 @@ type Worker interface {
 	// required). It verifies under the slot lock that the action holds its
 	// idempotency slot; if not, ErrSlotLost, and nothing changes. A used AttemptID
 	// is ErrInvalidInput.
+	//
+	// PolicySeq and NewVersion are checked and stored as in FinishRecheck. Events of the
+	// attempt then have the new version.
+	//
+	// Slots are the keys that both secrets of the process give for this action. Then
+	// both slots are locked in key order. The one of the stored idempotency key has to
+	// point at the action. The other one may point at it, too. If another action blocks
+	// it that is ErrSlotLost, and if its holder is missing an error. Otherwise it is
+	// free, and the action takes it, created if missing. Both get the KeyID of Slots[0].
 	BeginExecution(context.Context, BeginInput) (staging.Intent, error)
 
 	// SettleExecution stores the answer: EXECUTING -> SUCCEEDED, FAILED with
@@ -322,6 +384,8 @@ type FinishRecheckInput struct {
 	ExpiresAt      time.Time              // PENDING_APPROVAL only: the new approval deadline
 	ApprovalRules  *staging.ApprovalRules // nil keeps the stored rules; required for PENDING_APPROVAL
 	Facts          FactRecord
+	PolicySeq      uint64 // of the engine of this recheck
+	NewVersion     string // of that engine if it does not accept Ref.PolicyVersion, else empty
 	Now            time.Time
 	Effects        EffectsFunc
 }
@@ -334,8 +398,14 @@ type BeginInput struct {
 	Lease      time.Duration // executor timeout + ExecutionLeaseMargin
 	Evaluation json.RawMessage
 	Facts      FactRecord
-	Now        time.Time
-	Effects    EffectsFunc
+	PolicySeq  uint64 // as in FinishRecheckInput
+	NewVersion string // as in FinishRecheckInput
+	// Slots is empty in a process with one secret. With two it has both keys, that of
+	// the current secret first, and one of them is the stored idempotency key. If
+	// neither is, because the definition has changed, it is empty as well.
+	Slots   []SlotKey
+	Now     time.Time
+	Effects EffectsFunc
 }
 
 type SettleInput struct {
@@ -436,9 +506,10 @@ type DeferInput struct {
 // ---------------------------------------------------------------------------
 // People
 
-// Reviewer records decisions of people. Stores do not check who may decide,
-// with one exception: distinct approvers. Everything else, self-approval above
-// all, is checked by the caller on the row that Ref names.
+// Reviewer records decisions of people. Stores do not check who may decide, with
+// these exceptions: distinct approvers, reassigned routes and everything about a
+// delegation. The rest, such as the approval of an own action, is checked by the
+// caller on the row that Ref names.
 type Reviewer interface {
 	// GrantApproval adds one grant for the current round to a PENDING_APPROVAL
 	// action. Once every required route has a grant selected by
@@ -447,15 +518,23 @@ type Reviewer interface {
 	//
 	// Checked in this order: state, then hash, policy version and Round
 	// (ErrGrantMismatch), then Ref.Version, then RouteID (ErrInvalidRoute). If
-	// approval_rules or the input demand distinct approvers, another grant of the round by the
-	// same staging.SamePrincipal is ErrSameApprover. Rules that are stored but
+	// approval_rules or the input demand distinct approvers, another grant of the round that
+	// shares a person with this one (ApprovalGrant.SharesPerson) is ErrSameApprover. Rules that are stored but
 	// unreadable are staging.ErrUnreadableRules; no rules means none. A used token
 	// is ErrTokenReused, a route already granted in this round a conflict. No
 	// error consumes the token.
+	//
+	// If For is set, before the rules: the delegation exists for exactly these two people and
+	// this route (ErrDelegationInvalid), is active at Now (ErrDelegationEnded), and
+	// neither of the two is the requester, whatever the rules say (ErrSelfApproval).
+	// If the route is reassigned, the one whose right is used has to be the assignee
+	// (ErrReassigned). The grant names both people and the delegation.
 	GrantApproval(context.Context, GrantInput) (ApproveResult, error)
 
 	// DenyApproval moves PENDING_APPROVAL to REJECTED with Reason, or
-	// APPROVAL_REJECTED when it is empty.
+	// APPROVAL_REJECTED when it is empty. If For is set, the delegation is checked as in
+	// GrantApproval, for any required route. A reassignment does not matter: whoever may
+	// reject can always stop an action.
 	DenyApproval(context.Context, DenyInput) (staging.Intent, error)
 
 	// CancelIntent moves PENDING_APPROVAL or APPROVED to REJECTED with
@@ -484,6 +563,7 @@ type GrantInput struct {
 	RouteID      string
 	Round        uint32 // of the token; 0 means 1
 	ApprovedBy   string
+	For          ActingFor // if ApprovedBy uses the right of somebody else
 	TokenID      string
 	TokenHash    string
 	TokenExpires time.Time // must be after Now, else staging.ErrInvalidToken
@@ -505,6 +585,7 @@ type ApproveResult struct {
 type DenyInput struct {
 	Ref
 	DeniedBy string
+	For      ActingFor
 	Reason   string
 	Now      time.Time
 	Effects  EffectsFunc

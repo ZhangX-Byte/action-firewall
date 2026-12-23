@@ -16,6 +16,7 @@ import (
 	"action-firewall/internal/executor"
 	"action-firewall/internal/facts"
 	"action-firewall/internal/firewall"
+	"action-firewall/internal/keys"
 	"action-firewall/internal/notify"
 )
 
@@ -34,8 +35,8 @@ type bundleSettings struct {
 	Demo      bool
 	FactToken string
 	Channels  []string // of ACTION_FIREWALL_NOTIFY_CHANNELS
-	// Note receives what is only unusual without a running gateway: a token variable
-	// that is not set and a channel although there are none. nil makes them mistakes.
+	// Note receives what is only unusual without a running gateway: a token or secret
+	// variable that is not set and a channel although there are none. nil makes them mistakes.
 	// It is told about ignored directories, too, which are otherwise logged.
 	Note func(string)
 }
@@ -45,6 +46,24 @@ func (s bundleSettings) token(variable string) string {
 		return s.FactToken
 	}
 	return envOr(variable, "")
+}
+
+// credentialKeys returns the secrets that sign for a bundle with executor.secret_env. Its
+// downstream knows them, so none of them may be a secret of the gateway.
+func (s bundleSettings) credentialKeys(variable string) (*keys.Ring, error) {
+	ring, err := bundle.CredentialKeys(variable, os.Getenv, refusePlaceholder(s.Demo))
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range append([]string{"ACTION_FIREWALL_WEBHOOK_SECRET"}, gatewaySecrets...) {
+		for _, name := range []string{name, name + bundle.PreviousSuffix} {
+			global, err := keys.NewRing([]byte(os.Getenv(name)), nil)
+			if err == nil && ring.Shares(global) { // an invalid one cannot be the same
+				return nil, fmt.Errorf("%s has the value of %s, a secret of the gateway", variable, name)
+			}
+		}
+	}
+	return ring, nil
 }
 
 // loadBundles reads the actions directory and checks everything that can be checked
@@ -64,6 +83,14 @@ func loadBundles(dir string, s bundleSettings) ([]bundle.Bundle, error) {
 				return errors.New("is not set")
 			}
 			return checkFactToken(token, s.Demo)
+		},
+		CheckSecret: func(variable string) error {
+			_, err := s.credentialKeys(variable)
+			if errors.Is(err, bundle.ErrSecretNotSet) && s.Note != nil {
+				s.Note(err.Error())
+				return nil
+			}
+			return err
 		},
 		CheckTimeout: func(d time.Duration) error {
 			return firewall.CheckTiming(d, s.Timing.CredentialTTL, s.Timing.ExecutionWindow, s.Timing.Poll+s.Timing.Sweep)
@@ -107,7 +134,14 @@ func registerBundles(svc *firewall.Service, bundles []bundle.Bundle, s bundleSet
 				provider = demoFacts{provider}
 			}
 		}
-		if err := svc.RegisterBundle(b, provider, bundleExecutor(b.Executor)); err != nil {
+		var credentials *keys.Ring
+		if b.Executor.SecretEnv != "" {
+			var err error
+			if credentials, err = s.credentialKeys(b.Executor.SecretEnv); err != nil {
+				return fmt.Errorf("%s: %w", b.Path, err)
+			}
+		}
+		if err := svc.RegisterBundle(b, provider, bundleExecutor(b.Executor), credentials); err != nil {
 			return fmt.Errorf("%s: %w", b.Path, err)
 		}
 	}
@@ -192,6 +226,9 @@ func runBundle(args []string, out io.Writer) error {
 		}
 		if inspector := b.Engine.Inspector(); inspector != nil {
 			uses = append(uses, inspector.Config().Kind)
+		}
+		if ring, err := settings.credentialKeys(b.Executor.SecretEnv); err == nil {
+			uses = append(uses, "credential key "+ring.Current().ID())
 		}
 		fmt.Fprintf(out, "ok: %s %s in %s (%s; rules: %d, limits: %d, policy: %s)\n",
 			tool.Name, tool.Version, b.Path, strings.Join(uses, ", "), b.Engine.Count(), len(b.Engine.Limits()), b.Engine.Version())

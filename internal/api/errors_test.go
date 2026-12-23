@@ -19,6 +19,7 @@ import (
 	"action-firewall/internal/identity"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/ports"
+	"action-firewall/internal/release"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/memory"
 )
@@ -29,15 +30,40 @@ const (
 	errRequester = "approver-alice-tok-01234567"
 	errStranger  = "caller-mallory-token-012345"
 	errFinance   = "approver-finance-tok-012345"
+	errAdminAnn  = "approver-ann-token-01234567"
+	errAdminBen  = "approver-ben-token-01234567"
 	rawLeak      = "dial tcp 10.0.0.5:3306: user af_app@secret-db.internal"
 )
 
 // faultStore fails the named calls and otherwise behaves like the real store.
 type faultStore struct {
-	*memory.Store
+	firewall.Store
 	create, get, begin, count, search error
 	exported                          int // events of an export before it fails with search
 	chain                             func(afterSeq uint64) ([]audit.Record, error)
+	policy                            error  // of every change of a release or activation
+	replay                            func() // called when a validation reads actions
+}
+
+func (f *faultStore) ChangeRelease(ctx context.Context, in ports.ChangeReleaseInput) (release.Release, error) {
+	if f.policy != nil {
+		return release.Release{}, f.policy
+	}
+	return f.Store.ChangeRelease(ctx, in)
+}
+
+func (f *faultStore) ActivateRelease(ctx context.Context, in ports.ActivateInput) (ports.Activated, error) {
+	if f.policy != nil {
+		return ports.Activated{}, f.policy
+	}
+	return f.Store.ActivateRelease(ctx, in)
+}
+
+func (f *faultStore) GetIntents(ctx context.Context, ids []ports.IntentID) ([]staging.Intent, error) {
+	if f.replay != nil {
+		f.replay()
+	}
+	return f.Store.GetIntents(ctx, ids)
 }
 
 func (f *faultStore) StageIntent(ctx context.Context, in ports.StageInput) (ports.StageResult, error) {
@@ -162,6 +188,8 @@ policies:
 		errReviewer:  {ApproverID: "sec_1", TenantID: "t1", AllowedRoutes: []string{"*"}, CanManage: true},
 		errRequester: {ApproverID: "Alice", TenantID: "t1", AllowedRoutes: []string{"*"}, CanManage: true},
 		errFinance:   {ApproverID: "fin_1", TenantID: "t1", AllowedRoutes: []string{"finance"}},
+		errAdminAnn:  {ApproverID: "ann", TenantID: "t1", PolicyAdmin: true},
+		errAdminBen:  {ApproverID: "ben", TenantID: "t2", PolicyAdmin: true},
 	})
 	if err != nil {
 		t.Fatal(err)

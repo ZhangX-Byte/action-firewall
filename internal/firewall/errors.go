@@ -60,6 +60,8 @@ func ClassifySubmitError(err error) (ErrorKind, string) {
 		return ErrorConflict, "conflict"
 	case errors.Is(err, ports.ErrInvalidInput):
 		return ErrorInvalid, "invalid_input"
+	case errors.Is(err, ErrPolicyUnavailable):
+		return ErrorInternal, "policy_unavailable"
 	default:
 		return ErrorInternal, "temporarily_unavailable"
 	}

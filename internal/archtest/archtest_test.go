@@ -17,7 +17,7 @@ const (
 	root   = "../.."
 )
 
-var core = []string{"staging", "envelope", "policy", "redact", "audit", "facts", "executor", "inspect", "ports", "firewall", "worker", "bundle"}
+var core = []string{"staging", "envelope", "policy", "redact", "audit", "facts", "executor", "inspect", "ports", "firewall", "worker", "bundle", "release", "keys", "oidc", "metrics"}
 
 // forbidden import paths, each with everything below it.
 var forbidden = []string{

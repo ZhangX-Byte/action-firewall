@@ -30,6 +30,7 @@ type compiledRule struct {
 	Rule
 	disallowSelfApproval bool
 	notify               []string
+	ast                  *cel.Ast // for RuleChanges
 	program              cel.Program
 }
 
@@ -54,6 +55,14 @@ func (e *Engine) Definition() envelope.ActionDefinition { return e.definition }
 // submitted to v0.4 carry the v1 version of the same files.
 func (e *Engine) Accepts(version string) bool {
 	return version != "" && (version == e.version || version == e.v1)
+}
+
+// AcceptedVersions are those that Accepts knows, for a store that has to find others.
+func (e *Engine) AcceptedVersions() []string {
+	if e.v1 == "" {
+		return []string{e.version}
+	}
+	return []string{e.version, e.v1}
 }
 
 // Limits returns what the submission has to reserve. The policy denies unless it
@@ -199,6 +208,7 @@ func CompileWith(data []byte, def envelope.ActionDefinition, opts Options) (*Eng
 			Rule:                 r,
 			disallowSelfApproval: disallowSelf,
 			notify:               ruleNotify,
+			ast:                  ast,
 			program:              program,
 		})
 	}
@@ -230,23 +240,13 @@ func versionV2(doc Document, e *Engine) (string, error) {
 	if e.inspector != nil {
 		inspected = &e.inspected
 	}
-	raw, err := json.Marshal(struct {
+	raw, err := envelope.CanonicalJSON(struct {
 		Policy     Document                  `json:"policy"`
 		Definition envelope.ActionDefinition `json:"definition"`
 		Limits     []staging.Limit           `json:"limits,omitempty"`
 		Inspect    *inspect.Config           `json:"inspect,omitempty"`
 	}{doc, e.definition, limits, inspected})
 	if err != nil {
-		return "", err
-	}
-	// Maps are written with sorted keys, so the order of the Go fields is free.
-	var fields any
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	dec.UseNumber()
-	if err := dec.Decode(&fields); err != nil {
-		return "", err
-	}
-	if raw, err = json.Marshal(fields); err != nil {
 		return "", err
 	}
 	sum := sha256.Sum256(raw)

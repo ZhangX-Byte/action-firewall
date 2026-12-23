@@ -26,6 +26,7 @@ import (
 
 	"action-firewall/internal/executor"
 	"action-firewall/internal/facts"
+	"action-firewall/internal/keys"
 )
 
 const (
@@ -92,10 +93,10 @@ type PullRequestTarget struct {
 // Backend serves POST /facts, POST /execute (with If-Match 409 conflict checks),
 // POST /query (exec/v2), and demo control endpoints over HTTP.
 type Backend struct {
-	factToken  string
-	credSecret []byte
+	factToken string
 
 	mu              sync.Mutex
+	credentials     *keys.Ring // nil accepts nobody
 	now             func() time.Time
 	prefix          string
 	engTenant       string
@@ -116,12 +117,17 @@ type Backend struct {
 // New constructs a Backend pre-populated with both isolated demo workspaces.
 func New(factToken string, credSecret []byte) *Backend {
 	b := &Backend{
-		factToken:  factToken,
-		credSecret: append([]byte(nil), credSecret...),
-		now:        time.Now,
+		factToken:   factToken,
+		credentials: singleKey(credSecret),
+		now:         time.Now,
 	}
 	b.Reset()
 	return b
+}
+
+func singleKey(secret []byte) *keys.Ring {
+	ring, _ := keys.NewRing(secret, nil) // nil if the secret is too short
+	return ring
 }
 
 func key(tenantID, id string) string { return tenantID + "\x00" + id }

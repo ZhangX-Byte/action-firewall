@@ -32,7 +32,7 @@ VALUES ('租户甲', ?, 'act_1', 1, ?, ?)`, hash, ts, ts)
 	rows := func() string {
 		t.Helper()
 		var out string
-		if err := db.QueryRow(`SELECT JSON_ARRAY(` + intentColumns + `, (SELECT current_action_id FROM idempotency_slots)) FROM action_intents`).Scan(&out); err != nil {
+		if err := db.QueryRow(`SELECT JSON_ARRAY(` + before008(intentColumns) + `, (SELECT current_action_id FROM idempotency_slots)) FROM action_intents`).Scan(&out); err != nil {
 			t.Fatal(err)
 		}
 		return out

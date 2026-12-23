@@ -89,7 +89,7 @@ func TestStatusOfAManualResolution(t *testing.T) {
 
 func TestTheStatusToolNameIsReserved(t *testing.T) {
 	r := newRig(t, nil, nil, nil)
-	def := r.svc.actions["run_change"].Engine.Definition()
+	def := r.reg().Engine.Definition()
 	def.Tool.Name = StatusToolName
 	engine, err := policy.Compile([]byte(strings.Replace(rigPolicy, "run_change", StatusToolName, 1)), def)
 	if err != nil {
@@ -121,7 +121,7 @@ func TestWaitingAsksLessAndLessOften(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := other.RegisterAction(r.svc.actions["run_change"]); err != nil {
+		if err := other.RegisterAction(r.reg()); err != nil {
 			t.Fatal(err)
 		}
 		req = rigRequest("db2", "10")

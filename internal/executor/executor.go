@@ -6,9 +6,6 @@ package executor
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,6 +70,9 @@ type Request struct {
 	FactSourceVersion string
 	AttemptID         string
 	Credential        string
+	// CredentialKeyID names the secret of the credential. HTTPExecutor sends it next to
+	// the credential, unless it is empty.
+	CredentialKeyID string
 }
 
 // Executor performs the approved business action downstream.
@@ -219,7 +219,7 @@ func (h HTTPExecutor) Execute(ctx context.Context, r Request) (json.RawMessage, 
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", r.IdempotencyKey)
-	req.Header.Set("Authorization", "Bearer "+r.Credential)
+	setCredential(req.Header, r.Credential, r.CredentialKeyID)
 	if r.FactSourceVersion != "" {
 		req.Header.Set("If-Match", r.FactSourceVersion)
 	}
@@ -233,6 +233,9 @@ func (h HTTPExecutor) Execute(ctx context.Context, r Request) (json.RawMessage, 
 		return nil, fmt.Errorf("%w: %v", conn.classify(), err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized {
+		warnRefused(r.Envelope.TrustedContext.TenantID, r.Envelope.ActionID, r.CredentialKeyID)
+	}
 	data, readErr := io.ReadAll(io.LimitReader(res.Body, h.maxBytes()))
 	switch {
 	case res.StatusCode == http.StatusAccepted:
@@ -452,84 +455,4 @@ func hasBusinessFailure(obj map[string]any) bool {
 		}
 	}
 	return false
-}
-
-// ---------------------------------------------------------------------------
-// One-time execution credentials
-
-// Purposes of a credential.
-const (
-	PurposeExecute = "" // as in every credential before v0.4
-	PurposeQuery   = "query"
-)
-
-// CredentialScope binds a credential to exactly one action attempt.
-type CredentialScope struct {
-	TenantID   string             `json:"tenant_id"`
-	ActionID   string             `json:"action_id"`
-	AttemptID  string             `json:"attempt_id"`
-	Tool       string             `json:"tool"`
-	Target     envelope.TargetRef `json:"target"`
-	ActionHash string             `json:"action_hash"`
-	ExpiresAt  time.Time          `json:"exp"`
-	Purpose    string             `json:"purpose,omitempty"`
-}
-
-var ErrInvalidCredential = errors.New("invalid execution credential")
-
-func IssueCredential(secret []byte, scope CredentialScope) (string, error) {
-	if len(secret) < 32 {
-		return "", errors.New("credential HMAC key must have at least 32 bytes")
-	}
-	if scope.Purpose != PurposeExecute && scope.Purpose != PurposeQuery {
-		return "", fmt.Errorf("unknown credential purpose %q", scope.Purpose)
-	}
-	body, err := json.Marshal(scope)
-	if err != nil {
-		return "", err
-	}
-	payload := base64.RawURLEncoding.EncodeToString(body)
-	return payload + "." + credentialMAC(secret, scope.Purpose, payload), nil
-}
-
-// credentialMAC signs a query credential differently, so that downstreams which
-// do not know about purposes refuse it too.
-func credentialMAC(secret []byte, purpose, payload string) string {
-	mac := hmac.New(sha256.New, secret)
-	if purpose != PurposeExecute {
-		_, _ = mac.Write([]byte("action-firewall/credential/" + purpose + "\x00"))
-	}
-	_, _ = mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-}
-
-// VerifyCredential is used by downstream services to check scope and TTL before
-// they act. It never accepts a query credential.
-func VerifyCredential(secret []byte, credential string, now time.Time) (CredentialScope, error) {
-	return verifyCredential(secret, credential, PurposeExecute, now)
-}
-
-// VerifyQueryCredential is the counterpart for the query endpoint. It never
-// accepts a credential that authorizes an execution.
-func VerifyQueryCredential(secret []byte, credential string, now time.Time) (CredentialScope, error) {
-	return verifyCredential(secret, credential, PurposeQuery, now)
-}
-
-func verifyCredential(secret []byte, credential, purpose string, now time.Time) (CredentialScope, error) {
-	payload, signature, ok := strings.Cut(strings.TrimPrefix(credential, "Bearer "), ".")
-	if !ok || len(secret) < 32 {
-		return CredentialScope{}, ErrInvalidCredential
-	}
-	if !hmac.Equal([]byte(signature), []byte(credentialMAC(secret, purpose, payload))) {
-		return CredentialScope{}, ErrInvalidCredential
-	}
-	body, err := base64.RawURLEncoding.DecodeString(payload)
-	if err != nil {
-		return CredentialScope{}, ErrInvalidCredential
-	}
-	var scope CredentialScope
-	if err := json.Unmarshal(body, &scope); err != nil || scope.Purpose != purpose || !now.Before(scope.ExpiresAt) {
-		return CredentialScope{}, ErrInvalidCredential
-	}
-	return scope, nil
 }

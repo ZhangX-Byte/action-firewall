@@ -13,10 +13,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"action-firewall/internal/demobackend"
 	"action-firewall/internal/executor"
 	"action-firewall/internal/firewall"
+	"action-firewall/internal/keys"
 	"action-firewall/internal/storage/memory"
 	"action-firewall/internal/storage/mysqltest"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -63,6 +65,38 @@ func copyActions(t *testing.T, edits ...[3]string) string {
 	return dir
 }
 
+// A bundle with the secret of the gateway hands it to its downstream, which could sign
+// approvals or messages with it then.
+func TestABundleMustNotUseASecretOfTheGateway(t *testing.T) {
+	const other = "6f0c9d1e7a3b4c6d8e2f1a0b9c8d7e6f"
+	dir := copyActions(t, secretOfItsOwn)
+	for _, name := range []string{"ACTION_FIREWALL_IDEMPOTENCY_SECRET", "ACTION_FIREWALL_APPROVAL_SECRET", "ACTION_FIREWALL_CREDENTIAL_SECRET", "ACTION_FIREWALL_WEBHOOK_SECRET"} {
+		for _, global := range []string{name, name + "_PREVIOUS"} {
+			for _, own := range []string{"ORDERS_SECRET", "ORDERS_SECRET_PREVIOUS"} {
+				clearSettings(t)
+				setenv(t, map[string]string{"ORDERS_SECRET": other, own: testWebhookSecret, global: testWebhookSecret})
+				err := run([]string{"bundle", "check", dir}, nil, io.Discard)
+				if err == nil || !strings.Contains(err.Error(), global) || strings.Contains(err.Error(), testWebhookSecret) {
+					t.Errorf("%s = %s: %v", own, global, err)
+				}
+				setenv(t, map[string]string{own: "", global: ""})
+			}
+		}
+	}
+	// serve does the same, and tells the service about the webhook secret.
+	clearSettings(t)
+	setenv(t, map[string]string{"ORDERS_SECRET": testWebhookSecret, "ACTION_FIREWALL_WEBHOOK_SECRET": other, "ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS": testWebhookSecret,
+		"ACTION_FIREWALL_RESULT_WEBHOOK_URL": "https://hooks.internal/x"})
+	_, _, signing, err := loadWebhooks(false)
+	if err != nil || len(signing.Keys()) != 2 {
+		t.Fatal(signing, err)
+	}
+	if _, err := loadBundles(dir, bundleSettings{Demo: false, FactToken: "0123456789abcdef0123", Timing: timing{CredentialTTL: time.Minute, ExecutionWindow: 5 * time.Minute, Poll: time.Second, Sweep: time.Second}}); err == nil ||
+		!strings.Contains(err.Error(), "ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS") {
+		t.Errorf("serve: %v", err)
+	}
+}
+
 func TestBundleCheck(t *testing.T) {
 	const refund = "refund_order/bundle.yaml"
 	notify := [3]string{"refund_order/policy.yaml", "approval_route: finance", "approval_route: finance\n    notify: [ops]"}
@@ -88,6 +122,12 @@ func TestBundleCheck(t *testing.T) {
 		{name: "an unknown channel", edits: [][3]string{notify}, env: map[string]string{"ACTION_FIREWALL_NOTIFY_CHANNELS": `{"dev":{"type":"generic","url":"https://hooks.internal/x"}}`},
 			err: []string{"policy.yaml", `"ops"`}},
 		{name: "a directory without a bundle", edits: [][3]string{{"notes/README.md", "", "about these bundles"}}, out: []string{"note: ", "notes has no bundle.yaml and is ignored", "ok: run_sql"}},
+		{name: "a secret of its own", edits: [][3]string{secretOfItsOwn}, out: []string{"note: ORDERS_SECRET: is not set\n", "ok: refund_order"}},
+		{name: "with that secret", edits: [][3]string{secretOfItsOwn}, env: map[string]string{"ORDERS_SECRET": testWebhookSecret},
+			out: []string{"credential key " + keys.ID([]byte(testWebhookSecret))}},
+		{name: "only the previous one", edits: [][3]string{secretOfItsOwn}, env: map[string]string{"ORDERS_SECRET": "", "ORDERS_SECRET_PREVIOUS": testWebhookSecret},
+			err: []string{refund, "executor.secret_env", "ORDERS_SECRET"}},
+		{name: "a public secret", edits: [][3]string{secretOfItsOwn}, env: map[string]string{"ORDERS_SECRET": "demo-credential-secret-0123456789abcdef"}, err: []string{"placeholder"}},
 		{name: "mistakes in both", edits: [][3]string{{refund, "exec/v2", "exec/v9"}, {"run_sql/bundle.yaml", "sql/mysql", "sql/oracle"}}, err: []string{"exec/v9", "sql/oracle"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,7 +148,7 @@ func TestBundleCheck(t *testing.T) {
 					t.Errorf("%q is missing in: %v", want, err)
 				}
 			}
-			if text := fmt.Sprint(out.String(), err); strings.Contains(text, "127.0.0.1") || strings.Contains(text, "tiny-sk") {
+			if text := fmt.Sprint(out.String(), err); strings.Contains(text, testWebhookSecret) || strings.Contains(text, "127.0.0.1") || strings.Contains(text, "tiny-sk") {
 				t.Errorf("an endpoint or a token is printed: %s", text)
 			}
 		})
@@ -123,11 +163,14 @@ func TestBundleCheck(t *testing.T) {
 	}
 }
 
+var secretOfItsOwn = [3]string{"refund_order/bundle.yaml", "executor:\n", "executor:\n  secret_env: ORDERS_SECRET\n"}
+
 // All of this fails before the database is touched.
 func TestServeChecksItsActionsDirectory(t *testing.T) {
 	good := copyActions(t)
 	bad := copyActions(t, [3]string{"refund_order/bundle.yaml", "exec/v2", "exec/v9"})
 	ownToken := copyActions(t, [3]string{"refund_order/bundle.yaml", "ACTION_FIREWALL_FACT_TOKEN", "ORDERS_TOKEN"}, [3]string{"run_sql/bundle.yaml", "ACTION_FIREWALL_FACT_TOKEN", "ORDERS_TOKEN"})
+	ownSecret := copyActions(t, secretOfItsOwn)
 	withDir := func(dir string) map[string]string { return map[string]string{"ACTION_FIREWALL_ACTIONS_DIR": dir} }
 	for _, tc := range []struct {
 		name string
@@ -140,6 +183,7 @@ func TestServeChecksItsActionsDirectory(t *testing.T) {
 		{"blank", []string{"-actions-dir", " "}, nil, "needs a directory"},
 		{"missing", []string{"-actions-dir", filepath.Join(good, "nowhere")}, nil, "actions directory"},
 		{"a mistake", []string{"-role", "worker"}, withDir(bad), "exec/v9"},
+		{"no secret", nil, map[string]string{"ACTION_FIREWALL_ACTIONS_DIR": ownSecret, "ACTION_FIREWALL_FACT_TOKEN": "0123456789abcdef0123"}, "ORDERS_SECRET: is not set"},
 		{"no token", []string{"-role", "api"}, withDir(good), "ACTION_FIREWALL_FACT_TOKEN: is not set"},
 		{"an endpoint that no bundle uses needs no token", nil, map[string]string{"ACTION_FIREWALL_ACTIONS_DIR": ownToken, "ORDERS_TOKEN": "0123456789abcdef0123",
 			"ACTION_FIREWALL_FACT_ENDPOINT": "https://old.internal/facts"}, "ACTION_FIREWALL_MYSQL_DSN is required"},

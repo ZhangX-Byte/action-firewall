@@ -45,7 +45,7 @@ idempotency: {key_arguments: [amount]}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RegisterBundle(bundle.Bundle{Engine: engine, Access: bundle.Access{Tenants: []string{"acme"}, Callers: []string{"cashier"}}}, nil, exec); err != nil {
+	if err := svc.RegisterBundle(bundle.Bundle{Engine: engine, Access: bundle.Access{Tenants: []string{"acme"}, Callers: []string{"cashier"}}}, nil, exec, nil); err != nil {
 		t.Fatal(err)
 	}
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"time"
@@ -73,7 +74,7 @@ func (s *Service) signRouteToken(intent staging.Intent, routeID string) (string,
 	if err != nil {
 		return "", err
 	}
-	return staging.IssueApprovalToken(s.approvalSecret, staging.ApprovalClaims{
+	return staging.IssueApprovalTokenWith(s.approvals, staging.ApprovalClaims{
 		TokenID:       tokenID,
 		TenantID:      intent.TenantID,
 		ActionID:      intent.ActionID,
@@ -90,7 +91,10 @@ type ApprovalCallback struct {
 	TenantID   string
 	ActionID   string
 	ApprovedBy string
-	Token      string
+	// For is set if ApprovedBy uses the right of somebody else. The caller has checked that
+	// this person still holds the route; the store checks the delegation.
+	For   ports.ActingFor
+	Token string
 	// SeenRound is the approval round whose facts the approver has looked at, if
 	// the client says so. An approval never counts in another round.
 	SeenRound *uint32
@@ -100,16 +104,13 @@ type ApprovalCallback struct {
 // every route is granted the action is APPROVED, and a worker may take it.
 func (s *Service) Approve(ctx context.Context, cb ApprovalCallback) (ports.ApproveResult, error) {
 	now := s.clock()
-	claims, err := staging.VerifyApprovalToken(s.approvalSecret, cb.Token, now)
+	claims, err := staging.VerifyApprovalTokenWith(s.approvals, cb.Token, now)
 	if err == nil && (claims.TenantID != cb.TenantID || claims.ActionID != cb.ActionID) {
 		err = staging.ErrInvalidToken
 	}
 	fingerprint := func(ev audit.Event) audit.Event { return audit.WithTokenFingerprint(ev, claims.TokenID, cb.Token) }
 	if err != nil {
-		s.note(ctx, fingerprint(audit.Event{
-			OccurredAt: now, EventType: "approval.invalid_token",
-			TenantID: cb.TenantID, ActionID: cb.ActionID, ActorID: cb.ApprovedBy,
-		}))
+		s.RefusedToken(ctx, cb, err)
 		return ports.ApproveResult{}, err
 	}
 	var res ports.ApproveResult
@@ -120,21 +121,27 @@ func (s *Service) Approve(ctx context.Context, cb ApprovalCallback) (ports.Appro
 		}
 		// Checked before anything is stored: a refused self-approval must not burn a
 		// token that a teammate can still use.
-		if isRequester(current, cb.ApprovedBy) && s.ownApprovalForbidden(current, claims.RouteID) {
+		lent := cb.For != (ports.ActingFor{})
+		if isRequester(current, cb.ApprovedBy) && (lent || s.ownApprovalForbidden(current, claims.RouteID)) || lent && isRequester(current, cb.For.Person) {
 			res = ports.ApproveResult{Intent: current}
 			return current, ErrSelfApprovalForbidden
+		}
+		reg, err := s.approvable(ctx, current)
+		if err != nil {
+			res = ports.ApproveResult{Intent: current}
+			return current, err
 		}
 		j := s.journal(now)
 		ref := ports.RefOf(current)
 		ref.ActionHash, ref.PolicyVersion = claims.ActionHash, claims.PolicyVersion
 		res, err = s.store.GrantApproval(ctx, ports.GrantInput{
-			Ref: ref, RouteID: claims.RouteID, Round: claims.Round, ApprovedBy: cb.ApprovedBy,
+			Ref: ref, RouteID: claims.RouteID, Round: claims.Round, ApprovedBy: cb.ApprovedBy, For: cb.For,
 			TokenID: claims.TokenID, TokenHash: staging.TokenHash(cb.Token), TokenExpires: claims.ExpiresAt,
-			PermitUntil: now.Add(s.executionWindow), Now: now, DistinctApprovers: s.actions[current.ToolName].DistinctApprovers,
+			PermitUntil: now.Add(s.executionWindow), Now: now, DistinctApprovers: reg.DistinctApprovers,
 			Effects: j.effects(func(after staging.Intent) effect {
-				return effect{events: []audit.Event{fingerprint(s.reviewed(after, "approval.granted", cb.ApprovedBy, now, map[string]any{
+				return effect{events: []audit.Event{fingerprint(s.reviewed(after, "approval.granted", cb.ApprovedBy, now, onBehalf(map[string]any{
 					"route_id": claims.RouteID, "round": max(claims.Round, 1), "fully_approved": after.State == staging.Approved,
-				}))}}
+				}, cb.For)))}}
 			}),
 		})
 		s.committed(ctx, j, err)
@@ -142,10 +149,10 @@ func (s *Service) Approve(ctx context.Context, cb ApprovalCallback) (ports.Appro
 	})
 	if err != nil {
 		if res.Intent.ActionID != "" || !errors.Is(err, ports.ErrNotFound) {
-			ev := s.reviewed(res.Intent, "approval.rejected", cb.ApprovedBy, now, map[string]any{"route_id": claims.RouteID, "error": err.Error()})
+			ev := s.reviewed(res.Intent, "approval.rejected", cb.ApprovedBy, now, onBehalf(map[string]any{"route_id": claims.RouteID, "error": err.Error()}, cb.For))
 			if errors.Is(err, ErrSelfApprovalForbidden) {
 				ev.EventType, ev.Reason = "approval.self_approval_blocked", ErrSelfApprovalForbidden.Error()
-				ev.Details = map[string]any{"route_id": claims.RouteID, "error_code": ErrSelfApprovalForbidden.Error()}
+				ev.Details = onBehalf(map[string]any{"route_id": claims.RouteID, "error_code": ErrSelfApprovalForbidden.Error()}, cb.For)
 			}
 			ev.TenantID, ev.ActionID, ev.PolicyVersion, ev.ActionHash = cb.TenantID, cb.ActionID, claims.PolicyVersion, claims.ActionHash
 			s.note(ctx, fingerprint(ev))
@@ -153,6 +160,49 @@ func (s *Service) Approve(ctx context.Context, cb ApprovalCallback) (ports.Appro
 		return res, err
 	}
 	return res, nil
+}
+
+// RefusedToken records that the token of a callback was refused. A key id that nobody
+// knows here is a warning, since a rotation in the wrong order looks like that.
+func (s *Service) RefusedToken(ctx context.Context, cb ApprovalCallback, cause error) {
+	if errors.Is(cause, staging.ErrUnknownKey) {
+		slog.Warn("action-firewall refused an approval token; check that all processes know the secret with this key id",
+			"tenant_id", cb.TenantID, "action_id", cb.ActionID, "error", cause)
+	}
+	if _, err := s.store.GetIntent(ctx, cb.TenantID, cb.ActionID); errors.Is(err, ports.ErrNotFound) {
+		return
+	}
+	s.note(ctx, audit.WithTokenFingerprint(audit.Event{
+		OccurredAt: s.clock(), EventType: "approval.invalid_token",
+		TenantID: cb.TenantID, ActionID: cb.ActionID, ActorID: cb.ApprovedBy,
+	}, "", cb.Token))
+}
+
+// approvable refuses an approval of an action that has to be evaluated again: it would
+// not count, and people would be asked for it a second time. The action goes first then.
+// The policy is that of now, not of the last poll.
+func (s *Service) approvable(ctx context.Context, it staging.Intent) (ActionRegistration, error) {
+	reg, known, err := s.fresh(ctx, it.ToolName)
+	if err != nil || !known || it.State != staging.PendingApproval || reg.Engine.Accepts(it.PolicyVersion) {
+		return reg, err
+	}
+	if err := s.store.RushReevaluation(ctx, it.TenantID, it.ActionID, it.PolicyVersion, s.clock()); err != nil {
+		return reg, err
+	}
+	return reg, ErrPolicyChanged
+}
+
+// releasable lets only a process with the current version release an action of an older
+// one: the recheck waives nothing then, and every other process has to leave it alone.
+func (s *Service) releasable(ctx context.Context, it staging.Intent) error {
+	reg, known, err := s.fresh(ctx, it.ToolName)
+	if err != nil || !known || it.State != staging.Quarantined {
+		return err
+	}
+	if _, err = s.mayReplace(ctx, reg, it.ToolName, it.PolicyVersion); errors.Is(err, ports.ErrVersionNotCurrent) || errors.Is(err, ports.ErrPolicyMoved) {
+		return ErrPolicyChanged
+	}
+	return err
 }
 
 // ApproveAndExecute records an approval. Once every required route is satisfied
@@ -174,11 +224,16 @@ func (s *Service) ApproveAndExecute(ctx context.Context, cb ApprovalCallback) (S
 
 // Reject marks a PENDING_APPROVAL intent as REJECTED.
 func (s *Service) Reject(ctx context.Context, tenantID, actionID, rejectedBy, reason string) (staging.Intent, error) {
+	return s.RejectFor(ctx, tenantID, actionID, rejectedBy, ports.ActingFor{}, reason)
+}
+
+// RejectFor is Reject by somebody who uses the right of another person.
+func (s *Service) RejectFor(ctx context.Context, tenantID, actionID, rejectedBy string, lent ports.ActingFor, reason string) (staging.Intent, error) {
 	now := s.clock()
 	return s.decide(ctx, tenantID, actionID, func(current staging.Intent) (staging.Intent, error) {
 		j := s.journal(now)
-		after, err := s.store.DenyApproval(ctx, ports.DenyInput{Ref: ports.RefOf(current), DeniedBy: rejectedBy, Reason: redact.Text(reason),
-			Now: now, Effects: j.effects(s.closed("approval.denied", rejectedBy, now, nil))})
+		after, err := s.store.DenyApproval(ctx, ports.DenyInput{Ref: ports.RefOf(current), DeniedBy: rejectedBy, For: lent, Reason: redact.Text(reason),
+			Now: now, Effects: j.effects(s.closed("approval.denied", rejectedBy, now, func(staging.Intent) map[string]any { return onBehalf(nil, lent) }))})
 		s.committed(ctx, j, err)
 		return after, err
 	})
@@ -214,7 +269,7 @@ type QuarantineReview struct {
 //   - Mode "reject" closes it as REJECTED with failure_class = MANUAL_RECONCILED.
 //   - Mode "recheck" permits it. A worker re-fetches authoritative facts and
 //     re-evaluates all rules. Quarantine rules are waived ONLY for this intent's
-//     bound action_hash + policy_version; any deny rule STILL rejects, and a
+//     bound action_hash + policy_version, so none if the policy has changed; any deny rule STILL rejects, and a
 //     required approval is still asked for. The requester may close their own
 //     action but never release it. It waits for the execution like Submit does.
 func (s *Service) ReleaseQuarantine(ctx context.Context, r QuarantineReview) (Submission, error) {
@@ -240,6 +295,11 @@ func (s *Service) ReleaseQuarantine(ctx context.Context, r QuarantineReview) (Su
 		ev.Reason = ErrSelfReviewForbidden.Error()
 		s.note(ctx, ev)
 		return Submission{ActionID: actionID, Intent: current}, ErrSelfReviewForbidden
+	}
+	if release {
+		if err := s.releasable(ctx, current); err != nil {
+			return Submission{ActionID: actionID, Intent: current}, err
+		}
 	}
 	reason := redact.Text(r.Reason)
 	j := s.journal(now)
@@ -365,15 +425,16 @@ func (s *Service) Cancel(ctx context.Context, b identity.Binding, actionID strin
 // that were stored with the action count and those of its bundle now, which the policy
 // version does not cover: the stricter one wins.
 func (s *Service) ownApprovalForbidden(it staging.Intent, routeID string) bool {
-	return s.actions[it.ToolName].forbidsOwnApproval() || selfApprovalForbidden(it, routeID)
+	reg, _ := s.tools.get(it.ToolName)
+	return reg.forbidsOwnApproval() || selfApprovalForbidden(it, routeID)
 }
 
 // standing drops the grants that the approval settings of the tool would refuse now.
 func (r ActionRegistration) standing(it staging.Intent, grants []staging.ApprovalGrant) []staging.ApprovalGrant {
 	var out []staging.ApprovalGrant
 	for _, g := range grants {
-		own := r.forbidsOwnApproval() && isRequester(it, g.ApprovedBy)
-		again := r.DistinctApprovers && slices.ContainsFunc(out, func(o staging.ApprovalGrant) bool { return staging.SamePrincipal(o.ApprovedBy, g.ApprovedBy) })
+		own := (r.forbidsOwnApproval() || g.OnBehalfOf != "") && (isRequester(it, g.ApprovedBy) || isRequester(it, g.OnBehalfOf))
+		again := r.DistinctApprovers && slices.ContainsFunc(out, g.SharesPerson)
 		if !own && !again {
 			out = append(out, g)
 		}

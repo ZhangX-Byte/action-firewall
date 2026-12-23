@@ -24,6 +24,7 @@ const (
 	maxReviewReason  = 256
 	maxEvidenceRef   = 256
 	maxLastError     = 512
+	maxReason        = 512
 	maxSearchText    = 128
 
 	maxFactSnapshotBytes = 16 << 10
@@ -39,6 +40,9 @@ func ReviewReason(text string) string { return clean(text, maxReviewReason) }
 
 // EvidenceRef returns text as stored in action_intents.manual_resolve_evidence_ref.
 func EvidenceRef(text string) string { return clean(text, maxEvidenceRef) }
+
+// Reason returns text as stored with a reassignment, a delegation or a verification.
+func Reason(text string) string { return clean(strings.TrimSpace(text), maxReason) }
 
 // LastError returns text as stored in outbox_events.last_error.
 func LastError(text string) string { return clean(text, maxLastError) }
@@ -146,6 +150,12 @@ func ValidUTF8ID(v string) bool {
 	return true
 }
 
+// ValidPerson reports whether an utf8mb4 column of 128 characters keeps the name of a
+// person, such as an approver, as it is. MySQL would replace invalid UTF-8.
+func ValidPerson(v string) bool {
+	return v != "" && utf8.ValidString(v) && utf8.RuneCountInString(v) <= 128 && !strings.ContainsFunc(v, unicode.IsControl)
+}
+
 // ValidASCII reports whether an ascii column of the given length accepts v.
 func ValidASCII(v string, maxLen int) bool {
 	return len(v) <= maxLen && !strings.ContainsFunc(v, func(r rune) bool { return r > unicode.MaxASCII })
@@ -157,6 +167,14 @@ func CheckPage(limit int) error {
 		return fmt.Errorf("%w: limit must be between 1 and %d", ports.ErrInvalidInput, ports.MaxBatch)
 	}
 	return nil
+}
+
+// ListLimit is the page size of a list for the console.
+func ListLimit(limit int) int {
+	if limit <= 0 {
+		return 50
+	}
+	return min(limit, 200)
 }
 
 // SearchLimit is the page size of an audit search.

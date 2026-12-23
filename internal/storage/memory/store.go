@@ -34,7 +34,7 @@ func cloneIntent(it staging.Intent) staging.Intent {
 	for _, raw := range []*json.RawMessage{&it.ActionPayload, &it.ResultPayload, &it.FactSnapshot, &it.ApprovalRules, &it.Reservations} {
 		*raw = slices.Clone(*raw)
 	}
-	for _, at := range []**time.Time{&it.ApprovedAt, &it.ManualResolvedAt, &it.QuarantineReviewedAt, &it.LeaseUntil, &it.NextRunAt} {
+	for _, at := range []**time.Time{&it.ApprovedAt, &it.ManualResolvedAt, &it.QuarantineReviewedAt, &it.LeaseUntil, &it.NextRunAt, &it.RoundStartedAt, &it.EscalatedAt} {
 		*at = cloneTime(*at)
 	}
 	it.RequiredRoutes = append([]string{}, it.RequiredRoutes...)
@@ -46,6 +46,8 @@ func cloneGrant(g staging.ApprovalGrant) staging.ApprovalGrant { return g }
 type slotEntry struct {
 	actionID   string
 	generation uint64
+	keyID      string
+	updatedAt  time.Time
 }
 
 // Store keeps everything behind one mutex.
@@ -62,6 +64,8 @@ type Store struct {
 	eventIDs    map[string]struct{}
 	messages    map[string]lifecycle.Message
 	usage       map[string]ports.Usage
+	policies    policies
+	operations  operations
 
 	lifecycle.Actions
 }
@@ -89,6 +93,8 @@ func (s *Store) Reset() {
 	s.eventIDs = make(map[string]struct{})
 	s.messages = make(map[string]lifecycle.Message)
 	s.usage = make(map[string]ports.Usage)
+	s.policies = newPolicies()
+	s.operations = newOperations()
 }
 
 func (s *Store) countIntentsLocked(specs []staging.CounterSpec, tenantID, actorID, subjectID, tool string,
@@ -189,18 +195,11 @@ func (s *Store) ListIntents(_ context.Context, f ports.ListIntentsFilter) ([]sta
 		return matched[i].ActionID > matched[j].ActionID
 	})
 	total := int64(len(matched))
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
 	offset := max(f.Offset, 0)
 	if offset >= len(matched) {
 		return []staging.Intent{}, total, nil
 	}
-	end := min(offset+limit, len(matched))
+	end := min(offset+columns.ListLimit(f.Limit), len(matched))
 	return matched[offset:end], total, nil
 }
 

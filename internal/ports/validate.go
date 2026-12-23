@@ -2,9 +2,11 @@ package ports
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"action-firewall/internal/release"
 	"action-firewall/internal/staging"
 )
 
@@ -62,11 +64,32 @@ func (r Ref) check() problem {
 
 func (in ReplayQuery) Validate() error {
 	return firstOf(timed(in.Now), given("TenantID", in.TenantID), given("IdempotencyKey", in.IdempotencyKey),
-		given("ActionHash", in.ActionHash), given("ActorID", in.ActorID))
+		given("ActionHash", in.ActionHash), given("ActorID", in.ActorID),
+		check(in.PreviousKey != in.IdempotencyKey, "both secrets give the same key"))
 }
 
 func (in StageInput) Validate() error {
-	return firstOf(change(in.Now, in.Effects), check(in.Decide != nil, "Decide is required"), in.checkLimits())
+	return firstOf(change(in.Now, in.Effects), check(in.Decide != nil, "Decide is required"), in.checkLimits(),
+		check(in.KeyID == "" || validKeyID(in.KeyID), "malformed KeyID"), in.checkPrevious())
+}
+
+func validKeyID(id string) bool { return id != "" && asciiUpTo(id, 32) }
+
+func (in StageInput) checkPrevious() problem {
+	if in.Previous == (SlotKey{}) {
+		return ""
+	}
+	return checkSlots([]SlotKey{{Key: in.Intent.IdempotencyKey, KeyID: in.KeyID}, in.Previous})
+}
+
+// checkSlots checks the keys of a process with two secrets.
+func checkSlots(slots []SlotKey) problem {
+	for _, s := range slots {
+		if s.Key == "" || !validKeyID(s.KeyID) {
+			return "two secrets need two keys and their ids"
+		}
+	}
+	return check(len(slots) == 2 && slots[0].Key != slots[1].Key && slots[0].KeyID != slots[1].KeyID, "two different keys are required")
 }
 
 // CheckDecision checks what the Decide callback of StageIntent returned. held
@@ -100,7 +123,7 @@ func (in ClaimIntentInput) Validate() error {
 }
 
 func (in FinishRecheckInput) Validate() error {
-	if err := firstOf(in.Ref.check(), change(in.Now, in.Effects)); err != nil {
+	if err := firstOf(in.Ref.check(), change(in.Now, in.Effects), in.Ref.checkNew(in.NewVersion)); err != nil {
 		return err
 	}
 	switch in.To {
@@ -118,7 +141,19 @@ func (in FinishRecheckInput) Validate() error {
 
 func (in BeginInput) Validate() error {
 	return firstOf(in.Ref.check(), change(in.Now, in.Effects), given("WorkerID", in.WorkerID),
-		given("ExecutorID", in.ExecutorID), given("AttemptID", in.AttemptID), lease(in.Lease))
+		given("ExecutorID", in.ExecutorID), given("AttemptID", in.AttemptID), lease(in.Lease), in.Ref.checkNew(in.NewVersion),
+		in.checkSlots())
+}
+
+func (in BeginInput) checkSlots() problem {
+	if len(in.Slots) == 0 {
+		return ""
+	}
+	return checkSlots(in.Slots)
+}
+
+func (r Ref) checkNew(version string) problem {
+	return check(version != r.PolicyVersion, "NewVersion is only for another version than that of Ref")
 }
 
 func (in SettleInput) Validate() error {
@@ -149,7 +184,7 @@ func (in DeferInput) Validate() error {
 }
 
 func (in GrantInput) Validate() error {
-	if err := firstOf(in.Ref.check(), change(in.Now, in.Effects), given("RouteID", in.RouteID), given("ApprovedBy", in.ApprovedBy),
+	if err := firstOf(in.Ref.check(), change(in.Now, in.Effects), given("RouteID", in.RouteID), given("ApprovedBy", in.ApprovedBy), in.For.check(in.ApprovedBy),
 		check(in.TokenID != "" || in.TokenHash != "", "a token id or hash is required"), after("PermitUntil", in.PermitUntil, in.Now)); err != nil {
 		return err
 	}
@@ -160,7 +195,7 @@ func (in GrantInput) Validate() error {
 }
 
 func (in DenyInput) Validate() error {
-	return firstOf(in.Ref.check(), change(in.Now, in.Effects), given("DeniedBy", in.DeniedBy))
+	return firstOf(in.Ref.check(), change(in.Now, in.Effects), given("DeniedBy", in.DeniedBy), in.For.check(in.DeniedBy))
 }
 
 func (in CancelInput) Validate() error { return firstOf(in.Ref.check(), change(in.Now, in.Effects)) }
@@ -184,6 +219,91 @@ func (in ResolveInput) Validate() error {
 }
 
 func (in SweepInput) Validate() error { return firstOf(change(in.Now, in.Effects), batch(in.Limit)) }
+
+func (in OutdatedInput) Validate() error {
+	return firstOf(timed(in.Now), given("ToolName", in.ToolName), batch(in.Limit), after("RetryAt", in.RetryAt, in.Now),
+		check(len(in.Accepted) > 0 && !slices.Contains(in.Accepted, ""), "Accepted versions are required"))
+}
+
+func (in ReevaluateInput) Validate() error {
+	if err := firstOf(in.Ref.check(), change(in.Now, in.Effects), given("NewVersion", in.NewVersion), in.Ref.checkNew(in.NewVersion),
+		check(in.To == staging.PendingApproval || in.RequiredRoutes == nil, "routes belong to PENDING_APPROVAL"),
+		check(in.To == staging.Approved || in.PermitUntil.IsZero(), "PermitUntil belongs to APPROVED"),
+		check(in.To == staging.Rejected || in.ApprovalRules != nil, "ApprovalRules are required")); err != nil {
+		return err
+	}
+	switch in.To {
+	case staging.PendingApproval:
+		return firstOf(check(len(in.RequiredRoutes) > 0, "RequiredRoutes are required"), check(in.FailureReason == "", "a pending action has not failed"))
+	case staging.Approved:
+		return firstOf(after("PermitUntil", in.PermitUntil, in.Now), check(in.FailureReason == "", "a permitted action has not failed"))
+	case staging.Quarantined, staging.Rejected:
+		return firstOf(given("FailureReason", in.FailureReason))
+	}
+	return firstOf(problem("a new evaluation cannot end in " + string(in.To)))
+}
+
+func (in ReturnClaimInput) Validate() error {
+	return firstOf(in.Ref.check(), change(in.Now, in.Effects), after("NextRunAt", in.NextRunAt, in.Now))
+}
+
+func (in CurrentVersionInput) Validate() error {
+	return firstOf(timed(in.Now), given("ToolName", in.ToolName), given("Version", in.Version),
+		check(in.Stale == nil || in.Stale.Version != "" && in.Stale.Version != in.Version, "Stale must be another version"))
+}
+
+func policyChange(tool string, now time.Time, fn PolicyAuditFunc) problem {
+	if p := timed(now); p != "" {
+		return p
+	}
+	if p := given("ToolName", tool); p != "" {
+		return p
+	}
+	return check(fn != nil, "Audit is required")
+}
+
+func (in CreateReleaseInput) Validate() error {
+	return firstOf(policyChange(in.ToolName, in.Now, in.Audit), given("ReleaseID", in.ReleaseID), given("Policy", in.Policy), given("Author", in.Author))
+}
+
+func (in ChangeReleaseInput) Validate() error {
+	return firstOf(policyChange(in.ToolName, in.Now, in.Audit), given("ReleaseID", in.ReleaseID), given("By", in.Change.By),
+		check(in.Change.Do != release.Activate && in.Change.Do != release.Retire, "ActivateRelease activates and retires"))
+}
+
+func (in ActivateInput) Validate() error {
+	return firstOf(policyChange(in.ToolName, in.Now, in.Audit), given("By", in.By))
+}
+
+func (f RecentFilter) Validate() error {
+	return firstOf(given("ToolName", f.ToolName), check(f.Limit > 0 && f.Limit <= MaxRecent, "Limit is out of range"))
+}
+
+func (c ShadowCount) Validate() error {
+	return firstOf(given("ToolName", c.ToolName), given("ReleaseID", c.ReleaseID),
+		check(!c.Hour.IsZero() && c.Hour.Equal(c.Hour.UTC().Truncate(time.Hour)), "a full hour is required"),
+		check(decision(c.Active) && decision(c.Shadow), "unknown decision"), check(c.Evaluations > 0, "nothing was counted"))
+}
+
+func decision(d string) bool {
+	return slices.Contains([]string{"allow", "approve", "quarantine", "deny"}, d)
+}
+
+func (f SlotFilter) Validate() error {
+	return firstOf(batch(f.Limit), check(!f.Newest || f.After == nil, "After is only for the oldest first"))
+}
+
+func (in RekeyInput) Validate() error {
+	for _, s := range in.Slots {
+		if s.TenantID == "" || s.From == "" || s.ActionID == "" {
+			return firstOf("a slot needs a tenant, a key and an action")
+		}
+		if s.Via != "" && (s.To == "" || s.Via == s.From || s.Via == s.To) {
+			return firstOf("Via needs To and must be a third key")
+		}
+	}
+	return firstOf(timed(in.Now), batch(len(in.Slots)), check(validKeyID(in.KeyID), "KeyID is required"))
+}
 
 func (in LeaseSweepInput) Validate() error {
 	if err := in.SweepInput.Validate(); err != nil {

@@ -63,6 +63,9 @@ type Message struct {
 	ConsoleURL             string          `json:"console_url,omitempty"`
 	ShadowMode             bool            `json:"shadow_mode,omitempty"`
 	OccurredAt             time.Time       `json:"occurred_at"`
+	// WaitingSince is set in a reminder that nobody has approved the action yet.
+	WaitingSince *time.Time `json:"waiting_since,omitempty"`
+	ExpiresAt    *time.Time `json:"expires_at,omitempty"` // of the approval, in a reminder
 }
 
 // Registry validates and stores logical channel_id -> ChannelConfig mappings.

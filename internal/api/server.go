@@ -6,6 +6,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -32,7 +33,7 @@ import (
 	"action-firewall/internal/staging"
 )
 
-const Version = "0.5.0"
+const Version = "0.6.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -71,9 +72,12 @@ type FixtureLoader func(name string) ([]byte, error)
 
 // Options configures the HTTP server.
 type Options struct {
-	Service       *firewall.Service
-	CallerAuth    identity.Authenticator
-	ApproverAuth  identity.ApproverAuthenticator
+	Service      *firewall.Service
+	CallerAuth   identity.Authenticator
+	ApproverAuth identity.ApproverAuthenticator
+	// Approvers names the approvers who are not signed in. nil takes ApproverAuth if it is
+	// an identity.Directory too. Without one, names cannot be checked before their use.
+	Approvers     identity.Directory
 	Version       string
 	StorageMode   string // "mysql" (default) or "memory"
 	DemoMode      bool
@@ -100,6 +104,9 @@ func New(opts Options) (*Server, error) {
 	}
 	if opts.ApproverAuth == nil {
 		return nil, errors.New("approver authenticator is required")
+	}
+	if opts.Approvers == nil {
+		opts.Approvers, _ = opts.ApproverAuth.(identity.Directory)
 	}
 	s := &Server{opts: opts, mux: http.NewServeMux()}
 
@@ -136,6 +143,8 @@ func New(opts Options) (*Server, error) {
 	s.mux.Handle("POST /api/v1/intents/{action_id}/resolve-unknown", s.requireApprover(s.handleResolveUnknown))
 	s.mux.Handle("GET /api/v1/policies/active", s.requireApprover(s.handleActivePolicies))
 	s.mux.Handle("POST /api/v1/policies/validate", s.requireApprover(s.handleValidatePolicy))
+	s.mountReleases()
+	s.mountOperations()
 	s.mux.Handle("POST /api/v1/replay", s.requireApprover(s.handleReplay))
 	s.mux.Handle("GET /api/v1/audit", s.requireApprover(s.handleAuditSearch))
 	s.mux.Handle("GET /api/v1/audit/export", s.requireApprover(s.handleAuditExport))
@@ -244,7 +253,12 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"status": "ready", "version": s.version()})
+	ready := map[string]any{"status": "ready", "version": s.version()}
+	// The other tools go on, so the process stays in service.
+	if broken := s.opts.Service.UnavailableTools(); len(broken) > 0 {
+		ready["unavailable_tools"] = broken
+	}
+	writeJSON(w, http.StatusOK, ready)
 }
 
 // ---------------------------------------------------------------------------
@@ -355,7 +369,7 @@ func (s *Server) requireApprover(next approverHandler) http.Handler {
 			return
 		}
 		approver, err := s.opts.ApproverAuth.AuthenticateApprover(r.Context(), cred)
-		if err != nil {
+		if err != nil || approver.ApproverID == "" || !envelope.ValidIdentifier(approver.TenantID) { // the tenant ~installation is nobody's
 			w.Header().Set("WWW-Authenticate", `Bearer realm="action-firewall-console"`)
 			writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
 			return
@@ -455,6 +469,8 @@ type intentSummary struct {
 	QuarantineReviewReason   string          `json:"quarantine_review_reason,omitempty"`
 	QuarantineReviewedAt     *time.Time      `json:"quarantine_reviewed_at,omitempty"`
 	ApprovalRound            uint32          `json:"approval_round"`
+	RoundStartedAt           *time.Time      `json:"round_started_at,omitempty"`
+	EscalatedAt              *time.Time      `json:"escalated_at,omitempty"`
 	ClaimCount               uint32          `json:"claim_count"`
 	ReconcileCount           uint32          `json:"reconcile_count"`
 	NextRunAt                *time.Time      `json:"next_run_at,omitempty"`
@@ -472,6 +488,8 @@ type grantView struct {
 	ActionHash    string    `json:"action_hash"`
 	PolicyVersion string    `json:"policy_version"`
 	ApprovedBy    string    `json:"approved_by"`
+	OnBehalfOf    string    `json:"on_behalf_of,omitempty"`
+	DelegationID  string    `json:"delegation_id,omitempty"`
 	TokenID       string    `json:"token_id,omitempty"`
 	TokenHash     string    `json:"token_hash,omitempty"`
 	ApprovedAt    time.Time `json:"approved_at"`
@@ -520,6 +538,8 @@ func toIntentSummary(it staging.Intent, includePayload bool) intentSummary {
 		QuarantineReviewReason:   it.QuarantineReviewReason,
 		QuarantineReviewedAt:     it.QuarantineReviewedAt,
 		ApprovalRound:            max(it.ApprovalRound, 1),
+		RoundStartedAt:           it.RoundStartedAt,
+		EscalatedAt:              it.EscalatedAt,
 		ClaimCount:               it.ClaimCount,
 		ReconcileCount:           it.ReconcileCount,
 		NextRunAt:                it.NextRunAt,
@@ -588,11 +608,27 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 		writeStoreError(w, r, err)
 		return
 	}
+	assigned, err := s.opts.Service.Store().ListReassignments(r.Context(), approver.TenantID, actionID)
+	if err != nil {
+		writeStoreError(w, r, err)
+		return
+	}
+	who, err := s.reviewer(r.Context(), approver)
+	if err != nil {
+		writeStoreError(w, r, err)
+		return
+	}
+	history := make([]reassignmentView, 0, len(assigned))
+	for _, a := range assigned {
+		history = append(history, toReassignmentView(a))
+	}
+	slices.SortStableFunc(history, func(a, b reassignmentView) int { return cmp.Compare(a.Round, b.Round) })
+	routes := s.opts.Service.RouteReviews(it, grants, assigned, who)
 	gv := make([]grantView, 0, len(grants))
 	for _, g := range grants {
 		gv = append(gv, grantView{
 			RouteID: g.RouteID, Round: max(g.Round, 1), ActionHash: g.ActionHash, PolicyVersion: g.PolicyVersion,
-			ApprovedBy: g.ApprovedBy, TokenID: g.TokenID, TokenHash: g.TokenHash,
+			ApprovedBy: g.ApprovedBy, OnBehalfOf: g.OnBehalfOf, DelegationID: g.DelegationID, TokenID: g.TokenID, TokenHash: g.TokenHash,
 			ApprovedAt: g.ApprovedAt, ExpiresAt: g.ExpiresAt,
 		})
 	}
@@ -613,7 +649,9 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 		"intent":          toIntentSummary(it, true),
 		"approval_grants": gv,
 		"attempts":        av,
-		"manual_actions":  manualActions(approver, it, s.opts.Service.OpenReviews(it, grants, attempts, approver.ApproverID)),
+		"routes":          routeViews(routes),
+		"reassignments":   history,
+		"manual_actions":  manualActions(approver, who, it, routes, s.opts.Service.OpenReviews(it, grants, attempts, approver.ApproverID)),
 	}
 	if len(told.Limits) > 0 {
 		detail["limits"] = told.Limits
@@ -627,14 +665,14 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 // manualActions names what the approver may do now. It is a hint for the console;
 // every endpoint checks again. "resolve_not_applied" is resolve-unknown with the
 // outcome NOT_APPLIED, "close_quarantine" is release-quarantine with mode reject.
-func manualActions(approver identity.ApproverIdentity, it staging.Intent, open firewall.Reviews) []string {
+func manualActions(approver identity.ApproverIdentity, who firewall.Reviewer, it staging.Intent, routes []firewall.RouteReview, open firewall.Reviews) []string {
 	out := []string{}
 	for _, action := range []struct {
 		name string
 		may  bool
 	}{
-		{"approve", slices.ContainsFunc(open.Approve, approver.CanApproveRoute)},
-		{"reject", open.Reject && canReject(approver, it)},
+		{"approve", slices.ContainsFunc(routes, func(r firewall.RouteReview) bool { return r.Own || len(r.Lent) > 0 })},
+		{"reject", open.Reject && (canReject(approver, it) || mayRejectWith(who, it))},
 		{"release_quarantine", open.Release && canReviewQuarantine(approver)},
 		{"close_quarantine", open.Close && canReviewQuarantine(approver)},
 		{"resolve_unknown", open.Resolve && canResolveUnknown(approver)},
@@ -667,12 +705,14 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 		Token   string `json:"token,omitempty"`
 		// The approval_round that the approver was shown.
 		ExpectedRound *uint32 `json:"expected_round,omitempty"`
+		// A delegation whose right is used instead of the own one.
+		DelegationID string `json:"delegation_id,omitempty"`
 	}
 	if err := decodeStrictJSON(r.Body, 16<<10, &body); err != nil || body.RouteID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "route_id is required"})
 		return
 	}
-	if !approver.CanApproveRoute(body.RouteID) {
+	if body.DelegationID == "" && !approver.CanApproveRoute(body.RouteID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error":    "forbidden",
 			"detail":   fmt.Sprintf("approver %q is not authorized for route %q", approver.ApproverID, body.RouteID),
@@ -680,15 +720,22 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 		})
 		return
 	}
+	lent, err := s.actingFor(r.Context(), approver, body.DelegationID, body.RouteID)
+	if err != nil {
+		writeStoreError(w, r, err)
+		return
+	}
 	token := body.Token
 	if token != "" {
 		// Strictly bind external token claims to body.RouteID AND caller RBAC.
 		claims, err := s.opts.Service.VerifyApprovalToken(token, approver.TenantID, actionID)
 		if err != nil {
+			s.opts.Service.RefusedToken(r.Context(), firewall.ApprovalCallback{TenantID: approver.TenantID, ActionID: actionID,
+				ApprovedBy: approver.ApproverID, Token: token}, err)
 			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_approval_token"})
 			return
 		}
-		if claims.RouteID != body.RouteID || !approver.CanApproveRoute(claims.RouteID) {
+		if claims.RouteID != body.RouteID {
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"error":    "forbidden",
 				"detail":   "approval token route does not match requested route or caller permissions",
@@ -697,7 +744,6 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 			return
 		}
 	} else {
-		var err error
 		token, err = s.opts.Service.IssueApprovalToken(r.Context(), approver.TenantID, actionID, body.RouteID)
 		if err != nil {
 			writeStoreError(w, r, err)
@@ -708,6 +754,7 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 		TenantID:   approver.TenantID,
 		ActionID:   actionID,
 		ApprovedBy: approver.ApproverID,
+		For:        lent,
 		Token:      token,
 		SeenRound:  body.ExpectedRound,
 	})
@@ -731,6 +778,8 @@ func (s *Server) handleReject(w http.ResponseWriter, r *http.Request, approver i
 	actionID := r.PathValue("action_id")
 	var body struct {
 		Reason string `json:"reason"`
+		// Needed only by somebody without any of the required routes.
+		DelegationID string `json:"delegation_id,omitempty"`
 	}
 	if err := decodeStrictJSON(r.Body, 16<<10, &body); err != nil || strings.TrimSpace(body.Reason) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "reason is required"})
@@ -742,14 +791,19 @@ func (s *Server) handleReject(w http.ResponseWriter, r *http.Request, approver i
 		writeStoreError(w, r, err)
 		return
 	}
-	if !canReject(approver, current) {
+	lent, err := s.actingFor(r.Context(), approver, body.DelegationID, "")
+	if err != nil {
+		writeStoreError(w, r, err)
+		return
+	}
+	if body.DelegationID == "" && !canReject(approver, current) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error":  "forbidden",
 			"detail": "approver is not authorized to reject this intent's required routes",
 		})
 		return
 	}
-	it, err := s.opts.Service.Reject(r.Context(), approver.TenantID, actionID, approver.ApproverID, redact.Text(strings.TrimSpace(body.Reason)))
+	it, err := s.opts.Service.RejectFor(r.Context(), approver.TenantID, actionID, approver.ApproverID, lent, redact.Text(strings.TrimSpace(body.Reason)))
 	if err != nil {
 		writeStoreError(w, r, err)
 		return
@@ -826,6 +880,18 @@ func (s *Server) handleResolveUnknown(w http.ResponseWriter, r *http.Request, ap
 // ---------------------------------------------------------------------------
 // Policy inspection, validation & replay
 
+// policyView tells where the policy comes from.
+func policyView(item map[string]any, reg firewall.ActionRegistration) {
+	p := reg.Policy()
+	item["source"], item["seq"] = policySource(p.ReleaseID), p.Seq
+	if p.ReleaseID != "" {
+		item["release_id"], item["file_ignored"] = p.ReleaseID, p.FileIgnored
+	}
+	if p.Unavailable != nil { // rules and yaml are those of the file, which decides nothing
+		item["unavailable"] = true
+	}
+}
+
 // bundleView adds what a bundle says to the description of its policy. Endpoints and
 // the names of token variables stay on the server.
 func bundleView(item map[string]any, reg firewall.ActionRegistration, tenantID string) {
@@ -843,7 +909,11 @@ func bundleView(item map[string]any, reg firewall.ActionRegistration, tenantID s
 		return
 	}
 	item["access"] = accessView(b.Access, tenantID)
-	item["approval"] = map[string]any{"distinct_approvers": b.Approval.DistinctApprovers, "allow_self_approval": b.Approval.AllowSelfApproval}
+	approval := map[string]any{"distinct_approvers": b.Approval.DistinctApprovers, "allow_self_approval": b.Approval.AllowSelfApproval}
+	if e := b.Escalation; e.After > 0 {
+		approval["escalate_after"], approval["escalate_notify"] = e.After.String(), e.Notify
+	}
+	item["approval"] = approval
 	item["executor_protocol"] = b.Executor.Protocol
 	if b.Facts != nil {
 		item["facts_protocol"] = b.Facts.Protocol
@@ -886,6 +956,7 @@ func (s *Server) handleActivePolicies(w http.ResponseWriter, _ *http.Request, ap
 			"rules":          reg.Engine.RuleSummaries(),
 			"yaml":           yamlStr,
 		}
+		policyView(item, reg)
 		bundleView(item, reg, approver.TenantID)
 		items = append(items, item)
 	}
@@ -1122,7 +1193,11 @@ func writeSubmitError(w http.ResponseWriter, r *http.Request, traceID string, er
 // trace id lets an operator find it.
 func writeUnavailable(w http.ResponseWriter, r *http.Request, traceID string, err error) {
 	firewall.LogInternalError(r.Method+" "+r.URL.Path, traceID, err)
-	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable", "trace_id": traceID})
+	code := "temporarily_unavailable"
+	if errors.Is(err, firewall.ErrPolicyUnavailable) {
+		code = "policy_unavailable"
+	}
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": code, "trace_id": traceID})
 }
 
 // writeReviewError answers a review that permitted an action or was refused. If the
@@ -1138,12 +1213,21 @@ func writeReviewError(w http.ResponseWriter, r *http.Request, sub firewall.Submi
 
 func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
-	case errors.Is(err, firewall.ErrSelfApprovalForbidden):
+	case errors.Is(err, firewall.ErrSelfApprovalForbidden), errors.Is(err, ports.ErrSelfApproval):
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "SELF_APPROVAL_FORBIDDEN"})
 	case errors.Is(err, firewall.ErrSelfReviewForbidden):
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "SELF_REVIEW_FORBIDDEN"})
 	case errors.Is(err, ports.ErrSameApprover):
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "SAME_APPROVER_FORBIDDEN"})
+	case errors.Is(err, ports.ErrDelegationInvalid):
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "delegation_invalid"})
+	case errors.Is(err, ports.ErrDelegationEnded):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "delegation_ended"})
+	case errors.Is(err, ports.ErrReassigned):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "route_reassigned"})
+	case errors.Is(err, firewall.ErrPolicyChanged):
+		// The action is about to be evaluated again. The page has to be loaded again.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "policy_changed"})
 	case errors.Is(err, ports.ErrCredentialLive):
 		// The request may still be applied. Asking again later helps.
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "execution_may_still_be_applied"})

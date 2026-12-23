@@ -3,7 +3,6 @@ package firewall
 import (
 	"encoding/json"
 	"regexp"
-	"slices"
 	"time"
 
 	"action-firewall/internal/policy"
@@ -85,7 +84,7 @@ func reasonCode(it staging.Intent, eval policy.Result, isEvaluation bool) string
 // Reviews are the decisions that a person could make about an action now, as far
 // as the state and the four-eyes rules are concerned. Roles are up to the caller.
 type Reviews struct {
-	Approve                    []string // routes
+	Approve                    []string // routes, with the own right and unless reassigned; see RouteReviews
 	Reject                     bool
 	Release, Close             bool // a quarantined action
 	Resolve, ResolveNotApplied bool
@@ -100,35 +99,19 @@ func (s *Service) OpenReviews(it staging.Intent, grants []staging.ApprovalGrant,
 		if !now.Before(it.ExpiresAt) {
 			return Reviews{}
 		}
-		return Reviews{Approve: s.openRoutes(it, grants, person, requester), Reject: true}
+		var open []string
+		for _, r := range s.RouteReviews(it, grants, nil, Reviewer{ID: person, Holds: func(string) bool { return true }}) {
+			if r.Own {
+				open = append(open, r.RouteID)
+			}
+		}
+		return Reviews{Approve: open, Reject: true}
 	case staging.Quarantined:
 		return Reviews{Release: !requester, Close: true}
 	case staging.Unknown:
 		return Reviews{Resolve: !requester, ResolveNotApplied: !requester && now.After(s.credentialEnd(it, attempts).Add(ports.CredentialSkew))}
 	}
 	return Reviews{}
-}
-
-func (s *Service) openRoutes(it staging.Intent, grants []staging.ApprovalGrant, person string, requester bool) []string {
-	var rules staging.ApprovalRules
-	if len(it.ApprovalRules) > 0 {
-		var err error
-		if rules, err = staging.ParseApprovalRules(it.ApprovalRules); err != nil {
-			return nil
-		}
-	}
-	current := it.CurrentGrants(grants)
-	if (rules.DistinctApprovers || s.actions[it.ToolName].DistinctApprovers) && slices.ContainsFunc(current, func(g staging.ApprovalGrant) bool { return staging.SamePrincipal(g.ApprovedBy, person) }) {
-		return nil
-	}
-	var open []string
-	for _, route := range it.RequiredRoutes {
-		granted := slices.ContainsFunc(current, func(g staging.ApprovalGrant) bool { return g.RouteID == route })
-		if !granted && !(requester && s.ownApprovalForbidden(it, route)) {
-			open = append(open, route)
-		}
-	}
-	return open
 }
 
 // credentialEnd is when the downstream stops accepting the last request.

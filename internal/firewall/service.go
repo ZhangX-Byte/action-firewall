@@ -7,10 +7,17 @@
 //
 //	submit.go     validate, evaluate, commit
 //	bundle.go     what a bundle adds: access, limits, settings per tool
+//	live.go       which policy a tool uses, and how activations reach a process
+//	operations.go escalation, reassignment and delegation of approvals
+//	meter.go      what is counted
+//	releases.go   what people do with policy releases
+//	shadow.go     evaluations of a release that decides nothing yet
+//	slots.go      idempotency slots and the rotation of their secret
 //	engine.go     claim, recheck, begin, send, settle
 //	review.go     approvals, quarantine, cancellation, manual resolution
 //	reconcile.go  ask the downstream about unknown results
 //	recovery.go   act on passed deadlines
+//	reevaluate.go evaluate actions again that wait for approval under an old policy
 //	outbox.go     messages to people and other systems
 //	journal.go    audit events and what follows a commit
 //	wait.go       callers that wait for a worker
@@ -21,14 +28,13 @@
 package firewall
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"action-firewall/internal/audit"
@@ -37,9 +43,11 @@ import (
 	"action-firewall/internal/executor"
 	"action-firewall/internal/facts"
 	"action-firewall/internal/identity"
+	"action-firewall/internal/keys"
 	"action-firewall/internal/notify"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/ports"
+	"action-firewall/internal/release"
 	"action-firewall/internal/staging"
 )
 
@@ -60,6 +68,15 @@ type ActionRegistration struct {
 	// facts, approval settings. nil means as in v0.4, which includes that everybody has
 	// access. Only RegisterBundle sets it.
 	bundle *bundle.Bundle
+	// credentials are the keys of this tool. nil means those of the service.
+	credentials *keys.Ring
+
+	// The rest is set by load, see Policy.
+	seq         uint64
+	releaseID   string
+	fileIgnored bool
+	broken      error
+	shadow      *shadowRelease
 }
 
 type AuditErrorHandler func(audit.Event, error)
@@ -72,6 +89,13 @@ type Config struct {
 	IdempotencySecret []byte
 	ApprovalSecret    []byte
 	CredentialSecret  []byte
+	// The secrets that are being replaced (ADR 0001 section 11). Usually empty.
+	PreviousIdempotencySecret []byte
+	PreviousApprovalSecret    []byte
+	PreviousCredentialSecret  []byte
+	// WebhookKeys sign the messages of ApprovalWebhook and ResultWebhook. The service
+	// does not use them: it makes sure that no bundle gets one of them.
+	WebhookKeys *keys.Ring
 	// ExecutorID names this deployment in audit events and stored rows. It must be
 	// ASCII and at most 100 characters long.
 	ExecutorID         string
@@ -90,6 +114,10 @@ type Config struct {
 	// Queued leaves execution, reconciliation and messages to a worker, see
 	// package worker. Otherwise calls process the action they permitted themselves.
 	Queued bool
+	// WithoutWorker says that no worker runs in this process. Its policy versions never
+	// become the current ones then (ADR 0001 section 11): the process could not evaluate
+	// waiting actions again, and would keep the workers of other versions from it.
+	WithoutWorker bool
 	// SyncWait is how long a call waits in queued mode for a worker to finish the
 	// action. Default 30s; negative means not at all.
 	SyncWait time.Duration
@@ -104,6 +132,8 @@ type Config struct {
 	ResultWebhook   Sender
 	ChannelNotifier *notify.Dispatcher
 
+	// Meter counts for a monitoring system. nil counts nothing.
+	Meter        Meter
 	OnAuditError AuditErrorHandler
 	Now          func() time.Time
 }
@@ -111,9 +141,10 @@ type Config struct {
 type Service struct {
 	store              Store
 	audit              audit.Sink
-	idempotencySecret  []byte
-	approvalSecret     []byte
-	credentialSecret   []byte
+	idempotency        *keys.Ring
+	approvals          *keys.Ring
+	credentials        *keys.Ring
+	webhooks           *keys.Ring // nil without a webhook secret
 	executorID         string
 	workerID           string // owner of the leases of this process
 	requestTTL         time.Duration
@@ -124,12 +155,14 @@ type Service struct {
 	factMaxAge         time.Duration
 	shadowMode         bool
 	queued             bool
+	withoutWorker      bool
 	syncWait           time.Duration
 	approvalHook       ApprovalHook
 	notifier           Notifier
 	approvalWebhook    Sender
 	resultWebhook      Sender
 	channelNotifier    *notify.Dispatcher
+	meter              Meter
 	onAuditError       AuditErrorHandler
 	now                func() time.Time
 	running            inflight
@@ -137,8 +170,13 @@ type Service struct {
 	actionsDue         chan struct{}
 	messagesDue        chan struct{}
 
-	order   []string
-	actions map[string]ActionRegistration
+	tools   registry
+	shadows shadows
+
+	reevaluators int           // reevaluateWorkers; the random walk needs one
+	turn         atomic.Int64  // see Reevaluate
+	validating   chan struct{} // one validation at a time
+	replayBudget time.Duration // release.ReplayBudget
 
 	statsMu      sync.Mutex
 	evalByTenant map[string]*tenantEvalStats
@@ -168,23 +206,25 @@ func New(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(cfg.IdempotencySecret) < 32 {
-		return nil, errors.New("idempotency HMAC key must have at least 32 bytes")
-	}
-	approvalSecret, err := subkey(cfg.ApprovalSecret, cfg.IdempotencySecret, "action-firewall/approval-v1")
+	idempotency, err := keys.NewRing(cfg.IdempotencySecret, cfg.PreviousIdempotencySecret)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("idempotency secret: %w", err)
 	}
-	credentialSecret, err := subkey(cfg.CredentialSecret, cfg.IdempotencySecret, "action-firewall/credential-v1")
+	approvals, err := keys.Resolve(cfg.ApprovalSecret, cfg.PreviousApprovalSecret, idempotency, "action-firewall/approval-v1")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("approval secret: %w", err)
+	}
+	credentials, err := keys.Resolve(cfg.CredentialSecret, cfg.PreviousCredentialSecret, idempotency, "action-firewall/credential-v1")
+	if err != nil {
+		return nil, fmt.Errorf("credential secret: %w", err)
 	}
 	s := &Service{
 		store:              cfg.Store,
 		audit:              cfg.Audit,
-		idempotencySecret:  append([]byte(nil), cfg.IdempotencySecret...),
-		approvalSecret:     approvalSecret,
-		credentialSecret:   credentialSecret,
+		idempotency:        idempotency,
+		approvals:          approvals,
+		credentials:        credentials,
+		webhooks:           cfg.WebhookKeys,
 		executorID:         executorID,
 		workerID:           workerID[:len(workerID)-16],
 		requestTTL:         positiveOr(cfg.RequestTTL, 30*time.Second),
@@ -195,21 +235,30 @@ func New(cfg Config) (*Service, error) {
 		factMaxAge:         cfg.FactMaxAge,
 		shadowMode:         cfg.ShadowMode,
 		queued:             cfg.Queued,
+		withoutWorker:      cfg.WithoutWorker,
 		syncWait:           cfg.SyncWait,
 		approvalHook:       cfg.ApprovalHook,
 		notifier:           cfg.Notifier,
 		approvalWebhook:    cfg.ApprovalWebhook,
 		resultWebhook:      cfg.ResultWebhook,
 		channelNotifier:    cfg.ChannelNotifier,
+		meter:              cfg.Meter,
 		onAuditError:       cfg.OnAuditError,
 		now:                cfg.Now,
 		actionsDue:         make(chan struct{}, 1),
 		messagesDue:        make(chan struct{}, 1),
-		actions:            make(map[string]ActionRegistration),
+		tools:              registry{tools: map[string]*tool{}},
+		shadows:            shadows{jobs: make(chan shadowJob, shadowQueue), counts: map[ports.ShadowCount]uint64{}},
+		reevaluators:       reevaluateWorkers,
+		validating:         make(chan struct{}, 1),
+		replayBudget:       release.ReplayBudget,
 		evalByTenant:       make(map[string]*tenantEvalStats),
 	}
 	if s.syncWait == 0 {
 		s.syncWait = defaultSyncWait
+	}
+	if s.meter == nil {
+		s.meter = NopMeter{}
 	}
 	if s.onAuditError == nil {
 		s.onAuditError = func(ev audit.Event, err error) {
@@ -241,29 +290,49 @@ func (s *Service) RegisterAction(reg ActionRegistration) error {
 	if name == StatusToolName {
 		return fmt.Errorf("tool name %q is reserved", name)
 	}
-	old, exists := s.actions[name]
-	if exists && old.bundle != nil && reg.bundle == nil {
+	if old, exists := s.tools.get(name); exists && old.bundle != nil && reg.bundle == nil {
 		return fmt.Errorf("tool %q belongs to a bundle", name) // it would lose its access list
 	}
-	if !exists {
-		s.order = append(s.order, name)
-	}
-	s.actions[name] = reg
+	// It may be a copy of a registration in use.
+	reg.seq, reg.releaseID, reg.fileIgnored, reg.broken, reg.shadow = 0, "", false, nil, nil
+	s.tools.put(name, reg)
 	return nil
 }
 
 func (s *Service) Definitions() []envelope.ActionDefinition {
-	out := make([]envelope.ActionDefinition, 0, len(s.order))
-	for _, name := range s.order {
-		out = append(out, s.actions[name].Engine.Definition())
+	all := s.tools.all()
+	out := make([]envelope.ActionDefinition, 0, len(all))
+	for _, reg := range all {
+		out = append(out, reg.Engine.Definition())
 	}
 	return out
 }
 
-// Registration returns the registered action configuration for a tool.
+// Registration returns what a tool works with now.
 func (s *Service) Registration(toolName string) (ActionRegistration, bool) {
-	reg, ok := s.actions[toolName]
-	return reg, ok
+	return s.tools.get(toolName)
+}
+
+// KeyIDs names the secrets in use, the current one of each kind first.
+func (s *Service) KeyIDs() map[string][]string {
+	out := map[string][]string{}
+	add := func(kind string, ring *keys.Ring) {
+		for _, k := range ring.Keys() {
+			out[kind] = append(out[kind], k.ID())
+		}
+	}
+	add("idempotency", s.idempotency)
+	add("approval", s.approvals)
+	add("credential", s.credentials)
+	if s.webhooks != nil {
+		add("webhook", s.webhooks)
+	}
+	for _, reg := range s.tools.all() {
+		if reg.credentials != nil {
+			add("credential of "+reg.Engine.Definition().Tool.Name, reg.credentials)
+		}
+	}
+	return out
 }
 
 // EvalStats summarizes recent in-process policy evaluation metrics.
@@ -341,7 +410,7 @@ func (s *Service) EvalStats(tenantID string) EvalStats {
 // VerifyApprovalToken verifies signature, TTL, tenant, and action bindings,
 // returning the embedded claims so callers can enforce route-level RBAC.
 func (s *Service) VerifyApprovalToken(token, tenantID, actionID string) (staging.ApprovalClaims, error) {
-	claims, err := staging.VerifyApprovalToken(s.approvalSecret, token, s.now().UTC())
+	claims, err := staging.VerifyApprovalTokenWith(s.approvals, token, s.now().UTC())
 	if err != nil {
 		return staging.ApprovalClaims{}, err
 	}
@@ -357,6 +426,9 @@ func (s *Service) Store() Store { return s.store }
 
 // clock is the time that stores keep, UTC in microseconds.
 func (s *Service) clock() time.Time { return s.now().UTC().Truncate(time.Microsecond) }
+
+// Now is the clock that decides about deadlines and delegations.
+func (s *Service) Now() time.Time { return s.clock() }
 
 // ShadowMode reports whether the service is running in passive observation
 // mode where downstream executors are never invoked.
@@ -388,18 +460,6 @@ func principalID(p *envelope.Principal) string {
 		return ""
 	}
 	return p.ID
-}
-
-func subkey(explicit, master []byte, label string) ([]byte, error) {
-	if len(explicit) > 0 {
-		if len(explicit) < 32 {
-			return nil, fmt.Errorf("%s key must have at least 32 bytes", label)
-		}
-		return append([]byte(nil), explicit...), nil
-	}
-	mac := hmac.New(sha256.New, master)
-	_, _ = mac.Write([]byte(label))
-	return mac.Sum(nil), nil
 }
 
 func nonEmpty(v, fallback string) string {

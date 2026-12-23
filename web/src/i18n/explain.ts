@@ -23,3 +23,12 @@ export function explainError(e: unknown, t: Messages, fallback: string, liveUnti
   const trace = e.body && typeof e.body === 'object' && 'trace_id' in e.body ? ` · ${String(e.body.trace_id)}` : '';
   return `${text} (${e.code}${trace})`;
 }
+
+// The same codes mean something else for a release than for an action.
+export function explainReleaseError(e: unknown, t: Messages, fallback: string): string {
+  if (!(e instanceof ApiError)) return e instanceof Error && e.message ? e.message : fallback;
+  const text = (t.releases.errors as Record<string, string>)[e.code];
+  if (!text) return explainError(e, t, fallback);
+  const trace = e.body && typeof e.body === 'object' && 'trace_id' in e.body ? ` · ${String(e.body.trace_id)}` : '';
+  return `${text} (${e.code}${trace})`;
+}

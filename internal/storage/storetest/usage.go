@@ -337,8 +337,8 @@ func testUsageOfAnOverdueHolder(f fixture) {
 			f.wantSums(name+", old", holder, old, 100, 0)
 			f.wantSums(name+", new", res.Intent, fresh, 9, 0)
 		}
-		if res.Expired == nil || res.Context.Usage[fresh.Name] != told {
-			f.Errorf("%s: expired %v, told %v, want %d", name, res.Expired != nil, res.Context.Usage, told)
+		if len(res.Expired) != 1 || res.Context.Usage[fresh.Name] != told {
+			f.Errorf("%s: expired %v, told %v, want %d", name, len(res.Expired), res.Context.Usage, told)
 		}
 		must(f.s.CancelIntent(f.ctx, ports.CancelInput{Ref: ports.RefOf(res.Intent), Now: late.now, Effects: note}))(f.T)
 	}

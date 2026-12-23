@@ -38,7 +38,7 @@ func (s *Service) Reconcile(ctx context.Context, r ports.Reconciliation) error {
 		// Earlier claimers died before they could say so.
 		return s.postpone(ctx, it, executor.QueryResult{Reason: "QUERY_BUDGET_EXHAUSTED"}, false, true)
 	}
-	reg, known := s.actions[it.ToolName]
+	reg, known := s.tools.get(it.ToolName)
 	if !known {
 		return s.postpone(ctx, it, executor.QueryResult{Reason: "UNKNOWN_TOOL"}, false, false)
 	}
@@ -52,14 +52,14 @@ func (s *Service) Reconcile(ctx context.Context, r ports.Reconciliation) error {
 	asked := s.clock()
 	scope := s.credentialScope(it, env, asked.Add(s.credentialTTL))
 	scope.Purpose = executor.PurposeQuery
-	cred, err := executor.IssueCredential(s.credentialSecret, scope)
+	cred, keyID, err := executor.IssueCredentialWith(s.credentialsOf(reg), scope)
 	if err != nil {
 		return s.postpone(ctx, it, executor.QueryResult{Reason: "CREDENTIAL_UNAVAILABLE"}, false, false)
 	}
 	queryCtx, cancel := detached(ctx, queryTimeout)
 	answer := executor.RunQuery(queryCtx, querier, executor.QueryRequest{
 		TenantID: it.TenantID, ActionID: it.ActionID, AttemptID: it.ExecutionAttemptID,
-		IdempotencyKey: it.IdempotencyKey, ActionHash: it.ActionHash, Credential: cred,
+		IdempotencyKey: it.IdempotencyKey, ActionHash: it.ActionHash, Credential: cred, CredentialKeyID: keyID,
 	})
 	cancel()
 

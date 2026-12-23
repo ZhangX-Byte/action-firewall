@@ -57,19 +57,19 @@ func testStageIsOneTransaction(f fixture) {
 }
 
 func testMalformedIdsAreInvalidInput(f fixture) {
-	const bad = "审批人"
+	const bad, control = "审批人", "bob\x00"
 	unknown := f.unknown()
 	pending, waiting, quarantined := f.stage(ask("ops")), f.stage(f.allow()), f.stage(quarantine())
-	grant := f.grantInput(ports.RefOf(pending), "ops", bad, note)
+	grant := f.grantInput(ports.RefOf(pending), "ops", control, note)
 	grantToken := f.grantInput(ports.RefOf(pending), "ops", "bob", note)
 	grantToken.TokenHash = "short"
 	claim := f.claimInput(1)
 	claim.WorkerID = bad
 	review := f.quarantineInput(ports.RefOf(quarantined), note)
-	review.ReviewedBy = bad
+	review.ReviewedBy = strings.Repeat("审", 129)
 
 	resolve := f.resolveInput(ports.RefOf(unknown), ports.ResolvedFailed, note)
-	resolve.ResolvedBy = bad
+	resolve.ResolvedBy = "bob\xff"
 
 	claimed := must(f.s.ClaimNext(f.ctx, f.claimInput(1)))(f.T)[0]
 	badFacts, sameAttempt := f.beginInput(ports.RefOf(claimed), note), f.beginInput(ports.RefOf(claimed), note)

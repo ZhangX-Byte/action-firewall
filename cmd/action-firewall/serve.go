@@ -31,8 +31,12 @@ import (
 	"action-firewall/internal/facts"
 	"action-firewall/internal/firewall"
 	"action-firewall/internal/identity"
+	"action-firewall/internal/keys"
+	"action-firewall/internal/metrics"
 	"action-firewall/internal/notify"
+	"action-firewall/internal/oidc"
 	"action-firewall/internal/policy"
+	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/mysql"
 	"action-firewall/internal/webui"
@@ -62,19 +66,21 @@ type serverConfig struct {
 	NotifyChannels   map[string]notify.ChannelConfig
 	DemoBackendURL   string
 	AllowedOrigin    string
-	IdemSecret       []byte
-	ApprovalSecret   []byte
-	CredentialSecret []byte
+	IdemSecret       secret
+	ApprovalSecret   secret
+	CredentialSecret secret
+	WebhookKeys      *keys.Ring // nil without a webhook
+	AllowOrphans     bool       // ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS
 	CallerTokens     map[string]identity.Binding
 	ApproverTokens   map[string]identity.ApproverIdentity
+	SignIn           *oidc.Provider // nil without OIDC
+	Maintenance      maintenance
 }
 
 func runServe(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := flags.String("addr", envOr("PORT", ":8080"), "HTTP listen address")
-	defPath := flags.String("definition", envOr("ACTION_FIREWALL_DEFINITION_PATH", "examples/refund-demo/action-definition.yaml"), "action definition YAML")
-	polPath := flags.String("policy", envOr("ACTION_FIREWALL_POLICY_PATH", "policies/refund.yaml"), "policy YAML")
-	actionsFlag := flags.String("actions-dir", os.Getenv("ACTION_FIREWALL_ACTIONS_DIR"), "directory of action bundles, instead of -definition and -policy")
+	files := addActionFlags(flags)
 	auditPath := flags.String("audit", envOr("ACTION_FIREWALL_AUDIT_PATH", "audit.jsonl"), "JSONL copy of the audit log, or off")
 	migrationsDir := flags.String("migrations", envOr("ACTION_FIREWALL_MIGRATIONS_DIR", "migrations"), "SQL migrations directory")
 	defaultShadow := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_MODE"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_MODE") == "1"
@@ -86,7 +92,7 @@ func runServe(args []string, out io.Writer) error {
 		}
 		return err
 	}
-	actionsDir, err := actionsDirectory(flags, *actionsFlag)
+	actionsDir, err := actionsDirectory(flags, *files.dir)
 	if err != nil {
 		return err
 	}
@@ -101,20 +107,23 @@ func runServe(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	secretNames := []string{"ACTION_FIREWALL_IDEMPOTENCY_SECRET", "ACTION_FIREWALL_APPROVAL_SECRET", "ACTION_FIREWALL_CREDENTIAL_SECRET"}
-	if demoMode && role != roleAll && slices.ContainsFunc(secretNames, func(name string) bool { return os.Getenv(name) == "" }) {
+	if demoMode && role != roleAll && slices.ContainsFunc(gatewaySecrets, func(name string) bool { return os.Getenv(name) == "" }) {
 		// Demo mode would generate them, and every process its own.
-		return fmt.Errorf("separate processes need the same %s", strings.Join(secretNames, ", "))
+		return fmt.Errorf("separate processes need the same %s", strings.Join(gatewaySecrets, ", "))
 	}
-	idemSecret, err := loadRequiredSecret("ACTION_FIREWALL_IDEMPOTENCY_SECRET", *auditPath, demoMode)
+	idemSecret, err := loadSecret("ACTION_FIREWALL_IDEMPOTENCY_SECRET", *auditPath, demoMode)
 	if err != nil {
 		return err
 	}
-	approvalSecret, err := loadRequiredSecret("ACTION_FIREWALL_APPROVAL_SECRET", *auditPath, demoMode)
+	approvalSecret, err := loadSecret("ACTION_FIREWALL_APPROVAL_SECRET", *auditPath, demoMode)
 	if err != nil {
 		return err
 	}
-	credentialSecret, err := loadRequiredSecret("ACTION_FIREWALL_CREDENTIAL_SECRET", *auditPath, demoMode)
+	credentialSecret, err := loadSecret("ACTION_FIREWALL_CREDENTIAL_SECRET", *auditPath, demoMode)
+	if err != nil {
+		return err
+	}
+	allowOrphans, err := boolSetting("ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS")
 	if err != nil {
 		return err
 	}
@@ -144,10 +153,15 @@ func runServe(args []string, out io.Writer) error {
 		}
 		warnIgnored(demoMode)
 	}
-	approvalWebhook, resultWebhook, err := loadWebhooks(demoMode)
+	approvalWebhook, resultWebhook, webhookKeys, err := loadWebhooks(demoMode)
 	if err != nil {
 		return err
 	}
+	upkeep, err := loadMaintenance(listenAddr, demoMode)
+	if err != nil {
+		return err
+	}
+	webhookKeys = upkeep.signingKeys(webhookKeys)
 	demoBackendURL := strings.TrimRight(envOr("ACTION_FIREWALL_DEMO_BACKEND_URL", "http://127.0.0.1:8090"), "/")
 	downstream, err := loadDownstream(demoMode, demoBackendURL)
 	if err != nil {
@@ -159,8 +173,8 @@ func runServe(args []string, out io.Writer) error {
 		DSN:              os.Getenv("ACTION_FIREWALL_MYSQL_DSN"),
 		AutoMigrate:      autoMigrate,
 		MigrationsDir:    *migrationsDir,
-		PolicyPath:       *polPath,
-		DefinitionPath:   *defPath,
+		PolicyPath:       *files.policy,
+		DefinitionPath:   *files.definition,
 		Bundles:          bundles,
 		AuditPath:        *auditPath,
 		FactEndpoint:     factEndpoint,
@@ -180,6 +194,9 @@ func runServe(args []string, out io.Writer) error {
 		IdemSecret:       idemSecret,
 		ApprovalSecret:   approvalSecret,
 		CredentialSecret: credentialSecret,
+		WebhookKeys:      webhookKeys,
+		AllowOrphans:     allowOrphans,
+		Maintenance:      upkeep,
 	}
 	if cfg.DSN == "" {
 		return errors.New("ACTION_FIREWALL_MYSQL_DSN is required for serve")
@@ -189,7 +206,10 @@ func runServe(args []string, out io.Writer) error {
 	}
 	var demoRoles []api.DemoRole
 	if role != roleWorker { // a worker answers nobody
-		if cfg.CallerTokens, cfg.ApproverTokens, demoRoles, err = loadTokenMaps(cfg.DemoMode); err != nil {
+		if cfg.SignIn, err = loadSignIn(cfg.DemoMode); err != nil {
+			return err
+		}
+		if cfg.CallerTokens, cfg.ApproverTokens, demoRoles, err = loadTokenMaps(cfg.DemoMode, cfg.SignIn); err != nil {
 			return err
 		}
 	}
@@ -213,8 +233,8 @@ func runServe(args []string, out io.Writer) error {
 
 	if role != roleAPI {
 		// A worker holds connections only for moments, but all of its slots may want
-		// one at once.
-		db.SetMaxOpenConns(16 + cfg.Timing.Concurrency)
+		// one at once, and each of its jobs has a loop of its own.
+		db.SetMaxOpenConns(20 + cfg.Timing.Concurrency)
 	}
 
 	var auditCopy audit.Sink
@@ -252,27 +272,46 @@ func runServe(args []string, out io.Writer) error {
 	}()
 
 	store := mysql.New(db)
+	var registry *metrics.Registry
+	if cfg.Maintenance.MetricsAddr != "" {
+		registry = metrics.New()
+	}
+	counts := newGatewayMetrics(registry)
+	var serviceStore ports.Store = store
+	if registry != nil {
+		store.Actions.DB = repeatCounter{store.Actions.DB, counts.repeated}
+		serviceStore = shadowCounter{store, counts}
+	}
 	syncWait := cfg.Timing.SyncWait
 	if syncWait == 0 {
 		syncWait = -1 // zero would be the default
 	}
+	executorID := envOr("ACTION_FIREWALL_EXECUTOR_ID", "action-firewall-server")
 	svc, err := firewall.New(firewall.Config{
-		Store:             store,
+		Store:             serviceStore,
+		Meter:             counts,
 		Audit:             auditCopy,
-		IdempotencySecret: cfg.IdemSecret,
-		ApprovalSecret:    cfg.ApprovalSecret,
-		CredentialSecret:  cfg.CredentialSecret,
-		ExecutorID:        envOr("ACTION_FIREWALL_EXECUTOR_ID", "action-firewall-server"),
-		CredentialTTL:     cfg.Timing.CredentialTTL,
-		ExecutionWindow:   cfg.Timing.ExecutionWindow,
-		ExecutionTimeout:  cfg.Timing.ExecutionTimeout,
-		FactMaxAge:        2 * time.Minute,
-		ShadowMode:        cfg.ShadowMode,
-		ApprovalWebhook:   cfg.ApprovalWebhook,
-		ResultWebhook:     cfg.ResultWebhook,
-		ChannelNotifier:   notifyDispatcher,
-		Queued:            true,
-		SyncWait:          syncWait,
+		IdempotencySecret: cfg.IdemSecret.Current,
+		ApprovalSecret:    cfg.ApprovalSecret.Current,
+		CredentialSecret:  cfg.CredentialSecret.Current,
+
+		PreviousIdempotencySecret: cfg.IdemSecret.Previous,
+		PreviousApprovalSecret:    cfg.ApprovalSecret.Previous,
+		PreviousCredentialSecret:  cfg.CredentialSecret.Previous,
+		WebhookKeys:               cfg.WebhookKeys,
+
+		ExecutorID:       executorID,
+		CredentialTTL:    cfg.Timing.CredentialTTL,
+		ExecutionWindow:  cfg.Timing.ExecutionWindow,
+		ExecutionTimeout: cfg.Timing.ExecutionTimeout,
+		FactMaxAge:       2 * time.Minute,
+		ShadowMode:       cfg.ShadowMode,
+		ApprovalWebhook:  cfg.ApprovalWebhook,
+		ResultWebhook:    cfg.ResultWebhook,
+		ChannelNotifier:  notifyDispatcher,
+		Queued:           true,
+		WithoutWorker:    role == roleAPI,
+		SyncWait:         syncWait,
 	})
 	if err != nil {
 		return err
@@ -294,6 +333,11 @@ func runServe(args []string, out io.Writer) error {
 		}
 	}
 
+	counts.known(svc)
+	counts.observe(store, svc, time.Now,
+		func(ctx context.Context) (census, error) { return countActions(ctx, db) },
+		func(ctx context.Context) (backlog, error) { return countMessages(ctx, db) })
+
 	var handler http.Handler
 	if role == roleWorker {
 		handler, err = api.NewProbes(api.Options{Service: svc, Readiness: store.Ready})
@@ -309,13 +353,33 @@ func runServe(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("listen: %w", err)
 	}
-	var stopWorker func(context.Context) error
+	var work *worker.Worker
 	if role != roleAPI {
-		work, err := worker.New(worker.Config{Engine: svc, Concurrency: cfg.Timing.Concurrency, Poll: cfg.Timing.Poll, SweepInterval: cfg.Timing.Sweep})
-		if err != nil {
-			_ = ln.Close()
-			return err
+		wc := worker.Config{Engine: svc, Concurrency: cfg.Timing.Concurrency, Poll: cfg.Timing.Poll, SweepInterval: cfg.Timing.Sweep}
+		if wc.Jobs, wc.Deliver, err = maintain(store, cfg.Maintenance, executorID, counts); err == nil {
+			work, err = worker.New(wc)
 		}
+	}
+	if err == nil && registry != nil {
+		var address string
+		var stopMetrics func()
+		if address, stopMetrics, err = serveMetrics(cfg.Maintenance.MetricsAddr, registry); err == nil {
+			defer stopMetrics()
+			slog.Info("action-firewall offers metrics without a sign-in, so keep the address private", "address", address, "path", "/metrics")
+		}
+	}
+	if err == nil {
+		// The last step, since the waiting actions belong to this process from here on.
+		err = takeOver(ctx, svc, store, cfg)
+	}
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	stopPolicies := inBackground(svc.RunPolicies)
+	defer stopPolicies()
+	var stopWorker func(context.Context) error
+	if work != nil {
 		stopWorker = startWorker(work)
 	}
 	fmt.Fprintf(out, "action-firewall v%s listening on %s (role=%s, demo_mode=%v, shadow_mode=%v)\n", api.Version, ln.Addr(), role, cfg.DemoMode, cfg.ShadowMode)
@@ -335,6 +399,25 @@ func runServe(args []string, out io.Writer) error {
 	return err
 }
 
+// takeOver checks what is stored against the secrets and the files of this process and
+// makes its policies the current ones (ADR 0001 section 11).
+func takeOver(ctx context.Context, svc *firewall.Service, store *mysql.Store, cfg serverConfig) error {
+	if err := store.Ready(ctx); err != nil {
+		return fmt.Errorf("the database schema is not up to date, run action-firewall migrate first: %w", err)
+	}
+	slog.Info("action-firewall uses these secrets, the current one of each kind first", "key_ids", svc.KeyIDs())
+	switch err := svc.CheckSlots(ctx); {
+	case errors.Is(err, firewall.ErrOrphanedSlots) && cfg.AllowOrphans:
+		slog.Warn("action-firewall may execute actions of a dropped idempotency secret again if they are submitted again", "error", err)
+	case errors.Is(err, firewall.ErrOrphanedSlots):
+		return fmt.Errorf("%w: actions that hold them could be executed twice. Set ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS to the secret with this id "+
+			"and run action-firewall secrets rekey-slots before it is removed, or accept that with ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS=true", err)
+	case err != nil:
+		return fmt.Errorf("check the idempotency slots: %w", err)
+	}
+	return svc.LoadPolicies(ctx)
+}
+
 // newConsole builds everything that answers callers and approvers.
 func newConsole(cfg serverConfig, svc *firewall.Service, ready func(context.Context) error, demoRoles []api.DemoRole) (http.Handler, error) {
 	callerAuth, err := identity.NewStaticAPIKeys(cfg.CallerTokens)
@@ -349,6 +432,9 @@ func newConsole(cfg serverConfig, svc *firewall.Service, ready func(context.Cont
 	var demoHandler api.DemoHandler
 	var callers identity.Authenticator = callerAuth
 	var approvers identity.ApproverAuthenticator = approverAuth
+	if cfg.SignIn != nil {
+		callers, approvers = cfg.SignIn.CallersNextTo(callers), cfg.SignIn.ApproversNextTo(approvers)
+	}
 	if cfg.DemoMode {
 		handler := &httpDemoHandler{
 			backendURL: cfg.DemoBackendURL,
@@ -825,7 +911,8 @@ func demoModeSet() bool {
 	return strings.EqualFold(value, "true") || value == "1"
 }
 
-func loadTokenMaps(demoMode bool) (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole, error) {
+// loadTokenMaps reads the static tokens. They are optional for a use that signIn covers.
+func loadTokenMaps(demoMode bool, signIn *oidc.Provider) (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole, error) {
 	if demoMode {
 		callers, approvers, roles := newDemoTokenMaps()
 		return callers, approvers, roles, nil
@@ -843,8 +930,8 @@ func loadTokenMaps(demoMode bool) (map[string]identity.Binding, map[string]ident
 			return nil, nil, nil, fmt.Errorf("parse ACTION_FIREWALL_APPROVER_TOKENS: %w", err)
 		}
 	}
-	if len(callers) == 0 || len(approvers) == 0 {
-		return nil, nil, nil, errors.New("caller and approver token maps must be configured (or enable ACTION_FIREWALL_DEMO_MODE=true)")
+	if len(callers) == 0 && (signIn == nil || !signIn.HasCallers()) || len(approvers) == 0 && (signIn == nil || !signIn.HasApprovers()) {
+		return nil, nil, nil, errors.New("caller and approver token maps must be configured, or ACTION_FIREWALL_OIDC_CONFIG for both uses (or enable ACTION_FIREWALL_DEMO_MODE=true)")
 	}
 	return callers, approvers, nil, nil
 }

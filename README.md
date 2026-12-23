@@ -12,7 +12,7 @@ its own homework before touching real money or production state.
 
 ## Quickstart
 
-**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)** · Run the 680 CNY refund, open it in Action Inbox, approve it, then check Audit Explorer.
+**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)** · Run the 680 CNY refund, open it in Approvals, approve it, then check Records.
 
 The live demo runs the Go engine and synthetic backend in a dedicated WebAssembly worker per tab. It uses in-memory storage and in-process request handling. Refreshing, closing the tab or leaving it idle for 20 minutes clears the session. Use sample data only. For HTTP and MCP clients, run the local demo below.
 
@@ -50,17 +50,18 @@ downstream backend.
 docker compose up --build
 ```
 
-Open **http://127.0.0.1:8080**. Demo mode starts in the Playground as Finance Approver. Run the ¥680 refund, approve it, and compare the Live Ledger with the audit trail. For a dual approval, switch to Security in the Inbox and approve separately.
+Open **http://127.0.0.1:8080**. Demo mode starts on the page *Try it out* as Finance Approver. Run the ¥680 refund, approve it, and compare the Live Ledger with the audit trail. For a dual approval, switch to Security under *Approvals* and approve separately.
 
 **Reset Demo** starts a fresh round for everyone on this server. Compose preserves previous MySQL rows and audit records under their original demo tenant. Restarting only the firewall keeps the current round. Replacing the in-memory demo backend starts a new one. Browser demos are isolated per tab.
 
 Explore the console:
 
 - **Overview (`/`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
-- **Action Inbox (`/inbox`)** — approve/reject `PENDING_APPROVAL`, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
-- **Policy Studio (`/policies`)** — edit YAML drafts, run sandbox `Validate CEL`, and view `Visual Replay Diff`.
-- **Audit Explorer (`/audit`)** — follow the hash-chained, token-redacted events of an action and export JSONL/CSV.
-- **Demo Playground (`/playground`)** — trigger real end-to-end scenarios through `/v1/actions/submit`.
+- **Approvals (`/inbox`)** — approve/reject `PENDING_APPROVAL`, hand an approval over, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
+- **Delegations (`/delegations`)** — let somebody stand in for you, see [Approvals](docs/approvals.md).
+- **Rules (`/policies`)** — edit YAML drafts, run sandbox `Validate CEL`, and view `Visual Replay Diff`. Policy admins publish rules here, see [Changing rules](#changing-rules).
+- **Records (`/audit`)** — follow the hash-chained, token-redacted events of an action and export JSONL/CSV. Policy admins also see the events of the installation itself.
+- **Try it out (`/playground`)** — trigger real end-to-end scenarios through `/v1/actions/submit`.
 
 Copy `.env.example` to `.env` to customize ports, MySQL passwords, or production bearer-token maps.
 
@@ -120,9 +121,9 @@ returns the first one with `"replayed": true`.
 
 The slot is released only when the action cannot have had an effect, or when a
 reviewer confirms that with evidence. The guarantee relies on two things you
-control: keep `ACTION_FIREWALL_IDEMPOTENCY_SECRET` and the idempotency fields of the
-action definition unchanged, or an old action looks new; and do not delete rows of
-`idempotency_slots`.
+control: keep the idempotency fields of the action definition unchanged, and replace
+`ACTION_FIREWALL_IDEMPOTENCY_SECRET` only [step by step](docs/operations/rotate-secrets.md),
+or an old action looks new; and do not delete rows of `idempotency_slots`.
 
 It does not mean that every action finishes alone. A person is still needed when:
 
@@ -140,7 +141,7 @@ With `ACTION_FIREWALL_QUERY_ENDPOINT` set, a worker asks the downstream what bec
 of an `UNKNOWN` action, after 30s and then less and less often. It only reads. The
 protocol (`exec/v2`) is in [ADR 0001, section 4](docs/adr/0001-upgrade-to-v1.md#reconciliation).
 
-An operator who did not request the action can resolve it in the Inbox at any time, with
+An operator who did not request the action can resolve it under *Approvals* at any time, with
 a reference to the
 evidence: `SUCCEEDED`, `FAILED` (may not be submitted again) or `NOT_APPLIED`
 (nothing happened; may be submitted again). `NOT_APPLIED` is refused until the
@@ -159,7 +160,9 @@ or `ACTION_FIREWALL_ROLE`:
 | `all` (default) | Both. |
 
 Run at least one worker: without it, permitted actions wait and expire after 5
-minutes. Any number of processes can share one database. They all need **the same
+minutes. If you deploy new files, replace the workers first and the `api` processes right after:
+the files of the workers decide about actions that wait, and an `api` process with other files
+cannot approve them (`409 policy_changed`). Any number of processes can share one database. They all need **the same
 settings and secrets**. Apply migrations once before they start, with
 `action-firewall migrate`. Give a process 90 seconds to stop; it finishes what it has
 begun and logs the exact figure for its settings.
@@ -188,6 +191,22 @@ Beyond the rules themselves a bundle can have
 for your services, an example that runs and a checklist. Without `--actions-dir` the gateway has
 one tool, from `-definition` and `-policy`.
 
+### Changing rules
+
+Rules come from the policy file of a tool until somebody publishes others in the console. There a
+release is compared with the actions of the last days, watched in shadow, approved by a second
+person and activated in all processes. Actions that wait are evaluated again. Going back takes one
+person and a reason. It needs two approvers with `"policy_admin": true`, and their releases are
+valid for all tenants. [**Policy releases**](docs/policy-releases.md) says what that proves and what
+it does not.
+
+### Approvals and people
+
+Approvers and callers sign in with fixed tokens or with [your identity provider](docs/operations/sign-in.md)
+(OIDC). An approver can hand one action over to somebody else or let a person stand in for up to 14
+days, and a tool can send a reminder when an action waits too long:
+[**Approvals while people are away**](docs/approvals.md).
+
 ### API for callers
 
 | Request | Answer |
@@ -209,6 +228,10 @@ Look at `state`, not at the HTTP status. While `terminal` is `false` the action 
 still change, so ask again. If the slot belongs to a different action, or to one of
 another caller, the answer is `409 IDEMPOTENCY_CONFLICT`.
 
+For services and clients in Go there is [an SDK](docs/sdk.md). It also has the other side: the fact
+endpoint, the execution endpoint and the webhook receiver. `action-firewall conformance` tests a
+running service in any language.
+
 ### Configuration
 
 [`.env.example`](.env.example) lists the settings. These control execution; a value
@@ -227,6 +250,20 @@ out of range stops the start.
 | `ACTION_FIREWALL_VERIFIES_CREDENTIAL` | `false` | The downstream refuses an expired credential when it applies an action. Its clock and those of the gateway must agree within 30s |
 | `ACTION_FIREWALL_APPROVAL_WEBHOOK_URL`, `ACTION_FIREWALL_RESULT_WEBHOOK_URL` | none | Signed webhooks |
 | `ACTION_FIREWALL_WEBHOOK_SECRET` | none | At least 32 bytes, required with a webhook |
+| `ACTION_FIREWALL_..._SECRET_PREVIOUS` | none | The secret that is being replaced. The order matters and differs: follow [Rotating secrets](docs/operations/rotate-secrets.md) |
+| `ACTION_FIREWALL_OIDC_CONFIG` | none | File with the issuers whose tokens count, see [Sign-in](docs/operations/sign-in.md) |
+| `ACTION_FIREWALL_METRICS_ADDR` | none | Address of the listener for Prometheus, see [Metrics](docs/operations/metrics.md) |
+| `ACTION_FIREWALL_ANCHOR_DIR`, `ACTION_FIREWALL_ANCHOR_WEBHOOK_URL` | none | Copy of the [audit anchors](docs/operations/audit-anchors.md) outside of the database |
+| `ACTION_FIREWALL_OUTBOX_RETENTION` | `720h` | How long delivered messages are kept, see [Retention](docs/operations/retention.md) |
+| `ACTION_FIREWALL_ASK_FIRST` | `false` | Only [after a restore](docs/operations/backup-restore.md#after-a-restore): ask the downstream before every execution |
+| `ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS` | `false` | Start although idempotency slots of an unknown secret exist. Actions behind them can then be submitted twice |
+
+Two commands for operators use the settings of `serve`:
+
+```bash
+action-firewall secrets rekey-slots            # before the previous idempotency secret is dropped
+action-firewall policy use-file TOOL -reason TEXT  # a tool goes back from a published policy to its file
+```
 
 ### Webhooks and audit
 
@@ -238,16 +275,32 @@ approval webhook contains approval tokens, so send it only to a system you trust
 Audit events are stored in MySQL in the same transaction as the change, as one hash
 chain per action. The JSONL file is a copy, which `ACTION_FIREWALL_AUDIT_PATH=off` turns
 off. `action-firewall audit verify` recomputes the chains and finds events that were
-changed, inserted or removed in between. It cannot notice yet that the last events of a
-chain or a whole chain were deleted, or that someone recomputed a whole chain.
+changed, inserted or removed. Every hour an [anchor](docs/operations/audit-anchors.md) covers the
+ends of all chains, so a chain that was cut or removed is found too. Keep a copy of the anchors
+outside of the database: without it, somebody who can write to the whole database can forge both.
+
+### Running it
+
+| Document | For |
+| --- | --- |
+| [Sign-in with OIDC](docs/operations/sign-in.md) | accounts of your identity provider |
+| [Rotating secrets](docs/operations/rotate-secrets.md) | replacing a secret while running |
+| [Backup and restore](docs/operations/backup-restore.md) | read it **before** you need it: a restored gateway can execute actions twice |
+| [Audit anchors](docs/operations/audit-anchors.md) | proof that nobody has shortened the audit log |
+| [Metrics](docs/operations/metrics.md), [alert rules](docs/operations/alerts.yml), [runbook](docs/operations/runbook.md) | knowing when a person is needed |
+| [Capacity](docs/operations/capacity.md), [Retention](docs/operations/retention.md) | load, disk space, what is deleted |
+| [Release notes of v1.0](docs/releases/v1.0.0.md) | what stays stable in all of 1.x, upgrade, limits |
 
 ### Core components
 
 - `internal/envelope`: protocol-neutral `ActionEnvelope` (`trusted_context` vs
   `untrusted_action`), schema validation, canonical action hashing, and
   deterministic HMAC-SHA256 `IdempotencyKey` derivation.
+- `sdk`: the public Go package for services and callers.
 - `internal/identity`: transport-authenticated identity binding (`actor`,
   `subject`, `agent`) and static API-key fingerprinting.
+- `internal/oidc`: identities from the signed tokens of OpenID Connect issuers.
+- `internal/metrics`: counters and gauges in the text format of Prometheus.
 - `internal/facts`: generic L2 Fact Provider protocol (`POST /facts`) with
   tenant/target binding, requested-fact whitelisting, freshness, size limits,
   and snapshot hashing.
@@ -255,6 +308,8 @@ chain or a whole chain were deleted, or that someone recomputed a whole chain.
   quarantine > approve > allow`, no first-match short circuit, post-approval
   recheck grants).
 - `internal/bundle`: reads and checks action bundles.
+- `internal/release`: the life of a policy release and the report of its validation.
+- `internal/keys`: secrets with their key ids, two of each kind during a rotation.
 - `internal/inspect`: what rules can know about an SQL statement; the MySQL parser is in
   `mysqlsql` and only part of native builds.
 - `internal/staging`: `Action Intent` state machine, single-use signed approval

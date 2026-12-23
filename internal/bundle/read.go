@@ -31,15 +31,18 @@ const (
 	gatewayFactToken = gatewayPrefix + "FACT_TOKEN"
 )
 
-var variableName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
+var (
+	variableName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
+	channelID    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`) // as in package notify
+)
 
 // reader checks one bundle and goes on after a mistake.
 type reader struct {
-	opts  Options
-	dir   string
-	root  *os.Root
-	tools map[string]string // the tools so far and where they are defined
-	errs  []error
+	opts Options
+	dir  string
+	root *os.Root
+	names
+	errs []error
 }
 
 func (r *reader) path(file string) string { return filepath.Join(r.dir, file) }
@@ -83,6 +86,7 @@ func (r *reader) bundle() *Bundle {
 	b.Facts = r.facts(doc, def, defined)
 	b.Executor = r.executor(doc)
 	r.approvalTTL(doc.Approval.TTL, doc.Definition, &def, defined)
+	b.Escalation = r.escalation(doc, def.ApprovalTTL)
 	// What rules can read has to be right before a policy can be compiled.
 	compilable := readable && defined
 	options := policy.Options{Limits: doc.Limits}
@@ -239,7 +243,13 @@ func (r *reader) facts(doc document, def envelope.ActionDefinition, defined bool
 		r.failf("facts.token_env", "must be the name of an environment variable in capital letters")
 	case strings.HasPrefix(name, gatewayPrefix) && name != gatewayFactToken:
 		r.failf("facts.token_env", "%s belongs to the gateway and must not be sent to an endpoint", name)
-	case r.opts.CheckToken != nil:
+	case r.secrets[name] != "":
+		r.failf("facts.token_env", "%s is the secret of %s and must not be sent to an endpoint", name, r.secrets[name])
+	default:
+		r.tokens[name] = r.path(File) + ": facts.token_env"
+		if r.opts.CheckToken == nil {
+			break
+		}
 		if err := r.opts.CheckToken(name); err != nil {
 			r.failf("facts.token_env", "%s: %w", name, err)
 		}
@@ -280,6 +290,10 @@ func (r *reader) executor(doc document) Executor {
 	default:
 		r.failf("executor.protocol", "must be %s or %s, not %q", ExecutorV1, executor.ProtocolV2, out.Protocol)
 	}
+	if d.SecretEnv != nil {
+		out.SecretEnv = *d.SecretEnv
+		r.secretEnv("executor.secret_env", out.SecretEnv)
+	}
 	before := len(r.errs)
 	out.Timeout = r.duration("executor.timeout", d.Timeout, 0, time.Second, 10*time.Minute)
 	if len(r.errs) == before && d.Timeout != nil && r.opts.CheckTimeout != nil {
@@ -288,6 +302,34 @@ func (r *reader) executor(doc document) Executor {
 		}
 	}
 	return out
+}
+
+func (r *reader) secretEnv(key, name string) {
+	previous := name + PreviousSuffix
+	switch {
+	case !variableName.MatchString(name):
+		// It is not repeated, because it may be the secret itself.
+		r.failf(key, "must be the name of an environment variable in capital letters")
+		return
+	case strings.HasPrefix(name, gatewayPrefix):
+		r.failf(key, "%s belongs to the gateway, whose credential secret signs if this key is left out", name)
+		return
+	case strings.HasSuffix(name, PreviousSuffix):
+		r.failf(key, "must name the current secret; the previous one is found by the ending %s", PreviousSuffix)
+		return
+	}
+	for _, variable := range []string{name, previous} {
+		if token := r.tokens[variable]; token != "" {
+			r.failf(key, "%s is the token of %s and is sent to its endpoint", variable, token)
+			return
+		}
+		r.secrets[variable] = r.path(File) + ": " + key
+	}
+	if r.opts.CheckSecret == nil {
+		r.failf(key, "is not supported by this program")
+	} else if err := r.opts.CheckSecret(name); err != nil {
+		r.fail(File, key, err)
+	}
 }
 
 // approvalTTL puts the TTL of the bundle into the definition. There it is part of the
@@ -302,6 +344,34 @@ func (r *reader) approvalTTL(given *time.Duration, file string, def *envelope.Ac
 		r.failf("approval.ttl", "is %s, but approval_ttl in %s is %s", ttl, file, def.ApprovalTTL)
 	}
 	def.ApprovalTTL = ttl
+}
+
+// escalation is not part of the policy version: it changes nothing that anybody approves.
+func (r *reader) escalation(doc document, ttl time.Duration) Escalation {
+	const least, most = time.Second, 7 * 24 * time.Hour
+	given, notify := doc.Approval.After, doc.Approval.Notify
+	if given == nil && notify == nil {
+		return Escalation{}
+	}
+	if given == nil {
+		r.failf("approval.escalate_after", "is required with escalate_notify")
+	}
+	if len(notify) == 0 {
+		r.failf("approval.escalate_notify", "must name a channel, or nobody is told")
+	}
+	for i, channel := range notify {
+		if !channelID.MatchString(channel) {
+			r.failf("approval.escalate_notify", "%q is not the id of a channel", channel)
+		}
+		if slices.Contains(notify[:i], channel) {
+			r.failf("approval.escalate_notify", "%q is named twice", channel)
+		}
+	}
+	out := Escalation{After: r.duration("approval.escalate_after", given, 0, least, most), Notify: notify}
+	if ttl != 0 && out.After >= ttl { // without a TTL here, firewall.RegisterBundle compares with that of the process
+		r.failf("approval.escalate_after", "must be shorter than the approval TTL of %s, or it never happens", ttl)
+	}
+	return out
 }
 
 func (r *reader) limits(limits []staging.Limit, def envelope.ActionDefinition) (ok bool) {

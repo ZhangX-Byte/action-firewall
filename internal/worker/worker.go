@@ -42,17 +42,31 @@ type Engine interface {
 	ClaimMessages(ctx context.Context, limit int) ([]ports.OutboxEvent, error)
 	Deliver(context.Context, ports.OutboxEvent) error
 	Sweep(context.Context)
+	Reevaluate(context.Context)
 	Due() (actions, messages <-chan struct{})
+}
+
+// Job is work that has nothing to do with a single action. Every job has a loop of its own,
+// so that a slow one holds up neither a deadline nor another job. It is stopped with the
+// worker and has to be one that can be interrupted anywhere.
+type Job struct {
+	Name  string
+	Every time.Duration
+	Run   func(context.Context) error
 }
 
 type Config struct {
 	Engine Engine
+	Jobs   []Job
+	// Deliver has the messages, by kind, that Engine does not know.
+	Deliver map[string]func(context.Context, ports.OutboxEvent) error
 	// Concurrency is how many actions are processed at the same time. Default 8.
 	Concurrency int
 	// Poll is how often the store is asked for work of other processes. Work of this
 	// process starts at once. Default 1s.
 	Poll time.Duration
-	// SweepInterval is how often passed deadlines are looked for. Default 15s.
+	// SweepInterval is how often passed deadlines are looked for, and waiting actions
+	// that need another evaluation. Default 15s.
 	SweepInterval time.Duration
 }
 
@@ -64,6 +78,11 @@ func New(cfg Config) (*Worker, error) {
 	}
 	if cfg.Concurrency < 0 || cfg.Concurrency > ports.MaxBatch || cfg.Poll < 0 || cfg.SweepInterval < 0 {
 		return nil, errors.New("worker settings must not be negative or excessive")
+	}
+	for _, j := range cfg.Jobs {
+		if j.Name == "" || j.Every <= 0 || j.Run == nil {
+			return nil, errors.New("a job of a worker needs a name, an interval and a function")
+		}
 	}
 	if cfg.Concurrency == 0 {
 		cfg.Concurrency = defaultConcurrency
@@ -84,7 +103,12 @@ func (w *Worker) Run(ctx context.Context) {
 	actions, messages := e.Due()
 	var all sync.WaitGroup
 	defer all.Wait()
-	all.Go(func() { w.sweep(ctx) })
+	all.Go(func() { regularly(ctx, "sweep", w.cfg.SweepInterval, e.Sweep) })
+	// It asks others for facts. If they hang, only this loop waits.
+	all.Go(func() { regularly(ctx, "reevaluation", w.cfg.SweepInterval, e.Reevaluate) })
+	for _, j := range w.cfg.Jobs {
+		all.Go(func() { regularly(ctx, j.Name, j.Every, j.round) })
+	}
 	all.Go(func() {
 		pool[staging.Intent]{
 			name: "execution", size: w.cfg.Concurrency, poll: w.cfg.Poll, wake: actions, claim: e.Claim,
@@ -104,16 +128,36 @@ func (w *Worker) Run(ctx context.Context) {
 	})
 	all.Go(func() {
 		pool[ports.OutboxEvent]{
-			name: "delivery", size: deliverConcurrency, poll: w.cfg.Poll, wake: messages, claim: e.ClaimMessages, work: e.Deliver,
+			name: "delivery", size: deliverConcurrency, poll: w.cfg.Poll, wake: messages, claim: e.ClaimMessages, work: w.deliver,
 		}.run(ctx)
 	})
 }
 
-func (w *Worker) sweep(ctx context.Context) {
-	ticker := time.NewTicker(w.cfg.SweepInterval)
+func (w *Worker) deliver(ctx context.Context, m ports.OutboxEvent) error {
+	if deliver := w.cfg.Deliver[m.Kind]; deliver != nil {
+		return deliver(ctx, m)
+	}
+	return w.cfg.Engine.Deliver(ctx, m)
+}
+
+func (j Job) round(ctx context.Context) {
+	if err := j.Run(ctx); err != nil && ctx.Err() == nil {
+		slog.Error("action-firewall job failed", "job", j.Name, "error", redact.Text(err.Error()))
+	}
+}
+
+func regularly(ctx context.Context, name string, every time.Duration, round func(context.Context)) {
+	ticker := time.NewTicker(every)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		w.cfg.Engine.Sweep(ctx)
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("action-firewall worker panicked", "loop", name, "panic", r, "stack", string(debug.Stack()))
+				}
+			}()
+			round(ctx)
+		}()
 		select {
 		case <-ctx.Done():
 		case <-ticker.C:

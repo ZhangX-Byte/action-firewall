@@ -17,7 +17,7 @@ policies:
 func newBurstRig(t *testing.T, exec *countingExec) *rig {
 	t.Helper()
 	r := newQueuedRig(t, exec, nil)
-	def := r.svc.actions["run_change"].Engine.Definition()
+	def := r.reg().Engine.Definition()
 	def.Counters = []string{"actor_tool_10m"}
 	r.useDefinition(t, def, burstPolicy, exec, nil)
 	return r

@@ -160,12 +160,13 @@ func (s *Service) resultMessage(after staging.Intent, now time.Time, approvers [
 // channelMessages are the informational messages that the rules asked for. A
 // message that shadow mode suppresses leaves an event instead.
 func (s *Service) channelMessages(after staging.Intent, eval policy.Result, now time.Time) ([]message, []audit.Event) {
-	if s.channelNotifier == nil || s.channelNotifier.PreviewOnly() || len(eval.NotifyChannels) == 0 {
-		return nil, nil
-	}
+	return s.toChannels(after, eval, eval.NotifyChannels, s.channelMessage(after, eval, now), now)
+}
+
+func (s *Service) channelMessage(after staging.Intent, eval policy.Result, now time.Time) notify.Message {
 	var env envelope.ActionEnvelope
 	_ = json.Unmarshal(after.ActionPayload, &env)
-	msg := notify.Message{
+	return notify.Message{
 		TenantID:               after.TenantID,
 		ActionID:               after.ActionID,
 		Decision:               string(eval.Decision),
@@ -183,9 +184,13 @@ func (s *Service) channelMessages(after staging.Intent, eval policy.Result, now 
 		ShadowMode:             s.shadowMode,
 		OccurredAt:             now,
 	}
-	var messages []message
-	var events []audit.Event
-	for _, channel := range eval.NotifyChannels {
+}
+
+func (s *Service) toChannels(after staging.Intent, eval policy.Result, channels []string, msg notify.Message, now time.Time) (messages []message, events []audit.Event) {
+	if s.channelNotifier == nil || s.channelNotifier.PreviewOnly() {
+		return nil, nil
+	}
+	for _, channel := range channels {
 		if s.queued && s.shadowMode && !s.channelNotifier.ShadowNotify() {
 			events = append(events, withEvaluation(s.event(after, "shadow_notify_suppressed", now, map[string]any{
 				"channel_id": channel, "shadow_mode": true, "would_decide": string(eval.Decision), "status": "suppressed",
@@ -256,7 +261,10 @@ func (s *Service) Deliver(ctx context.Context, m ports.OutboxEvent) error {
 		if err := s.store.MarkDelivered(ctx, m.ID, now); err != nil {
 			return fmt.Errorf("mark message %s as delivered: %w", m.ID, err)
 		}
-		if sent {
+		if !sent {
+			s.meter.Delivered(m.Kind, "dropped")
+		} else {
+			s.meter.Delivered(m.Kind, "sent")
 			report.EventType, details["status"] = "notification.sent", "sent"
 			s.note(ctx, report)
 		}
@@ -270,12 +278,20 @@ func (s *Service) Deliver(ctx context.Context, m ports.OutboxEvent) error {
 	}
 	f := ports.DeliveryFailure{EventID: m.ID, Attempts: m.Attempts, Error: reason}
 	if !webhook.IsPermanent(failure) && m.Attempts < maxDeliveryAttempts {
+		s.meter.Delivered(m.Kind, "retry")
 		return ignoreConflict(s.store.RescheduleOutbox(ctx, f, now.Add(deliveryDelay(m.Attempts))))
 	}
 	report.EventID, report.EventType, report.Reason, details["status"] = newEventID(), "notification.failed", reason, reason
 	if err := s.store.MarkDead(ctx, f, now, report); err != nil {
 		return ignoreConflict(err)
 	}
+	s.meter.Delivered(m.Kind, "dead")
+	// The key id tells a receiver that does not know the secret from other refusals.
+	about := []any{"kind", m.Kind, "tenant_id", m.TenantID, "action_id", m.ActionID, "attempts", m.Attempts, "reason", reason}
+	if s.webhooks != nil && m.Kind != MessageChannel {
+		about = append(about, "key_id", s.webhooks.Current().ID())
+	}
+	slog.Warn("action-firewall gives up a message that its receiver has not accepted", about...)
 	s.mirror(report)
 	return nil
 }

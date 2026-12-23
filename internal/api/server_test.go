@@ -268,6 +268,15 @@ policies:
 	}); mismatch.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on mismatched route_id/token, got %d %s", mismatch.Code, mismatch.Body.String())
 	}
+	// A link that is refused, for example because of a secret that is not known here, leaves a trace.
+	if refused := doJSON("POST", "/api/v1/intents/"+pendingResp.ActionID+"/approve", tokFinance, map[string]any{
+		"route_id": "finance", "token": finTokForMismatch + "x",
+	}); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "invalid_approval_token") {
+		t.Fatalf("expected 400 on a broken token, got %d %s", refused.Code, refused.Body.String())
+	}
+	if log, err := os.ReadFile(auditPath); err != nil || strings.Count(string(log), `"approval.invalid_token"`) != 1 {
+		t.Fatalf("the refused token is not in the audit log: %v\n%s", err, log)
+	}
 	// P1-6: inject synthetic secret markers into downstream result & intent summary and confirm redaction everywhere
 	const syntheticMarker = "sk-synthetic-leak-marker-987654"
 	exec.result = json.RawMessage(`{"ok":true,"note":"Bearer ` + syntheticMarker + `","api_key":"` + syntheticMarker + `"}`)

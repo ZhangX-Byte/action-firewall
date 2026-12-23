@@ -9,6 +9,7 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -165,6 +166,12 @@ type ApproverIdentity struct {
 	TenantID      string   `json:"tenant_id"`
 	AllowedRoutes []string `json:"allowed_routes"`
 	CanManage     bool     `json:"can_manage,omitempty"`
+	// PolicyAdmin may publish policies, which are valid for all tenants. Neither a route
+	// nor CanManage implies it.
+	PolicyAdmin bool `json:"policy_admin,omitempty"`
+	// Issuer is who vouched for the person at sign-in, empty for a static token. It gives
+	// no right.
+	Issuer string `json:"issuer,omitempty"`
 }
 
 func (a ApproverIdentity) Validate() error {
@@ -194,6 +201,14 @@ func (a ApproverIdentity) Clone() ApproverIdentity {
 // ApproverAuthenticator maps a console/approval bearer token to an ApproverIdentity.
 type ApproverAuthenticator interface {
 	AuthenticateApprover(ctx context.Context, credential string) (ApproverIdentity, error)
+}
+
+// Directory tells what is known about the approvers of a tenant without their being
+// signed in. An ApproverAuthenticator may implement it.
+type Directory interface {
+	// Approvers returns each person once, by id, with the routes of all their tokens.
+	// complete is false if others can sign in too, for example with OIDC.
+	Approvers(tenantID string) (known []ApproverIdentity, complete bool)
 }
 
 // StaticApproverTokens maps SHA-256 fingerprints of bearer tokens to
@@ -228,6 +243,28 @@ func (s *StaticApproverTokens) AuthenticateApprover(_ context.Context, credentia
 		}
 	}
 	return ApproverIdentity{}, ErrUnauthenticated
+}
+
+// Approvers implements Directory.
+func (s *StaticApproverTokens) Approvers(tenantID string) ([]ApproverIdentity, bool) {
+	var out []ApproverIdentity
+	for _, id := range s.entries {
+		if id.TenantID != tenantID {
+			continue
+		}
+		at, known := slices.BinarySearchFunc(out, id.ApproverID, func(a ApproverIdentity, id string) int { return strings.Compare(a.ApproverID, id) })
+		if !known {
+			out = slices.Insert(out, at, ApproverIdentity{ApproverID: id.ApproverID, TenantID: tenantID})
+		}
+		p := &out[at]
+		p.AllowedRoutes = append(p.AllowedRoutes, id.AllowedRoutes...)
+		p.CanManage, p.PolicyAdmin = p.CanManage || id.CanManage, p.PolicyAdmin || id.PolicyAdmin
+	}
+	for i := range out {
+		slices.Sort(out[i].AllowedRoutes)
+		out[i].AllowedRoutes = slices.Compact(out[i].AllowedRoutes)
+	}
+	return out, true
 }
 
 func fingerprint(key string) string {

@@ -3,6 +3,7 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	sqldriver "database/sql/driver"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,10 @@ import (
 const (
 	maxDeadlockRetries = 10
 	maxLockWaits       = 2 // the server has already waited innodb_lock_wait_timeout each time
+
+	// policyIdle is sessionTimeout for a policy change, in seconds. As long as its host may
+	// come back nobody can decide anything about the tool.
+	policyIdle = "10"
 )
 
 // errSeqTaken means that another transaction appended to the same audit chain.
@@ -35,8 +40,60 @@ type database struct{ *Store }
 // audit sequence number: nothing of it is stored, and its callbacks have no side
 // effects. A failed COMMIT is not repeated, because its outcome is unknown.
 func (d database) InTx(ctx context.Context, fn func(lifecycle.Tx) error) error {
+	return d.repeat(ctx, func() error {
+		return d.inTx(ctx, func(t *sql.Tx) error { return fn(tx{t}) })
+	})
+}
+
+// InPolicyTx does not repeat a transaction that has waited for too long. It needs a
+// connection of its own: innodb_lock_wait_timeout is a setting of the session, and MySQL
+// does not accept it as a hint of one statement.
+func (d database) InPolicyTx(ctx context.Context, fn func(lifecycle.Tx) error) error {
+	conn, err := d.impatient(ctx)
+	if err != nil {
+		return fmt.Errorf("connect for a policy change: %w", err)
+	}
+	defer conn.Close()
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, failed := conn.ExecContext(ctx, `SET SESSION innodb_lock_wait_timeout = @af_lock_wait, SESSION wait_timeout = @af_idle`); failed != nil {
+			_ = conn.Raw(func(any) error { return sqldriver.ErrBadConn }) // nobody else gets it
+		}
+	}()
+	return d.repeat(ctx, func() error {
+		err := inTx(ctx, conn, func(t *sql.Tx) error { return fn(tx{t}) })
+		if mysqlError(err, 1205) {
+			return fmt.Errorf("%w: %v", ports.ErrPolicyBusy, err)
+		}
+		return err
+	})
+}
+
+// impatient returns a connection with the time limits of policy changes. Unlike the pool, a
+// connection of its own does not replace itself if the server has closed it.
+func (d database) impatient(ctx context.Context) (*sql.Conn, error) {
+	for try := 1; ; try++ {
+		conn, err := d.db.Conn(ctx)
+		if err != nil {
+			return nil, err
+		}
+		_, err = conn.ExecContext(ctx, `SET @af_lock_wait = @@SESSION.innodb_lock_wait_timeout, @af_idle = @@SESSION.wait_timeout,
+SESSION innodb_lock_wait_timeout = ?, SESSION wait_timeout = CAST(LEAST(@@SESSION.wait_timeout, `+policyIdle+`) AS UNSIGNED)`, int(ports.PolicyLockWait/time.Second))
+		if err == nil {
+			return conn, nil
+		}
+		_ = conn.Raw(func(any) error { return sqldriver.ErrBadConn })
+		_ = conn.Close()
+		if !errors.Is(err, sqldriver.ErrBadConn) || try == 3 {
+			return nil, err
+		}
+	}
+}
+
+func (d database) repeat(ctx context.Context, run func() error) error {
 	for retries, waits := 0, 0; ; {
-		err := d.inTx(ctx, func(t *sql.Tx) error { return fn(tx{t}) })
+		err := run()
 		switch {
 		case !repeatable(err):
 			return err
@@ -105,32 +162,6 @@ func (t tx) one(ctx context.Context, what, query string, args ...any) error {
 		err = fmt.Errorf("%s: %d rows changed, want 1", what, n)
 	}
 	return err
-}
-
-func (t tx) CreateSlot(ctx context.Context, tenantID, key string, now time.Time) error {
-	if _, err := t.ExecContext(ctx, `
-INSERT INTO idempotency_slots (tenant_id, idempotency_key, current_action_id, generation, created_at, updated_at)
-VALUES (?, ?, NULL, 0, ?, ?)
-ON DUPLICATE KEY UPDATE tenant_id = tenant_id`, tenantID, key, now, now); err != nil {
-		return fmt.Errorf("create idempotency slot: %w", err)
-	}
-	return nil
-}
-
-func (t tx) LockSlot(ctx context.Context, tenantID, key string) (string, error) {
-	var holder sql.NullString
-	err := t.QueryRowContext(ctx, `
-SELECT current_action_id FROM idempotency_slots WHERE tenant_id = ? AND idempotency_key = ? FOR UPDATE`, tenantID, key).Scan(&holder)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return "", fmt.Errorf("lock idempotency slot: %w", err)
-	}
-	return holder.String, nil
-}
-
-func (t tx) SetSlot(ctx context.Context, tenantID, key, actionID string, now time.Time) error {
-	return t.one(ctx, "claim idempotency slot", `
-UPDATE idempotency_slots SET current_action_id = ?, generation = generation + 1, updated_at = ?
-WHERE tenant_id = ? AND idempotency_key = ?`, actionID, now, tenantID, key)
 }
 
 const (
@@ -204,6 +235,10 @@ LIMIT ? FOR UPDATE SKIP LOCKED`
 
 func (t tx) DueIntents(ctx context.Context, due lifecycle.Due, limit int) ([]staging.Intent, error) {
 	switch due.Kind {
+	case lifecycle.Outdated:
+		return t.outdatedIntents(ctx, due, limit)
+	case lifecycle.Escalatable:
+		return t.escalatable(ctx, due, limit)
 	case lifecycle.Claimable:
 		return t.lockIntents(ctx, claimableQuery, due.Now, due.Now, limit)
 	case lifecycle.Queryable:
@@ -243,9 +278,13 @@ func (t tx) DueIntents(ctx context.Context, due lifecycle.Due, limit int) ([]sta
 }
 
 func (t tx) lockIntents(ctx context.Context, query string, args ...any) ([]staging.Intent, error) {
-	rows, err := t.QueryContext(ctx, query, args...)
+	return queryIntents(ctx, t, "lock due intents", query, args...)
+}
+
+func queryIntents(ctx context.Context, q querier, what, query string, args ...any) ([]staging.Intent, error) {
+	rows, err := q.QueryContext(ctx, query, args...)
 	if err != nil {
-		return nil, fmt.Errorf("lock due intents: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	defer rows.Close()
 	var out []staging.Intent
@@ -257,7 +296,7 @@ func (t tx) lockIntents(ctx context.Context, query string, args ...any) ([]stagi
 		out = append(out, it)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("lock due intents: %w", err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	return out, nil
 }
@@ -277,12 +316,12 @@ INSERT INTO action_intents (
   tenant_id, action_id, actor_id, subject_id, tool_name, idempotency_key, nonce_hash, action_hash, policy_version,
   state, failure_class, failure_reason, action_payload, required_routes, result_payload,
   fact_snapshot_hash, fact_source_version, fact_snapshot, approval_rules, approval_round, reservations,
-  next_run_at, expires_at, version, created_at, updated_at
-) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  next_run_at, round_started_at, expires_at, version, created_at, updated_at
+) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		it.TenantID, it.ActionID, it.ActorID, nullString(it.SubjectID), it.ToolName, it.IdempotencyKey, nullString(it.NonceHash), it.ActionHash, it.PolicyVersion,
 		string(it.State), nullString(it.FailureClass), nullString(it.FailureReason), string(it.ActionPayload), routes, nullJSON(it.ResultPayload),
 		nullString(it.FactSnapshotHash), nullString(it.FactSourceVersion), nullJSON(it.FactSnapshot), nullJSON(it.ApprovalRules), it.ApprovalRound, nullJSON(it.Reservations),
-		nullTime(it.NextRunAt), it.ExpiresAt, it.Version, it.CreatedAt, it.UpdatedAt)
+		nullTime(it.NextRunAt), nullTime(it.RoundStartedAt), it.ExpiresAt, it.Version, it.CreatedAt, it.UpdatedAt)
 	switch {
 	case taken(err, "uq_intents_nonce"):
 		return ports.ErrReplay
@@ -298,16 +337,16 @@ func (t tx) UpdateIntent(ctx context.Context, it staging.Intent) error {
 		return err
 	}
 	return t.one(ctx, "update intent to "+string(it.State), `
-UPDATE action_intents SET state = ?, failure_class = ?, failure_reason = ?, required_routes = ?, result_payload = ?,
+UPDATE action_intents SET policy_version = ?, state = ?, failure_class = ?, failure_reason = ?, required_routes = ?, result_payload = ?,
   fact_snapshot_hash = ?, fact_source_version = ?, fact_snapshot = ?, executor_id = ?, execution_attempt_id = ?,
   approved_at = ?, expires_at = ?, manual_resolved_by = ?, manual_resolved_at = ?, manual_resolve_evidence_ref = ?,
-  quarantine_reviewed_by = ?, quarantine_review_reason = ?, quarantine_reviewed_at = ?, approval_rules = ?, approval_round = ?,
+  quarantine_reviewed_by = ?, quarantine_review_reason = ?, quarantine_reviewed_at = ?, approval_rules = ?, approval_round = ?, round_started_at = ?, escalated_at = ?,
   lease_owner = ?, lease_until = ?, next_run_at = ?, claim_count = ?, reconcile_count = ?, version = ?, updated_at = ?
 WHERE tenant_id = ? AND action_id = ? AND version = ?`,
-		string(it.State), nullString(it.FailureClass), nullString(it.FailureReason), routes, nullJSON(it.ResultPayload),
+		it.PolicyVersion, string(it.State), nullString(it.FailureClass), nullString(it.FailureReason), routes, nullJSON(it.ResultPayload),
 		nullString(it.FactSnapshotHash), nullString(it.FactSourceVersion), nullJSON(it.FactSnapshot), nullString(it.ExecutorID), nullString(it.ExecutionAttemptID),
 		nullTime(it.ApprovedAt), it.ExpiresAt, nullString(it.ManualResolvedBy), nullTime(it.ManualResolvedAt), nullString(it.ManualResolveEvidenceRef),
-		nullString(it.QuarantineReviewedBy), nullString(it.QuarantineReviewReason), nullTime(it.QuarantineReviewedAt), nullJSON(it.ApprovalRules), it.ApprovalRound,
+		nullString(it.QuarantineReviewedBy), nullString(it.QuarantineReviewReason), nullTime(it.QuarantineReviewedAt), nullJSON(it.ApprovalRules), it.ApprovalRound, nullTime(it.RoundStartedAt), nullTime(it.EscalatedAt),
 		nullString(it.LeaseOwner), nullTime(it.LeaseUntil), nullTime(it.NextRunAt), it.ClaimCount, it.ReconcileCount, it.Version, it.UpdatedAt,
 		it.TenantID, it.ActionID, it.Version-1)
 }
@@ -323,9 +362,9 @@ func (t tx) Grants(ctx context.Context, tenantID, actionID string) ([]staging.Ap
 
 func (t tx) InsertGrant(ctx context.Context, g staging.ApprovalGrant) error {
 	err := t.one(ctx, "insert approval grant", `
-INSERT INTO approval_grants (tenant_id, action_id, route_id, round, action_hash, policy_version, approved_by, token_id, token_hash, approved_at, expires_at)
-VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		g.TenantID, g.ActionID, g.RouteID, g.Round, g.ActionHash, g.PolicyVersion, g.ApprovedBy, nullString(g.TokenID), nullString(g.TokenHash), g.ApprovedAt, g.ExpiresAt)
+INSERT INTO approval_grants (tenant_id, action_id, route_id, round, action_hash, policy_version, approved_by, on_behalf_of, delegation_id, token_id, token_hash, approved_at, expires_at)
+VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		g.TenantID, g.ActionID, g.RouteID, g.Round, g.ActionHash, g.PolicyVersion, g.ApprovedBy, nullString(g.OnBehalfOf), nullString(g.DelegationID), nullString(g.TokenID), nullString(g.TokenHash), g.ApprovedAt, g.ExpiresAt)
 	if taken(err, "uq_grant_token") {
 		return ports.ErrTokenReused
 	}

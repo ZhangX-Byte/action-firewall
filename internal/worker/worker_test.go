@@ -50,6 +50,8 @@ type fakeEngine struct {
 	mu                                    sync.Mutex
 	queue                                 []staging.Intent
 	claims, sweeps, busy, maxBusy, worked int
+	rounds                                int
+	reevaluate                            func(context.Context)
 	limits                                []int
 	claimErr                              error
 	work                                  func(staging.Intent)
@@ -104,7 +106,16 @@ func (e *fakeEngine) ClaimMessages(context.Context, int) ([]ports.OutboxEvent, e
 }
 func (e *fakeEngine) Deliver(context.Context, ports.OutboxEvent) error { return nil }
 func (e *fakeEngine) Sweep(context.Context)                            { e.mu.Lock(); e.sweeps++; e.mu.Unlock() }
-func (e *fakeEngine) Due() (actions, messages <-chan struct{})         { return e.actions, e.messages }
+func (e *fakeEngine) Reevaluate(ctx context.Context) {
+	e.mu.Lock()
+	e.rounds++
+	round := e.reevaluate
+	e.mu.Unlock()
+	if round != nil {
+		round(ctx)
+	}
+}
+func (e *fakeEngine) Due() (actions, messages <-chan struct{}) { return e.actions, e.messages }
 
 func TestConcurrencyLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -189,6 +200,39 @@ func TestSweepsAtOnceAndThenRegularly(t *testing.T) {
 		stop()
 		if e.sweeps != 3 {
 			t.Fatalf("%d sweeps in 31s, want one at once and then every 15s", e.sweeps)
+		}
+	})
+}
+
+// A fact provider that hangs holds up nothing but other evaluations.
+func TestReevaluationsDoNotHoldUpSweeps(t *testing.T) {
+	quiet(t)
+	synctest.Test(t, func(t *testing.T) {
+		e := newFake(0)
+		finished := false
+		e.reevaluate = func(context.Context) { time.Sleep(25 * time.Second); finished = true }
+		stop := start(t, Config{Engine: e})
+		time.Sleep(16 * time.Second)
+		e.mu.Lock()
+		sweeps, rounds := e.sweeps, e.rounds
+		e.mu.Unlock()
+		if sweeps != 2 || rounds != 1 {
+			t.Errorf("%d sweeps and %d rounds after 16s", sweeps, rounds)
+		}
+		began := time.Now()
+		stop()
+		if !finished || time.Since(began) != 9*time.Second {
+			t.Errorf("stopped after %s, the round has ended: %v", time.Since(began), finished)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		e := newFake(0)
+		e.reevaluate = func(context.Context) { panic("bug") }
+		stop := start(t, Config{Engine: e})
+		time.Sleep(16 * time.Second)
+		stop()
+		if e.rounds != 2 || e.sweeps != 2 {
+			t.Errorf("%d rounds and %d sweeps after a panic", e.rounds, e.sweeps)
 		}
 	})
 }
@@ -420,6 +464,7 @@ func TestReplicasShareOneDatabase(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = db.Close() })
+		db.SetMaxOpenConns(8) // the server may be shared
 		svc := newService(t, mysql.New(db), calm(), func(_ context.Context, r executor.Request) (json.RawMessage, error) {
 			mu.Lock()
 			defer mu.Unlock()

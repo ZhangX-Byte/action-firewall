@@ -70,7 +70,7 @@ policies:
 		Executor: bundle.Executor{Protocol: executor.ProtocolV2, Endpoint: "https://exec.secret.internal/x",
 			QueryEndpoint: "https://exec.secret.internal/q", VerifiesCredential: true},
 		Approval: bundle.Approval{DistinctApprovers: true},
-	}, r.facts, r.exec); err != nil {
+	}, r.facts, r.exec, nil); err != nil {
 		t.Fatal(err)
 	}
 	callers, err := identity.NewStaticAPIKeys(map[string]identity.Binding{
@@ -265,12 +265,12 @@ func TestIntentDetailShowsLimitsAndInspection(t *testing.T) {
 		t.Errorf("after the execution: %+v", d.Limits)
 	}
 
-	// The details of a tool without a bundle are those of v0.4.
+	// The details of a tool without a bundle are those of v0.4 and what v1.0 says about approvals.
 	rec := r.do("POST", "/v2/actions", errCaller, submitBody("a1", "5"))
 	var plain actionView
 	_ = json.Unmarshal(rec.Body.Bytes(), &plain)
 	_, fields := detail(plain.ActionID)
-	if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, []string{"approval_grants", "attempts", "intent", "manual_actions"}) {
+	if got := slices.Sorted(maps.Keys(fields)); !slices.Equal(got, []string{"approval_grants", "attempts", "intent", "manual_actions", "reassignments", "routes"}) {
 		t.Errorf("fields = %v", got)
 	}
 

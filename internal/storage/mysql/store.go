@@ -78,8 +78,11 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 // Ready reports whether the database answers and has the tables of this version.
 // It reads no rows.
 func (s *Store) Ready(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.reconcile_count, g.round, s.key_id, e.format_version, a.last_query_result, o.dead_at, u.settled
-FROM action_intents i, approval_grants g, idempotency_slots s, audit_events e, execution_attempts a, outbox_events o, usage_ledger u LIMIT 0`)
+	rows, err := s.db.QueryContext(ctx, `SELECT i.reconcile_count, g.round, s.key_id, e.format_version, a.last_query_result, o.dead_at, u.settled,
+  r.report_hash, h.seq, c.reason, v.beats, w.evaluations, i.escalated_at, g.delegation_id, t.assigned_at, d.ended_by, n.closed_at, l.last_hash, j.result
+FROM action_intents i, approval_grants g, idempotency_slots s, audit_events e, execution_attempts a, outbox_events o, usage_ledger u,
+  policy_releases r, policy_heads h, policy_activations c, policy_versions v, policy_shadow_stats w,
+  approval_reassignments t, approval_delegations d, audit_anchors n, audit_anchor_chains l, audit_jobs j LIMIT 0`)
 	if err != nil {
 		return fmt.Errorf("check schema: %w", err)
 	}
@@ -143,7 +146,15 @@ func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 	if s == nil || s.db == nil {
 		return errors.New("nil MySQL store")
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	return inTx(ctx, s.db, fn)
+}
+
+type beginner interface {
+	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
+}
+
+func inTx(ctx context.Context, db beginner, fn func(*sql.Tx) error) error {
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return fmt.Errorf("begin transaction: %w", err)
 	}

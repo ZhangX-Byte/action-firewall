@@ -1,13 +1,7 @@
 package staging
 
 import (
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
-	"encoding/json"
-	"errors"
-	"strings"
+	"slices"
 	"time"
 )
 
@@ -19,75 +13,71 @@ type ApprovalGrant struct {
 	Round         uint32 // 0 means 1
 	ActionHash    string
 	PolicyVersion string
-	ApprovedBy    string
-	TokenID       string
-	TokenHash     string
-	ApprovedAt    time.Time
-	ExpiresAt     time.Time
+	ApprovedBy    string // who decided
+	// OnBehalfOf is whose right was used, if that is somebody else, and DelegationID
+	// what allowed it.
+	OnBehalfOf   string
+	DelegationID string
+	TokenID      string
+	TokenHash    string
+	ApprovedAt   time.Time
+	ExpiresAt    time.Time
 }
 
-var ErrInvalidToken = errors.New("invalid approval token")
-
-// ApprovalClaims are signed into a single-use approval token. The token binds
-// tenant, action, route, action hash, policy version and TTL. Single use is
-// enforced by the unique token_id / token_hash columns of approval_grants.
-type ApprovalClaims struct {
-	TokenID       string `json:"jti"`
-	TenantID      string `json:"tenant_id"`
-	ActionID      string `json:"action_id"`
-	RouteID       string `json:"route_id"`
-	ActionHash    string `json:"action_hash"`
-	PolicyVersion string `json:"policy_version"`
-	// Round is the approval round the token was issued for. Tokens issued before
-	// v0.4 have none, which means round 1.
-	Round     uint32    `json:"round,omitempty"`
-	ExpiresAt time.Time `json:"exp"`
+// Involves says whether the person decided, or lent the right to. Both count as used
+// wherever different people are required.
+func (g ApprovalGrant) Involves(person string) bool {
+	return SamePrincipal(g.ApprovedBy, person) || SamePrincipal(g.OnBehalfOf, person)
 }
 
-// IssueApprovalToken returns base64url(claims) + "." + base64url(HMAC).
-func IssueApprovalToken(secret []byte, c ApprovalClaims) (string, error) {
-	if len(secret) < 32 {
-		return "", errors.New("approval HMAC key must have at least 32 bytes")
-	}
-	body, err := json.Marshal(c)
-	if err != nil {
-		return "", err
-	}
-	payload := base64.RawURLEncoding.EncodeToString(body)
-	return payload + "." + sign(secret, payload), nil
+// SharesPerson says whether somebody is involved in both grants.
+func (g ApprovalGrant) SharesPerson(o ApprovalGrant) bool {
+	return g.Involves(o.ApprovedBy) || g.Involves(o.OnBehalfOf)
 }
 
-// VerifyApprovalToken checks the signature and TTL and returns the claims.
-func VerifyApprovalToken(secret []byte, token string, now time.Time) (ApprovalClaims, error) {
-	payload, signature, ok := strings.Cut(token, ".")
-	if !ok || len(secret) < 32 || !hmac.Equal([]byte(signature), []byte(sign(secret, payload))) {
-		return ApprovalClaims{}, ErrInvalidToken
-	}
-	body, err := base64.RawURLEncoding.DecodeString(payload)
-	if err != nil {
-		return ApprovalClaims{}, ErrInvalidToken
-	}
-	var c ApprovalClaims
-	if err := json.Unmarshal(body, &c); err != nil || c.TokenID == "" {
-		return ApprovalClaims{}, ErrInvalidToken
-	}
-	if !now.Before(c.ExpiresAt) {
-		return ApprovalClaims{}, ErrInvalidToken
-	}
-	return c, nil
+// Involves says whether the action was submitted by or on behalf of the person.
+func (it Intent) Involves(person string) bool {
+	return SamePrincipal(person, it.ActorID) || SamePrincipal(person, it.SubjectID)
 }
 
-const approvalTokenHashDomain = "action-firewall/approval-token/v1\x00"
-
-// TokenHash is the domain-separated stored fingerprint of an approval token;
-// raw tokens are never persisted.
-func TokenHash(token string) string {
-	sum := sha256.Sum256([]byte(approvalTokenHashDomain + token))
-	return hex.EncodeToString(sum[:])
+// Reassignment says who alone decides a route in one round of an action.
+type Reassignment struct {
+	TenantID   string
+	ActionID   string
+	Round      uint32
+	RouteID    string
+	AssignedTo string
+	AssignedBy string
+	Reason     string
+	AssignedAt time.Time
 }
 
-func sign(secret []byte, payload string) string {
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write([]byte(payload))
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+// AssigneeOf returns who alone may decide the route in the current round, or "" if every
+// approver of the route may.
+func (it Intent) AssigneeOf(route string, all []Reassignment) string {
+	i := slices.IndexFunc(all, func(r Reassignment) bool { return r.RouteID == route && r.Round == max(it.ApprovalRound, 1) })
+	if i < 0 {
+		return ""
+	}
+	return all[i].AssignedTo
 }
+
+// MaxDelegation is the longest time for which a right can be lent.
+const MaxDelegation = 14 * 24 * time.Hour
+
+// Delegation lets one person decide a route in the place of another one.
+type Delegation struct {
+	TenantID  string
+	ID        string
+	RouteID   string
+	Delegator string // whose right it is
+	Delegate  string // who may use it
+	Reason    string
+	CreatedAt time.Time
+	EndsAt    time.Time
+	EndedAt   *time.Time // if somebody ended it before
+	EndedBy   string
+}
+
+// ActiveAt says whether the delegation can be used.
+func (d Delegation) ActiveAt(now time.Time) bool { return d.EndedAt == nil && now.Before(d.EndsAt) }

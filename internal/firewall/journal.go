@@ -100,6 +100,7 @@ func (s *Service) committedRows(ctx context.Context, j *journal, rows []staging.
 }
 
 func (s *Service) passOn(ctx context.Context, fx effect) string {
+	s.measure(fx)
 	warning := s.mirror(fx.events...)
 	switch {
 	case !s.queued:

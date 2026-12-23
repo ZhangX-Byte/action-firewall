@@ -2,18 +2,50 @@
 @tailwind components;
 @tailwind utilities;
 
+:root { --font-cjk: 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', 'Noto Sans CJK SC', 'Noto Sans SC'; }
+:root:lang(ja) { --font-cjk: 'Hiragino Sans', 'Yu Gothic UI', 'Meiryo', 'Noto Sans CJK JP', 'Noto Sans JP'; }
+:root:lang(ko) { --font-cjk: 'Apple SD Gothic Neo', 'Malgun Gothic', 'Noto Sans CJK KR', 'Noto Sans KR'; }
+
 @layer base {
+  html { font-size: 100%; }
+  @media (min-width: 1800px) { html { font-size: 106.25%; } }
+  @media (min-width: 2300px) { html { font-size: 118.75%; } }
+
   html,
   body {
     @apply bg-canvas text-slate-900 font-sans;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
+  body { @apply text-sm; }
 
   code,
   pre,
   .font-mono {
     font-variant-numeric: tabular-nums;
   }
+
+  :is(button, a, summary, input, select, textarea):focus-visible {
+    outline: 2px solid theme('colors.accent.500');
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .card { @apply min-w-0 rounded-xl border border-border bg-white; }
+  .no-scrollbar { scrollbar-width: none; }
+  .no-scrollbar::-webkit-scrollbar { display: none; }
+  .card-head { @apply flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border px-5 py-3.5; }
+  .card-title { @apply text-base font-semibold text-slate-900; }
+  .page-title { @apply text-xl font-semibold text-slate-900; }
+  .page-hint { @apply mt-1 text-sm text-slate-600; }
+  .btn { @apply inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50; }
+  .btn-primary { @apply btn bg-accent-600 text-white hover:bg-accent-700; }
+  .btn-quiet { @apply btn border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 hover:text-slate-900; }
+  .btn-approve { @apply btn bg-emerald-700 text-white hover:bg-emerald-800; }
+  .btn-danger { @apply btn border border-rose-300 bg-white text-rose-700 hover:bg-rose-50; }
+  .btn-link { @apply font-medium text-accent-700 underline-offset-4 hover:underline; }
+  .label { @apply block text-sm font-medium text-slate-700; }
+  .input { @apply mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-accent-500; }
+  .table-head { @apply border-b border-border bg-slate-50 text-left text-xs font-medium text-slate-600; }
 }
 
 .tabular-nums {

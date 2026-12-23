@@ -1,0 +1,20 @@
+tool:
+  name: send_voucher
+  version: "1"
+policies:
+  - id: known-problem
+    require: [customer_active, reason_confirmed]
+    reason_code: NO_REASON_FOR_VOUCHER
+  - id: daily-amount
+    condition: usage["actor_day_amount"] + action.arguments["amount"] > 1000
+    decision: deny
+    reason_code: DAILY_AMOUNT_EXCEEDED
+  - id: large-voucher
+    condition: action.arguments["amount"] > 100
+    decision: approve
+    reason_code: LARGE_VOUCHER
+    approval_route: support_lead
+  - id: small-voucher
+    condition: action.arguments["amount"] <= 100
+    decision: allow
+    reason_code: SMALL_VOUCHER

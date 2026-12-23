@@ -80,7 +80,7 @@ func executed(it staging.Intent) bool {
 type request struct {
 	reg      ActionRegistration
 	env      envelope.ActionEnvelope
-	key      string
+	slots    []ports.SlotKey // see slotKeys
 	hash     string
 	args     map[string]any // normalized
 	payload  json.RawMessage
@@ -104,16 +104,43 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (Submission, err
 		wait = *in.Wait
 	}
 
-	holder, replay, err := s.store.FindReplay(ctx, ports.ReplayQuery{TenantID: tc.TenantID, IdempotencyKey: req.key,
-		ActionHash: req.hash, ActorID: tc.Actor.ID, Now: s.clock()})
+	holder, replay, err := s.store.FindReplay(ctx, ports.ReplayQuery{TenantID: tc.TenantID, IdempotencyKey: req.slots[0].Key,
+		PreviousKey: req.previous().Key, ActionHash: req.hash, ActorID: tc.Actor.ID, Now: s.clock()})
 	if err != nil {
 		return Submission{}, err
 	}
 	if replay {
+		s.meter.Submitted(holder.ToolName, "replayed")
 		return s.replay(ctx, holder, wait), nil
 	}
+	// An activation between the evaluation and the commit is noticed by the store.
+	var known factSheet
+	for try := 1; ; try++ {
+		if req.reg, _, err = s.usable(ctx, req.env.Action.Tool.Name); err != nil {
+			return Submission{}, err
+		}
+		sub, err := s.stage(ctx, req, &known, wait)
+		if try == maxPolicyTries || !errors.Is(err, ports.ErrPolicyMoved) {
+			return sub, err
+		}
+		if _, err := s.load(ctx, req.env.Action.Tool.Name); err != nil {
+			return Submission{}, err
+		}
+	}
+}
 
-	snap, factMap, factErr := s.fetchFacts(ctx, req.reg, req.env, req.hash)
+// previous is empty in a process with one secret.
+func (r request) previous() ports.SlotKey {
+	if len(r.slots) < 2 {
+		return ports.SlotKey{}
+	}
+	return r.slots[1]
+}
+
+// stage evaluates a submission under the policy of req.reg and stores it.
+func (s *Service) stage(ctx context.Context, req request, known *factSheet, wait time.Duration) (Submission, error) {
+	tc := req.env.TrustedContext
+	snap, factMap, factErr := s.factsOf(ctx, req.reg, req.env, req.hash, known)
 	// Taken after the facts, which may be slow: every deadline counts from here.
 	now := s.clock()
 	limits, err := reservations(req.reg, req.env, req.args, now)
@@ -121,6 +148,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (Submission, err
 		return Submission{}, err
 	}
 	var eval policy.Result
+	var asked policy.EvaluationInput
 	var seen staging.DecisionContext
 	var evalTime time.Duration
 	j := s.journal(now)
@@ -133,7 +161,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (Submission, err
 			ActorID:           tc.Actor.ID,
 			SubjectID:         principalID(tc.Subject),
 			ToolName:          req.env.Action.Tool.Name,
-			IdempotencyKey:    req.key,
+			IdempotencyKey:    req.slots[0].Key,
 			NonceHash:         req.env.NonceHash(),
 			ActionHash:        req.hash,
 			PolicyVersion:     req.reg.Engine.Version(),
@@ -143,15 +171,18 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (Submission, err
 			FactSnapshot:      encodeFacts(snap),
 			ExpiresAt:         now.Add(s.approvalTTL(req.reg)),
 		},
-		Counters: req.counters,
-		Limits:   limits,
-		Now:      now,
+		Counters:  req.counters,
+		Limits:    limits,
+		PolicySeq: req.reg.seq,
+		KeyID:     req.slots[0].KeyID,
+		Previous:  req.previous(),
+		Now:       now,
 		Decide: func(dc staging.DecisionContext) (staging.InitialDecision, error) {
 			seen = dc
 			start := time.Now()
-			eval = req.reg.restrict(req.reg.Engine.Evaluate(ctx, policy.EvaluationInput{
-				Envelope: req.env, Facts: factMap, Counters: dc.Counters, IdempotencyKeySeen: &dc.KeySeen, Usage: dc.Usage,
-			}))
+			asked = policy.EvaluationInput{
+				Envelope: req.env, Facts: factMap, Counters: dc.Counters, IdempotencyKeySeen: &dc.KeySeen, Usage: dc.Usage}
+			eval = req.reg.restrict(req.reg.Engine.Evaluate(ctx, asked))
 			if dc.KeySeen {
 				eval = denyDuplicate(eval)
 			}
@@ -160,7 +191,7 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (Submission, err
 		},
 		Effects: j.effects(func(after staging.Intent) effect {
 			details := map[string]any{
-				"idempotency_key":  req.key,
+				"idempotency_key":  req.slots[0].Key,
 				"idempotency_seen": seen.KeySeen,
 				"counters":         seen.Counters,
 				"hits":             eval.Hits,
@@ -195,16 +226,16 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (Submission, err
 	}
 	if res.Replayed {
 		// The same action was submitted while the facts were fetched.
+		s.meter.Submitted(res.Intent.ToolName, "replayed")
 		return s.replay(ctx, res.Intent, wait), nil
 	}
 	s.recordEval(tc.TenantID, eval.Decision, evalTime)
-	var written []staging.Intent
-	if res.Expired != nil {
-		written = append(written, *res.Expired)
+	if !res.Context.KeySeen {
+		s.offer(req.reg, shadowJob{tool: req.env.Action.Tool.Name, in: asked, hash: req.hash, active: eval.Decision})
 	}
-	written = append(written, res.Intent)
+	written := append(res.Expired, res.Intent)
 	sub := Submission{
-		ActionID: res.Intent.ActionID, IdempotencyKey: req.key,
+		ActionID: res.Intent.ActionID, IdempotencyKey: req.slots[0].Key,
 		Envelope: req.env, Intent: res.Intent, Evaluation: eval,
 		ShadowMode: s.shadowMode, IdempotencyConflict: res.Context.KeySeen,
 		AuditError: s.committedRows(ctx, j, written),
@@ -288,10 +319,10 @@ func (s *Service) validate(ctx context.Context, in SubmitRequest) (request, erro
 		return request{}, err // before anybody is asked for facts
 	}
 	req := request{reg: reg, args: args}
-	if req.key, err = env.IdempotencyKey(s.idempotencySecret, def); err != nil {
+	if req.slots, err = s.slotKeys(env, def); err != nil {
 		return request{}, err
 	}
-	env.TrustedContext.IdempotencyKey = req.key
+	env.TrustedContext.IdempotencyKey = req.slots[0].Key
 	if req.hash, err = env.ActionHash(); err != nil {
 		return request{}, err
 	}
@@ -418,8 +449,13 @@ func (s *Service) approvalTTL(reg ActionRegistration) time.Duration {
 	return positiveOr(reg.Engine.Definition().ApprovalTTL, s.defaultApprovalTTL)
 }
 
-// fetchFacts asks the provider of the tool and checks the answer.
-func (s *Service) fetchFacts(ctx context.Context, reg ActionRegistration, env envelope.ActionEnvelope, actionHash string) (facts.Snapshot, map[string]any, error) {
+// factSheet keeps the facts of one action while it is evaluated again.
+type factSheet struct{ snap *facts.Snapshot }
+
+// factsOf returns the facts of an action. Those that are known already are used again
+// unless they are too old by now: another policy asks for the same ones, because the
+// definition is no part of a release.
+func (s *Service) factsOf(ctx context.Context, reg ActionRegistration, env envelope.ActionEnvelope, actionHash string, known *factSheet) (facts.Snapshot, map[string]any, error) {
 	requested := reg.Engine.Definition().Facts.Requested
 	// Whatever the inspector refuses is denied without facts. The provider may run the
 	// text it gets, for example to count the rows that a statement would change.
@@ -435,21 +471,26 @@ func (s *Service) fetchFacts(ctx context.Context, reg ActionRegistration, env en
 		Tool:           env.Action.Tool,
 		Arguments:      env.Action.Arguments,
 	}
+	rules := facts.Rules{MaxAge: s.factMaxAgeOf(reg), MaxSkew: 5 * time.Second, RequireAll: true}
+	if known.snap != nil {
+		if snap, err := facts.Verify(q, *known.snap, s.clock(), rules); err == nil {
+			return snap, snap.Facts, nil
+		}
+	}
 	snap, err := facts.Fetch(ctx, reg.Facts, q)
 	if err != nil {
 		return facts.Snapshot{}, nil, err
 	}
-	snap, err = facts.Verify(q, snap, s.clock(), facts.Rules{
-		MaxAge:     s.factMaxAgeOf(reg),
-		MaxSkew:    5 * time.Second,
-		RequireAll: true,
-	})
+	snap, err = facts.Verify(q, snap, s.clock(), rules)
 	if err != nil {
 		return facts.Snapshot{}, nil, err
 	}
 	if snap.Facts, err = facts.Normalize(snap.Facts); err != nil {
 		return facts.Snapshot{}, nil, err
 	}
+	keep := snap
+	keep.SnapshotHash = "" // it covers the facts as the provider wrote them
+	known.snap = &keep
 	return snap, snap.Facts, nil
 }
 

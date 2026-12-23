@@ -86,8 +86,66 @@ func (s *Service) Process(ctx context.Context, it staging.Intent) (sub Submissio
 	defer s.running.begin()()
 	defer func() { s.waiters.publish(it, sub, err) }()
 	recheckCtx, cancel := detached(ctx, recheckTimeout)
-	r, failure := s.recheck(recheckCtx, it)
-	cancel()
+	defer cancel()
+	var known factSheet
+	for try := 1; ; try++ {
+		sub, err = s.processOnce(ctx, recheckCtx, it, &known)
+		switch {
+		case errors.Is(err, ErrPolicyUnavailable), errors.Is(err, ports.ErrVersionNotCurrent):
+			return s.giveBack(ctx, it, err)
+		case !errors.Is(err, ports.ErrPolicyMoved):
+			return sub, err
+		case try == maxPolicyTries || recheckCtx.Err() != nil:
+			return s.giveBack(ctx, it, err)
+		}
+		if _, err := s.load(recheckCtx, it.ToolName); err != nil {
+			return s.giveBack(ctx, it, err)
+		}
+	}
+}
+
+// giveBack leaves a claimed action to a process that may decide about it. Nothing has
+// failed: it stays permitted until its window ends.
+func (s *Service) giveBack(ctx context.Context, it staging.Intent, cause error) (Submission, error) {
+	ctx, cancel := detached(ctx, writeBackTimeout)
+	defer cancel()
+	now := s.clock()
+	reason := "POLICY_UNAVAILABLE"
+	if errors.Is(cause, ports.ErrVersionNotCurrent) || errors.Is(cause, ports.ErrPolicyMoved) {
+		reason = "POLICY_CHANGED"
+	}
+	j := s.journal(now)
+	after, err := s.store.ReturnClaim(ctx, ports.ReturnClaimInput{Ref: ports.RefOf(it), NextRunAt: now.Add(returnDelay), Now: now,
+		Effects: j.effects(func(after staging.Intent) effect {
+			ev := s.event(after, "action.claim_returned", now, map[string]any{"worker_id": s.workerID})
+			ev.Reason = reason
+			return effect{events: []audit.Event{ev}}
+		})})
+	s.committed(ctx, j, err)
+	if err != nil {
+		return s.overtaken(it, after, err)
+	}
+	return s.stored(after), nil
+}
+
+// processOnce is Process under the policy that the tool has now. After an error that
+// is about the policy nothing has changed.
+func (s *Service) processOnce(ctx, recheckCtx context.Context, it staging.Intent, known *factSheet) (Submission, error) {
+	reg, registered, err := s.usable(recheckCtx, it.ToolName)
+	if err != nil {
+		return s.stored(it), err
+	}
+	outdated := false
+	if registered {
+		if outdated, err = s.mayReplace(recheckCtx, reg, it.ToolName, it.PolicyVersion); err != nil {
+			return s.stored(it), err
+		}
+	} else if heads, err := s.store.PolicyHeads(recheckCtx, []string{it.ToolName}); err != nil {
+		return s.stored(it), err
+	} else {
+		reg.seq = heads[0].Seq // no policy decides, so any will do
+	}
+	r, failure := s.recheck(recheckCtx, it, reg, registered, outdated, known)
 
 	storeCtx, cancel := detached(ctx, writeBackTimeout)
 	defer cancel()
@@ -107,6 +165,7 @@ func (s *Service) Process(ctx context.Context, it staging.Intent) (sub Submissio
 		// sent. If it did commit, its lease ends in UNKNOWN.
 		return s.overtaken(it, run.it, err)
 	}
+	s.offer(r.reg, r.asked)
 	return s.execute(ctx, run, r)
 }
 
@@ -122,6 +181,10 @@ type recheck struct {
 	approvers []string // everybody who permitted the action
 	waived    []string // quarantine rules that a reviewer lifted
 	details   map[string]any
+	// outdated means that the action was permitted under another policy. Then what
+	// people have decided does not count, and the action gets the version of reg.
+	outdated bool
+	asked    shadowJob
 }
 
 // recheckFailure means that no decision was reached.
@@ -130,11 +193,18 @@ type recheckFailure struct {
 	err    error
 }
 
-func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *recheckFailure) {
-	var r recheck
+// newVersion is what the store has to write, see ports.FinishRecheckInput.
+func (r recheck) newVersion() string {
+	if !r.outdated {
+		return ""
+	}
+	return r.reg.Engine.Version()
+}
+
+func (s *Service) recheck(ctx context.Context, it staging.Intent, reg ActionRegistration, registered, outdated bool, known *factSheet) (recheck, *recheckFailure) {
+	r := recheck{reg: reg, outdated: outdated}
 	fail := func(reason string, err error) (recheck, *recheckFailure) { return r, &recheckFailure{reason, err} }
-	var known bool
-	if r.reg, known = s.actions[it.ToolName]; !known {
+	if !registered {
 		return fail("RECHECK_UNKNOWN_TOOL", ErrUnknownTool)
 	}
 	if err := json.Unmarshal(it.ActionPayload, &r.env); err != nil {
@@ -146,7 +216,7 @@ func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *rec
 		r.details = map[string]any{"shadow": s.shadowMode, "shadow_mode": s.shadowMode, "would_decide": string(r.eval.Decision)}
 		return r, nil
 	}
-	snap, factMap, err := s.fetchFacts(ctx, r.reg, r.env, it.ActionHash)
+	snap, factMap, err := s.factsOf(ctx, r.reg, r.env, it.ActionHash, known)
 	if err != nil {
 		return fail("RECHECK_FACT_PROVIDER_ERROR", err)
 	}
@@ -165,8 +235,7 @@ func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *rec
 		}
 	}
 	blockedByOther, err := readAgain(ctx, func() (bool, error) {
-		_, blocked, err := s.store.SlotHolder(ctx, it.TenantID, it.IdempotencyKey, it.ActionID)
-		return blocked, err
+		return s.blockedByOther(ctx, it, r.env, r.reg.Engine.Definition())
 	})
 	if err != nil {
 		return fail("RECHECK_IDEMPOTENCY_ERROR", err)
@@ -176,27 +245,37 @@ func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *rec
 		return fail("RECHECK_GRANT_QUERY_ERROR", err)
 	}
 	current := it.CurrentGrants(stored)
+	given := len(current)
+	if r.outdated {
+		current = nil // people saw other rules
+	}
 	for _, g := range current {
 		r.approvers = append(r.approvers, g.ApprovedBy)
 	}
-	given := len(current)
-	if r.reg.Engine.Accepts(it.PolicyVersion) { // else all of them are invalid
-		current = r.reg.standing(it, current)
-	}
+	current = r.reg.standing(it, current)
 	var grants []policy.ApprovalGrant
 	for _, g := range current {
 		grants = append(grants, policy.ApprovalGrant{RouteID: g.RouteID, ActionHash: g.ActionHash, PolicyVersion: g.PolicyVersion})
 	}
-	if it.QuarantineReviewedBy != "" {
+	if it.QuarantineReviewedBy != "" && !r.outdated {
 		r.approvers = append(r.approvers, it.QuarantineReviewedBy)
 		r.waived = waivedRules(it)
 	}
 
 	start := time.Now()
 	// Without the sums of the submission the engine denies.
-	usage, _ := it.SeenUsage(r.reg.Engine.Limits())
+	limits := r.reg.Engine.Limits()
+	usage, fits := it.SeenUsage(limits)
 	in := policy.EvaluationInput{Envelope: r.env, Facts: factMap, Counters: counters, IdempotencyKeySeen: &blockedByOther, Usage: usage}
-	r.eval = r.evaluate(ctx, it, in, grants)
+	r.asked = shadowJob{tool: it.ToolName, in: in, hash: it.ActionHash, grants: grants, waived: r.waived}
+	if invalid := r.invalidated(it, given, fits || len(limits) == 0); invalid != "" {
+		r.eval = policy.Result{Decision: policy.Deny, PolicyVersion: r.reg.Engine.Version(), Reason: invalid, Matched: []string{}}
+	} else {
+		r.eval = r.evaluate(ctx, it, in, grants)
+		if !blockedByOther {
+			r.asked.active = r.eval.Decision
+		}
+	}
 	if r.eval.Decision == policy.Approve && len(grants) > 0 {
 		// A new round starts. Grants of this one will not count in it, so it has to
 		// ask for every route, not only for the missing ones.
@@ -206,7 +285,7 @@ func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *rec
 		r.eval = denyDuplicate(r.eval)
 	}
 	r.eval = r.versioned(it, r.reg.restrict(r.eval))
-	if len(r.approvers) > 0 { // a direct permit was already counted when it was given
+	if len(r.approvers) > 0 || r.outdated { // a direct permit was already counted when it was given
 		s.recordEval(it.TenantID, r.eval.Decision, time.Since(start))
 	}
 	r.details = map[string]any{
@@ -240,10 +319,32 @@ func (r recheck) explain(after staging.Intent) map[string]any {
 	return r.details
 }
 
+// invalidated says why an action with an outdated version cannot even be evaluated
+// again, or nothing. Otherwise the engine finds out what is wrong with a permit.
+func (r recheck) invalidated(it staging.Intent, grants int, usageFits bool) string {
+	hash, err := r.env.ActionHash()
+	switch {
+	case !r.outdated:
+		return ""
+	case err == nil && hash == it.ActionHash && usageFits:
+		return ""
+	case err == nil && hash == it.ActionHash:
+		return "PERMIT_INVALIDATED" // reserved under limits that do not exist any more
+	case it.QuarantineReviewedBy != "":
+		return "QUARANTINE_RELEASE_INVALIDATED"
+	case grants > 0:
+		return "APPROVAL_INVALIDATED"
+	}
+	return "PERMIT_INVALIDATED"
+}
+
 // evaluate binds the evaluation to the action and the policy version that were
-// permitted.
+// permitted. For an outdated version there is nothing to bind it to.
 func (r recheck) evaluate(ctx context.Context, it staging.Intent, in policy.EvaluationInput, grants []policy.ApprovalGrant) policy.Result {
 	engine := r.reg.Engine
+	if r.outdated {
+		return engine.Evaluate(ctx, in)
+	}
 	if it.QuarantineReviewedBy != "" {
 		return engine.RecheckAfterQuarantineRelease(ctx, in, it.ActionHash, it.PolicyVersion, grants, r.waived)
 	}
@@ -287,7 +388,7 @@ func (s *Service) refuse(ctx context.Context, it staging.Intent, r recheck) (Sub
 		return s.recheckFailed(ctx, it, r, &recheckFailure{"RECHECK_ENCODE_ERROR", err})
 	}
 	in := ports.FinishRecheckInput{Ref: ports.RefOf(it), To: staging.Rejected, FailureReason: nonEmpty(r.eval.Reason, "DENIED"),
-		Evaluation: encoded, Facts: r.facts, Now: now}
+		Evaluation: encoded, Facts: r.facts, PolicySeq: r.reg.seq, NewVersion: r.newVersion(), Now: now}
 	eventType := "recheck.denied"
 	switch {
 	case r.eval.Decision == policy.Allow && s.shadowMode:
@@ -304,7 +405,7 @@ func (s *Service) refuse(ctx context.Context, it staging.Intent, r recheck) (Sub
 	}
 	j := s.journal(now)
 	in.Effects = j.effects(func(after staging.Intent) effect {
-		fx := effect{events: []audit.Event{withEvaluation(s.event(after, eventType, now, r.explain(after)), r.eval)}}
+		fx := effect{events: append(s.reevaluated(it, after, r, now), withEvaluation(s.event(after, eventType, now, r.explain(after)), r.eval))}
 		if after.State == staging.PendingApproval {
 			fx.messages = s.approvalMessage(after)
 		} else {
@@ -319,6 +420,7 @@ func (s *Service) refuse(ctx context.Context, it staging.Intent, r recheck) (Sub
 	if err != nil {
 		return s.overtaken(it, after, err)
 	}
+	s.offer(r.reg, r.asked)
 	return Submission{
 		ActionID: after.ActionID, IdempotencyKey: after.IdempotencyKey, Envelope: r.env, Intent: after, Evaluation: r.eval,
 		ShadowMode: s.shadowMode, AuditError: warning, Message: s.decisionMessage(after.State, r.eval.Decision),
@@ -331,7 +433,7 @@ func (s *Service) recheckFailed(ctx context.Context, it staging.Intent, r rechec
 	now := s.clock()
 	j := s.journal(now)
 	after, err := s.store.FinishRecheck(ctx, ports.FinishRecheckInput{
-		Ref: ports.RefOf(it), To: staging.Quarantined, FailureClass: staging.FailurePreExecution, FailureReason: failure.reason, Now: now,
+		Ref: ports.RefOf(it), To: staging.Quarantined, FailureClass: staging.FailurePreExecution, FailureReason: failure.reason, PolicySeq: r.reg.seq, Now: now,
 		Effects: j.effects(func(after staging.Intent) effect {
 			return effect{
 				events: []audit.Event{s.event(after, "recheck.quarantined_on_error", now, map[string]any{
@@ -374,14 +476,19 @@ func (s *Service) begin(ctx context.Context, it staging.Intent, r recheck) (exec
 	if err != nil {
 		return execution{}, err
 	}
+	slots, err := s.slotsOf(it, r.env, r.reg.Engine.Definition())
+	if err != nil {
+		return execution{}, err
+	}
 	now := s.clock()
 	run := execution{startedAt: now, credentialExpires: now.Add(s.credentialTTL), begun: s.journal(now)}
 	run.it, err = s.store.BeginExecution(ctx, ports.BeginInput{
 		Ref: ports.RefOf(it), WorkerID: s.workerID, ExecutorID: s.executorID, AttemptID: attemptID,
 		Lease: s.timeoutOf(r.reg) + ports.ExecutionLeaseMargin, Evaluation: encoded, Facts: r.facts, Now: now,
+		PolicySeq: r.reg.seq, NewVersion: r.newVersion(), Slots: slots,
 		Effects: run.begun.effects(func(after staging.Intent) effect {
 			return effect{
-				events:  []audit.Event{withEvaluation(s.event(after, "recheck.allowed", now, r.explain(after)), r.eval)},
+				events:  append(s.reevaluated(it, after, r, now), withEvaluation(s.event(after, "recheck.allowed", now, r.explain(after)), r.eval)),
 				attempt: &ports.AttemptChange{Start: &ports.AttemptStart{WorkerID: s.workerID, CredentialExpiresAt: run.credentialExpires}},
 			}
 		}),
@@ -394,7 +501,9 @@ func (s *Service) begin(ctx context.Context, it staging.Intent, r recheck) (exec
 
 // execute sends an action that is committed as EXECUTING and stores the answer.
 func (s *Service) execute(ctx context.Context, run execution, r recheck) (Submission, error) {
+	began := time.Now()
 	outcome, sentAt := s.callDownstream(ctx, run, r)
+	s.meter.Executed(run.it.ToolName, outcome.State, outcome.Sent(), time.Since(began))
 	// Only now: a slow copy of the audit log must not delay the execution.
 	warning := s.committed(ctx, run.begun, nil)
 	after, settleWarning, err := s.settle(ctx, run, r, outcome, sentAt)
@@ -428,7 +537,7 @@ func (s *Service) callDownstream(ctx context.Context, run execution, r recheck) 
 	notSent := func(reason string) (executor.Outcome, time.Time) {
 		return executor.Outcome{State: staging.Failed, FailureClass: staging.FailurePreExecution, FailureReason: reason}, time.Time{}
 	}
-	cred, err := executor.IssueCredential(s.credentialSecret, s.credentialScope(run.it, r.env, run.credentialExpires))
+	cred, keyID, err := executor.IssueCredentialWith(s.credentialsOf(r.reg), s.credentialScope(run.it, r.env, run.credentialExpires))
 	if err != nil {
 		return notSent("CREDENTIAL_UNAVAILABLE")
 	}
@@ -450,6 +559,7 @@ func (s *Service) callDownstream(ctx context.Context, run execution, r recheck) 
 		FactSourceVersion: run.it.FactSourceVersion,
 		AttemptID:         run.it.ExecutionAttemptID,
 		Credential:        cred,
+		CredentialKeyID:   keyID,
 	})
 	if !outcome.Sent() {
 		now = time.Time{}
@@ -598,7 +708,7 @@ func readAgain[T any](ctx context.Context, read func() (T, error)) (T, error) {
 // because the CAS makes repeating a write harmless.
 func isTransient(err error) bool {
 	for _, permanent := range []error{
-		ports.ErrConflict, ports.ErrNotFound, ports.ErrInvalidInput, ports.ErrInvalidEffects, audit.ErrSensitiveField,
+		ports.ErrConflict, ports.ErrNotFound, ports.ErrInvalidInput, ports.ErrInvalidEffects, ports.ErrPolicyMoved, ports.ErrVersionNotCurrent, audit.ErrSensitiveField,
 		staging.ErrInvalidTransition, staging.ErrUnknownExecution,
 	} {
 		if errors.Is(err, permanent) {

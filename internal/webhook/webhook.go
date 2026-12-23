@@ -17,6 +17,8 @@ import (
 	"net/url"
 	"strconv"
 	"time"
+
+	"action-firewall/internal/keys"
 )
 
 const (
@@ -24,7 +26,7 @@ const (
 	HeaderTimestamp = "X-AF-Timestamp"
 	HeaderSignature = "X-AF-Signature"
 
-	MinSecretBytes = 32
+	MinSecretBytes = keys.MinSecretBytes
 	MaxBodyBytes   = 1 << 20
 	// DefaultTimeout covers one delivery including the answer.
 	DefaultTimeout = 10 * time.Second
@@ -57,7 +59,9 @@ func IsPermanent(err error) bool {
 }
 
 type Config struct {
-	URL     string
+	URL string
+	// Either Keys, whose current secret signs, or a single Secret.
+	Keys    *keys.Ring
 	Secret  []byte
 	Client  *http.Client     // optional; its redirect policy is ignored
 	Timeout time.Duration    // DefaultTimeout if zero
@@ -74,10 +78,15 @@ func New(cfg Config) (*Sender, error) {
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		return nil, errors.New("webhook url is not a valid http(s) url")
 	}
-	if len(cfg.Secret) < MinSecretBytes {
-		return nil, fmt.Errorf("webhook secret must have at least %d bytes", MinSecretBytes)
+	switch {
+	case cfg.Keys == nil:
+		if cfg.Keys, err = keys.NewRing(cfg.Secret, nil); err != nil {
+			return nil, fmt.Errorf("webhook secret must have at least %d bytes", MinSecretBytes)
+		}
+		cfg.Secret = nil
+	case len(cfg.Secret) > 0:
+		return nil, errors.New("webhook needs either a secret or a key ring, not both")
 	}
-	cfg.Secret = bytes.Clone(cfg.Secret)
 	if cfg.Timeout <= 0 {
 		cfg.Timeout = DefaultTimeout
 	}
@@ -102,7 +111,9 @@ func (s *Sender) Send(ctx context.Context, eventID string, body []byte) error {
 	header.Set("Content-Type", "application/json; charset=utf-8")
 	header.Set(HeaderEventID, eventID)
 	header.Set(HeaderTimestamp, timestamp)
-	header.Set(HeaderSignature, signatureVersion+sign(s.cfg.Secret, timestamp, body))
+	key := s.cfg.Keys.Current()
+	header.Set(keys.Header, key.ID())
+	header.Set(HeaderSignature, signatureVersion+sign(key.Secret(), timestamp, body))
 	ctx, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
 	_, _, err := Post(ctx, s.cfg.Client, s.cfg.URL, header, body)
@@ -145,13 +156,27 @@ func Post(ctx context.Context, client *http.Client, url string, header http.Head
 	}
 }
 
-// Verify checks a received message and returns its event id, by which the
-// receiver must drop duplicates. body is the raw request body. now may differ from
-// the timestamp by up to tolerance, or DefaultTolerance if that is zero.
+// Verify is VerifyWith for a receiver that has a single secret.
 func Verify(secret []byte, header http.Header, body []byte, now time.Time, tolerance time.Duration) (string, error) {
+	ring, err := keys.NewRing(secret, nil)
+	if err != nil {
+		return "", ErrSignature
+	}
+	return VerifyWith(ring, header, body, now, tolerance)
+}
+
+// VerifyWith checks a received message and returns its event id, by which the
+// receiver must drop duplicates. body is the raw request body. now may differ from
+// the timestamp by up to tolerance, or DefaultTolerance if that is zero. To rotate the
+// secret, give the receiver a ring with the new and the old one before the gateway.
+func VerifyWith(ring *keys.Ring, header http.Header, body []byte, now time.Time, tolerance time.Duration) (string, error) {
 	timestamp := header.Get(HeaderTimestamp)
-	want := signatureVersion + sign(secret, timestamp, body)
-	if len(secret) < MinSecretBytes || !hmac.Equal([]byte(header.Get(HeaderSignature)), []byte(want)) {
+	signed := false
+	for _, k := range ring.ForHeader(header) {
+		want := signatureVersion + sign(k.Secret(), timestamp, body)
+		signed = signed || hmac.Equal([]byte(header.Get(HeaderSignature)), []byte(want))
+	}
+	if !signed {
 		return "", ErrSignature
 	}
 	if tolerance <= 0 {

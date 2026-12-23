@@ -54,6 +54,7 @@ executor:
   query_endpoint: "http://127.0.0.1:9100/query"
   timeout: 10s
   verifies_credential: true
+  secret_env: VOUCHER_CREDENTIAL_SECRET
 
 limits:
   - name: actor_day_amount
@@ -122,16 +123,22 @@ from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 FACT_TOKEN = os.environ["VOUCHER_FACT_TOKEN"]
-SECRET = os.environ["ACTION_FIREWALL_CREDENTIAL_SECRET"].encode()
+# The previous secret is set only while the secret is replaced.
+SECRETS = [os.environ["VOUCHER_CREDENTIAL_SECRET"], os.environ.get("VOUCHER_CREDENTIAL_SECRET_PREVIOUS")]
+KEYS = {hmac.new(s.encode(), b"action-firewall/key-id/v1", hashlib.sha256).hexdigest()[:16]: s.encode()
+        for s in SECRETS if s}
 PROBLEMS = {"cust_1": {"late_delivery"}, "cust_2": {"damaged", "late_delivery"}}
 RECEIPTS, LOCK = {}, threading.Lock()
 
 
-def scope_of(header, purpose, body):
+def scope_of(headers, purpose, body):
     """The content of a valid credential for exactly this request, otherwise None."""
-    payload, _, signature = header.removeprefix("Bearer ").partition(".")
+    secret = KEYS.get(headers.get("X-AF-Key-Id"))
+    if secret is None:
+        return None
+    payload, _, signature = headers.get("Authorization", "").removeprefix("Bearer ").partition(".")
     prefix = b"action-firewall/credential/" + purpose.encode() + b"\0" if purpose else b""
-    mac = hmac.new(SECRET, prefix + payload.encode(), hashlib.sha256).digest()
+    mac = hmac.new(secret, prefix + payload.encode(), hashlib.sha256).digest()
     if not hmac.compare_digest(base64.urlsafe_b64encode(mac).rstrip(b"="), signature.encode()):
         return None
     scope = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
@@ -145,8 +152,8 @@ def expired(scope):
     return datetime.now(timezone.utc) >= datetime.fromisoformat(scope["exp"])
 
 
-def facts(auth, body):
-    if not hmac.compare_digest(auth.encode(), f"Bearer {FACT_TOKEN}".encode()):
+def facts(headers, body):
+    if not hmac.compare_digest(headers.get("Authorization", "").encode(), f"Bearer {FACT_TOKEN}".encode()):
         return 401, {}
     problems = PROBLEMS.get(body["target"]["id"])
     known = {"customer_active": problems is not None,
@@ -156,10 +163,10 @@ def facts(auth, body):
                  "source_version": "1", "observed_at": datetime.now(timezone.utc).isoformat()}
 
 
-def execute(auth, body):
-    scope = scope_of(auth, "", body)
+def execute(headers, body):
+    scope = scope_of(headers, "", body)
     if scope is None or scope["tool"] != body["tool"]["name"] or scope["target"] != body["target"]:
-        return 403, {"error": "bad credential"}
+        return 401, {"error": "bad credential"}  # the gateway logs the key id then
     key = (body["tenant_id"], body["idempotency_key"])
     with LOCK:
         if key not in RECEIPTS:
@@ -169,10 +176,10 @@ def execute(auth, body):
         return 200, RECEIPTS[key]  # a repeated key gets the original receipt
 
 
-def query(auth, body):
-    scope = scope_of(auth, "query", body)
+def query(headers, body):
+    scope = scope_of(headers, "query", body)
     if scope is None or expired(scope):
-        return 403, {}
+        return 401, {}
     with LOCK:
         receipt = RECEIPTS.get((body["tenant_id"], body["idempotency_key"]))
     return 200, {"protocol": "exec/v2", "idempotency_key": body["idempotency_key"],
@@ -183,7 +190,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         route = {"/facts": facts, "/execute": execute, "/query": query}[self.path]
-        status, answer = route(self.headers.get("Authorization", ""), body)
+        status, answer = route(self.headers, body)
         data = json.dumps(answer).encode()
         self.send_response(status)
         self.send_header("Content-Type", "application/json")
@@ -200,12 +207,13 @@ Check the files. This needs no database:
 
 ```console
 $ action-firewall bundle check actions
+note: VOUCHER_CREDENTIAL_SECRET: is not set
 note: VOUCHER_FACT_TOKEN is not set
 ok: send_voucher 1 in actions/send_voucher/bundle.yaml (exec/v2, facts/v2; rules: 4, limits: 1, policy: v2-…)
 ```
 
 Then start the service and the gateway with the same `VOUCHER_FACT_TOKEN` and
-`ACTION_FIREWALL_CREDENTIAL_SECRET`, next to the
+`VOUCHER_CREDENTIAL_SECRET` (at least 16 and 32 bytes), next to the
 [other settings](../.env.example) of the gateway:
 
 ```sh
@@ -269,6 +277,7 @@ links, must stay inside the bundle directory. A mounted Kubernetes ConfigMap wor
 | `executor.query_endpoint` | URL | Where a lost answer is asked for. Required with `exec/v2`, refused with `exec/v1` |
 | `executor.timeout` | duration | For one call. `1s` to `10m`, by default `ACTION_FIREWALL_EXECUTION_TIMEOUT`. `ACTION_FIREWALL_CREDENTIAL_TTL` has to be at least 10s longer, so with its default of `1m` at most `50s` |
 | `executor.verifies_credential` | bool, `false` | Your promise that the service applies nothing with an expired credential. Needs `exec/v2`. See [the query](#the-query) |
+| `executor.secret_env` | name | The environment variable with the secret that signs the credentials of this tool, never the secret. Capital letters, not `ACTION_FIREWALL_...` and not ending with `_PREVIOUS`. At least 32 bytes, no placeholder, and none of the gateway's own secrets. Without the key, `ACTION_FIREWALL_CREDENTIAL_SECRET` signs. See [the credential](#the-credential) |
 | `limits` | list, empty | Up to 16 amounts or counts per hour or day. See [Limits](#limits) |
 | `limits[].name` | required | `[a-z][a-z0-9_]{0,63}`. The rules read `usage["name"]`, and at least one rule has to |
 | `limits[].dimension` | required | `actor`, `subject`, `target` or `tenant`: whose actions are added up |
@@ -282,6 +291,8 @@ links, must stay inside the bundle directory. A mounted Kubernetes ConfigMap wor
 | `inspect.allow_tables` | list | Exactly as statements write them, `orders` or `shop.orders`. If the key is missing, every table except those of MySQL itself |
 | `inspect.allow_functions` | list, empty | In lower case, in addition to the built-in list |
 | `approval.ttl` | duration, `30m` | How long an action waits for approval. `1s` to 7 days (`168h`) |
+| `approval.escalate_after` | duration | How long an action waits before one reminder is sent. Shorter than the time for approval, and only together with `escalate_notify`. See [Reminders](approvals.md#reminders) |
+| `approval.escalate_notify` | list | The channels of `ACTION_FIREWALL_NOTIFY_CHANNELS` that get the reminder |
 | `approval.distinct_approvers` | bool, `false` | One person cannot approve two routes of the same action |
 | `approval.allow_self_approval` | bool, `false` | Without it nobody approves an own action, whatever the policy says. With it, the policy decides. Both settings also apply to actions that wait already |
 
@@ -326,6 +337,9 @@ such as a comment among them, a repeated request is a new action and runs again.
 All rules are evaluated and the strictest that applies wins: `deny`, `quarantine`,
 `approve`, `allow`. If none applies the action is denied with `NO_MATCHING_RULE`.
 
+The file decides as long as nobody has published rules for the tool in the console. After that
+it is ignored, and the log says so. See [Policy releases](policy-releases.md).
+
 Conditions know `&& || ! == != < <= > >= in + -` and brackets, and these values:
 
 | Value | |
@@ -338,9 +352,18 @@ Conditions know `&& || ! == != < <= > >= in + -` and brackets, and these values:
 | `usage["name"]` | [Limits](#limits). Only with a constant name in brackets |
 | `inspect.statement` and others | [The SQL gate](#the-sql-gate) |
 
-`replay` and `eval` on the command line do not know `usage` and `inspect`. Use the Policy
-Studio of the console: it compares a draft with the running rules on cases that you upload,
-one JSON object per line. `usage` holds the sums before the action; SQL is parsed for real.
+Try rules before they are used, on cases with one JSON object per line. `usage` holds the
+sums before the action; SQL is parsed for real. The page *Rules* of the console compares a
+draft with the running rules on cases that you upload. On the command line, `-bundle` is the
+directory of one bundle, and nothing but its files is needed:
+
+```sh
+action-firewall eval -bundle actions/send_voucher -input cases.jsonl
+action-firewall replay -bundle actions/send_voucher -compare new-policy.yaml -input cases.jsonl
+```
+
+The answers are those of the rules. That a bundle without `allow_self_approval: true` forbids
+own approval on every route is not shown.
 
 ```json
 {"case":"over the daily amount","envelope":{"contract_version":"0.1","request_id":"r1","action_id":"a1","trusted_context":{"tenant_id":"shop","actor":{"type":"user","id":"mia"},"agent":{"type":"agent","id":"support-agent"},"nonce":"n1","expires_at":"2030-01-01T00:00:00Z"},"untrusted_action":{"tool":{"name":"send_voucher","version":"1"},"target":{"type":"customer","id":"cust_1"},"arguments":{"amount":80,"reason":"late_delivery"}}},"facts":{"customer_active":true,"reason_confirmed":true},"counters":{},"usage":{"actor_day_amount":950},"idempotency_key_seen":false}
@@ -417,6 +440,7 @@ A worker sends a permitted action exactly once:
 ```http
 POST /execute HTTP/1.1
 Authorization: Bearer <credential>
+X-AF-Key-Id: 1f0c…
 Idempotency-Key: f75c…
 If-Match: 1
 Content-Type: application/json
@@ -449,6 +473,7 @@ up to 10 times. The request must not change anything.
 ```http
 POST /query HTTP/1.1
 Authorization: Bearer <query credential>
+X-AF-Key-Id: 1f0c…
 Content-Type: application/json
 
 {"protocol":"exec/v2","tenant_id":"shop","action_id":"act_5df1…","attempt_id":"att_caaa…",
@@ -480,20 +505,29 @@ The payload is JSON:
  "target":{"type":"customer","id":"cust_1"},"action_hash":"c0a1…","exp":"2026-12-22T20:23:06.595942Z"}
 ```
 
-The signature is HMAC-SHA256 with `ACTION_FIREWALL_CREDENTIAL_SECRET` over the encoded
-payload. A query credential also has `"purpose":"query"`, and
-`action-firewall/credential/query` and a zero byte are signed in front of the payload.
-`scope_of` in the [example](#example) checks both.
+The signature is HMAC-SHA256 over the encoded payload, with the secret of
+`executor.secret_env` or, without that key, `ACTION_FIREWALL_CREDENTIAL_SECRET`. A query
+credential also has `"purpose":"query"`, and `action-firewall/credential/query` and a zero
+byte are signed in front of the payload. `scope_of` in the [example](#example) checks both.
+
+`X-AF-Key-Id` names the secret without telling it: the first 16 hex digits of
+HMAC-SHA256(secret, `action-firewall/key-id/v1`). A service that knows two secrets while one
+is [replaced](operations/rotate-secrets.md) finds the right one by it. Refuse an id that you
+do not know with 401, and do not try the other secret instead. Gateways before v0.6 do not
+send the header, so upgrade them before the service asks for it. A service that ignores the
+header works as before, but cannot tell two secrets apart.
 
 Set `verifies_credential: true` only if the service checks `exp` in the moment it applies
 the action, not when the request arrives, and if its clock and those of the gateway agree
 within 30 seconds.
 
 - The arguments are not in the credential, only their hash. Use `https` outside one host.
-- All tools share the one secret. A service that knows it could forge credentials for the
-  other services. If you do not trust a service that far, do not give it the secret and
-  protect it in another way, for example by network rules; then leave
-  `verifies_credential` out.
+- Give every service a secret of its own with `executor.secret_env`. All tools without the
+  key share `ACTION_FIREWALL_CREDENTIAL_SECRET`, and a service that knows it could forge
+  credentials for the others.
+- A tool with `secret_env` never uses the shared secret, also not to ask about an execution
+  from before. So a service that is in use has to know both secrets
+  [when you introduce it](operations/rotate-secrets.md#a-secret-of-its-own-for-one-tool).
 
 ## Limits
 
@@ -644,10 +678,11 @@ they only look at words. The browser demo has no parser.
 ## Changing a tool that is in use
 
 The policy version covers the policy, the definition, the limits and `inspect`. An action keeps the
-version it was submitted with, and an action of another version is not executed: it ends
-in `REJECTED` with `PERMIT_INVALIDATED`, or `APPROVAL_INVALIDATED` if people had approved it. That
-concerns actions that wait for approval while you deploy. Decide them before, or tell people to
-submit them again. Comments, formatting, access, endpoints, timeouts and the two switches
+version it was submitted with as long as that is the same. Otherwise it is evaluated again
+under the new policy before anything is sent: it goes on, is rejected, is quarantined or asks for
+approval in a new round, since approvals given under the old policy do not count. If you change
+the limits of the tool, permitted actions that wait end in `REJECTED` with `PERMIT_INVALIDATED` and
+have to be submitted again. Comments, formatting, access, endpoints, timeouts and the two switches
 under `approval` are not part of the version and can change at any time.
 
 A stricter `approval` setting applies at once, also to actions that wait already or came
@@ -655,12 +690,18 @@ before the tool had a bundle. An approval that it would not allow no longer coun
 recheck, and the action has to be approved again. A less strict setting helps only later
 submissions and later rounds of approval.
 
-Replace all processes together. If the files of API and workers differ, permits of one are
-invalid for the other.
+You can replace the processes one after the other. Meanwhile each answers submissions with its own
+files, but only the version that was announced last evaluates waiting actions again. That is the
+version of the process that was started last. Until the last old process is gone, an approval can be
+refused with `409 policy_changed`: try again later. API and workers need the same files in the end.
+See [Rolling deployments](policy-releases.md#rolling-deployments).
+
+Two admins can also change the rules without a deployment, with a check against recent actions and
+a way back: [Policy releases](policy-releases.md).
 
 If you remove a bundle, its actions cannot be checked any more. One that is approved then ends
 in quarantine with `RECHECK_UNKNOWN_TOOL`. Nothing is sent, and it keeps holding its
-idempotency slot and its amount. Reject it in the Inbox, or bring the bundle back and
+idempotency slot and its amount. Reject it under *Approvals*, or bring the bundle back and
 release it.
 
 Keep `idempotency` as it is while old actions matter, or an old action looks new and can run
@@ -694,6 +735,8 @@ Service
 Operation
 
 - [ ] API and workers have the same bundles, secrets and settings.
+- [ ] Every service has a credential secret of its own (`executor.secret_env`), and you know how to
+      [replace it](operations/rotate-secrets.md).
 - [ ] You tried it with `--shadow-mode` and looked at the decisions in the console.
 - [ ] You tried a refusal, an approval and a lost answer (stop the service after it has
       stored the effect) and saw the state you expected.

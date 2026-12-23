@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -11,23 +12,28 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"action-firewall/internal/demobackend"
 	"action-firewall/internal/storage/mysqltest"
 )
 
-// What the released v0.4 has stored goes on under this version, with the same files
-// and also after they have moved into a bundle (ADR 0001 section 10). It needs that
-// program, so it only runs if these variables name it and its migrations:
+// What an earlier version has stored goes on under this one, with the same files, after
+// they have moved into a bundle (ADR 0001 section 10), and with changed ones (section 11).
+// It needs that program, so it only runs if these variables name it and its migrations:
 //
 //	ACTION_FIREWALL_TEST_V04_BINARY, ACTION_FIREWALL_TEST_V04_MIGRATIONS
+//	ACTION_FIREWALL_TEST_V05_BINARY, ACTION_FIREWALL_TEST_V05_MIGRATIONS
 //
-// TestActionsOfV04GoOnAfterTheUpgrade in internal/firewall always runs, but only
-// imitates v0.4.
-func TestUpgradeFromTheReleasedV04(t *testing.T) {
-	v04, oldMigrations := os.Getenv("ACTION_FIREWALL_TEST_V04_BINARY"), os.Getenv("ACTION_FIREWALL_TEST_V04_MIGRATIONS")
-	if v04 == "" || oldMigrations == "" {
-		t.Skip("ACTION_FIREWALL_TEST_V04_BINARY and ACTION_FIREWALL_TEST_V04_MIGRATIONS are not set")
+// The upgrade tests in internal/firewall always run, but only imitate those versions.
+func TestUpgradeFromTheReleasedV04(t *testing.T) { testUpgrade(t, "V04") }
+func TestUpgradeFromTheReleasedV05(t *testing.T) { testUpgrade(t, "V05") }
+
+func testUpgrade(t *testing.T, version string) {
+	names := [2]string{"ACTION_FIREWALL_TEST_" + version + "_BINARY", "ACTION_FIREWALL_TEST_" + version + "_MIGRATIONS"}
+	old, oldMigrations := os.Getenv(names[0]), os.Getenv(names[1])
+	if old == "" || oldMigrations == "" {
+		t.Skipf("%s and %s are not set", names[0], names[1])
 	}
 	const definition, policy = "../../examples/refund-demo/action-definition.yaml", "../../policies/refund.yaml"
 	files := []string{"-definition", definition, "-policy", policy}
@@ -35,8 +41,9 @@ func TestUpgradeFromTheReleasedV04(t *testing.T) {
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v\n%s", err, out)
 	}
-	for _, bundled := range []bool{false, true} {
-		t.Run(fmt.Sprintf("bundled=%v", bundled), func(t *testing.T) {
+	for _, variant := range []string{"same files", "bundled", "changed files"} {
+		bundled, changed := variant == "bundled", variant == "changed files"
+		t.Run(variant, func(t *testing.T) {
 			dsn := mysqltest.Empty(t)
 			clearSettings(t)
 			const alice, freq, reviewer = "upgrade-caller-alice-012345", "upgrade-caller-freq-0123456", "upgrade-approver-token-01234"
@@ -56,7 +63,7 @@ func TestUpgradeFromTheReleasedV04(t *testing.T) {
 					"can_manage":true}}`,
 			})
 			base, prefer := "", ""
-			call := func(method, path, token, body string) map[string]any {
+			answer := func(method, path, token, body string) (int, map[string]any) {
 				t.Helper()
 				req, err := http.NewRequest(method, base+path, strings.NewReader(body))
 				if err != nil {
@@ -71,8 +78,16 @@ func TestUpgradeFromTheReleasedV04(t *testing.T) {
 				defer res.Body.Close()
 				raw, _ := io.ReadAll(res.Body)
 				var out map[string]any
-				if err := json.Unmarshal(raw, &out); err != nil || res.StatusCode >= 300 {
+				if err := json.Unmarshal(raw, &out); err != nil {
 					t.Fatalf("%s %s = %d %s", method, path, res.StatusCode, raw)
+				}
+				return res.StatusCode, out
+			}
+			call := func(method, path, token, body string) map[string]any {
+				t.Helper()
+				status, out := answer(method, path, token, body)
+				if status >= 300 {
+					t.Fatalf("%s %s = %d %v", method, path, status, out)
 				}
 				return out
 			}
@@ -86,13 +101,13 @@ func TestUpgradeFromTheReleasedV04(t *testing.T) {
 				return out["action_id"].(string)
 			}
 
-			// v0.4 without a worker, so that a permitted action stays APPROVED.
-			migrate := exec.Command(v04, "migrate", "-migrations", oldMigrations)
+			// The old version without a worker, so that a permitted action stays APPROVED.
+			migrate := exec.Command(old, "migrate", "-migrations", oldMigrations)
 			if out, err := migrate.CombinedOutput(); err != nil {
 				t.Fatalf("migrate: %v\n%s", err, out)
 			}
 			var stop func()
-			base, stop = startGateway(t, v04, append(files, "-role", "api")...)
+			base, stop = startGateway(t, old, append(files, "-role", "api")...)
 			approved := submit(alice, "order_ok", 300, "APPROVED")
 			pending := submit(alice, "order_approve", 680, "PENDING_APPROVAL")
 			quarantined := ""
@@ -106,20 +121,32 @@ func TestUpgradeFromTheReleasedV04(t *testing.T) {
 			if quarantined == "" {
 				t.Fatal("nothing was quarantined")
 			}
-			versionOf := func(id string) string {
-				return call("GET", "/api/v1/intents/"+id, reviewer, "")["intent"].(map[string]any)["policy_version"].(string)
+			intent := func(id string) map[string]any {
+				return call("GET", "/api/v1/intents/"+id, reviewer, "")["intent"].(map[string]any)
 			}
+			versionOf := func(id string) string { return intent(id)["policy_version"].(string) }
 			v1 := versionOf(pending)
-			if strings.HasPrefix(v1, "v2-") {
-				t.Fatalf("v0.4 made the version %s", v1)
+			if strings.HasPrefix(v1, "v2-") != (version != "V04") {
+				t.Fatalf("%s made the version %s", version, v1)
 			}
 			stop()
 
 			// The upgrade.
-			if out, err := exec.Command(bin, "migrate", "-migrations", "../../migrations").CombinedOutput(); err != nil || !strings.Contains(string(out), "006_") {
+			if out, err := exec.Command(bin, "migrate", "-migrations", "../../migrations").CombinedOutput(); err != nil || !strings.Contains(string(out), "007_") {
 				t.Fatalf("migrate: %v\n%s", err, out)
 			}
 			args := files
+			if changed {
+				raw, err := os.ReadFile(policy)
+				if err != nil {
+					t.Fatal(err)
+				}
+				lower := filepath.Join(t.TempDir(), "policy.yaml")
+				if err := os.WriteFile(lower, bytes.ReplaceAll(raw, []byte("500"), []byte("400")), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				args = []string{"-definition", definition, "-policy", lower}
+			}
 			if bundled {
 				dir := t.TempDir()
 				for name, from := range map[string]string{"definition.yaml": definition, "policy.yaml": policy} {
@@ -150,20 +177,39 @@ approval: {allow_self_approval: true}
 			}
 			base, _ = startGateway(t, bin, args...)
 
-			// The slots of v0.4 are known: a repeated submission waits for the first one.
+			// The slots of the old version are known: a repeated submission waits for the first one.
 			prefer = "wait=20"
 			if again := submit(alice, "order_ok", 300, "SUCCEEDED"); again != approved {
 				t.Errorf("a repeated submission became %s", again)
 			}
+			release := func() {
+				t.Helper()
+				call("POST", "/api/v1/intents/"+quarantined+"/release-quarantine", reviewer, `{"mode":"recheck","reason":"checked"}`)
+			}
+			if changed {
+				// What people saw does not count for other rules, so they are asked again.
+				if status, out := answer("POST", "/api/v1/intents/"+pending+"/approve", reviewer, `{"route_id":"finance","expected_round":1}`); status != http.StatusConflict {
+					t.Errorf("approved what was asked under the old files: %d %v", status, out)
+				}
+				for deadline := time.Now().Add(30 * time.Second); intent(pending)["approval_round"] != 2.0; time.Sleep(50 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatalf("not evaluated again: %v", intent(pending))
+					}
+				}
+				release()
+				if it := intent(quarantined); it["state"] != "QUARANTINED" || it["policy_version"] == v1 {
+					t.Errorf("released under the old files: %v", it)
+				}
+			}
 			if out := call("POST", "/api/v1/intents/"+pending+"/approve", reviewer, `{"route_id":"finance"}`); out["executed"] != true {
 				t.Errorf("waiting for approval: %v", out)
 			}
-			call("POST", "/api/v1/intents/"+quarantined+"/release-quarantine", reviewer, `{"mode":"recheck","reason":"checked"}`)
+			release()
 			if out := call("GET", "/v2/actions/"+quarantined, freq, ""); out["state"] != "SUCCEEDED" {
 				t.Errorf("quarantined: %v", out)
 			}
 			for _, id := range []string{approved, pending, quarantined} {
-				if v := versionOf(id); v != v1 {
+				if v := versionOf(id); (v != v1) != changed {
 					t.Errorf("%s has the version %s now", id, v)
 				}
 				if chain := call("GET", "/api/v1/intents/"+id+"/timeline", reviewer, "")["chain"].(map[string]any); chain["verified"] != true {

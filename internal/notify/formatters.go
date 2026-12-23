@@ -47,6 +47,10 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 			"shadow_mode":              msg.ShadowMode,
 			"occurred_at":              msg.OccurredAt.UTC().Format("2006-01-02T15:04:05Z"),
 		}
+		if msg.WaitingSince != nil {
+			payload["reminder"], payload["waiting_since"] = true, msg.WaitingSince
+			payload["expires_at"] = msg.ExpiresAt
+		}
 		body, err := json.Marshal(payload)
 		if err != nil {
 			return nil, nil, err
@@ -124,6 +128,9 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 			},
 		}
 		metaLines := []string{fmt.Sprintf("Action ID: `%s`", msg.ActionID)}
+		if waits := waiting(msg); waits != "" {
+			metaLines = append(metaLines, waits)
+		}
 		if len(msg.MatchedRules) > 0 {
 			metaLines = append(metaLines, fmt.Sprintf("Rules: `%s`", strings.Join(msg.MatchedRules, ", ")))
 		}
@@ -192,6 +199,9 @@ func buildTitle(msg Message) string {
 	if msg.ShadowMode {
 		prefix = "[SHADOW MODE] "
 	}
+	if msg.WaitingSince != nil {
+		prefix += "Still waiting · "
+	}
 	return fmt.Sprintf("%sAction Firewall · %s · %s (%s)",
 		prefix, strings.ToUpper(msg.Decision), msg.Tool, msg.ActionID)
 }
@@ -204,6 +214,9 @@ func buildMarkdownBody(title string, msg Message) string {
 	fmt.Fprintf(&b, "- **Reason**: `%s`\n", msg.Reason)
 	fmt.Fprintf(&b, "- **Actor**: `%s`\n", msg.ActorID)
 	fmt.Fprintf(&b, "- **Target**: `%s/%s`\n", msg.TargetType, msg.TargetID)
+	if waits := waiting(msg); waits != "" {
+		fmt.Fprintf(&b, "- **%s**\n", waits)
+	}
 	if len(msg.MatchedRules) > 0 {
 		fmt.Fprintf(&b, "- **Matched Rules**: `%s`\n", strings.Join(msg.MatchedRules, ", "))
 	}
@@ -223,6 +236,18 @@ func buildMarkdownBody(title string, msg Message) string {
 		fmt.Fprintf(&b, "- **Console**: [Open in Action Firewall](%s)\n", msg.ConsoleURL)
 	}
 	return b.String()
+}
+
+// waiting is empty unless the message is a reminder.
+func waiting(msg Message) string {
+	if msg.WaitingSince == nil {
+		return ""
+	}
+	text := "Waiting for approval since " + msg.WaitingSince.UTC().Format(time.RFC3339)
+	if msg.ExpiresAt != nil {
+		text += ", expires at " + msg.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return text
 }
 
 func feishuSign(timestamp, secret string) string {

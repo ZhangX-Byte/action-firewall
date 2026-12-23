@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -22,6 +21,7 @@ import (
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/memory"
 	"action-firewall/internal/storage/mysql"
+	"action-firewall/internal/storage/mysqltest"
 )
 
 const (
@@ -51,22 +51,12 @@ func (e *slowExec) Execute(ctx context.Context, _ executor.Request) (json.RawMes
 func forEachStore(t *testing.T, run func(t *testing.T, store firewall.Store, tenantID string)) {
 	t.Run("memory", func(t *testing.T) { run(t, memory.New(), "t1") })
 	t.Run("mysql", func(t *testing.T) {
-		if os.Getenv("ACTION_FIREWALL_MYSQL_DSN") == "" {
-			if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
-				t.Fatal("REQUIRE_MYSQL_TESTS=1 but ACTION_FIREWALL_MYSQL_DSN is not set")
-			}
-			t.Skip("ACTION_FIREWALL_MYSQL_DSN is not set")
-		}
-		db, err := mysql.OpenFromEnv(context.Background())
+		db, err := mysql.Open(context.Background(), mysqltest.Database(t, "../../migrations"))
 		if err != nil {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = db.Close() })
-		tenantID, err := identity.RandomID("t_disc_")
-		if err != nil {
-			t.Fatal(err)
-		}
-		run(t, mysql.New(db), tenantID)
+		run(t, mysql.New(db), "t1")
 	})
 }
 

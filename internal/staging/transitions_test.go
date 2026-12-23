@@ -122,6 +122,8 @@ func TestSamePrincipal(t *testing.T) {
 		want bool
 	}{
 		{"alice", "alice", true}, {" Alice ", "aLICE", true}, {"alice", "bob", false}, {"", "", false}, {" ", "", false},
+		{"Jos\u00e9", "jose\u0301", true}, {"\uff21lice", "alice", true}, {"ali\u200bce", "alice", true}, {"\u200b", "", false}, {"\u200b", "\u200b", false},
+		{"stra\u00dfe", "STRASSE", true}, {" 审批人\u3000", "审批人", true}, {"jose", "jos\u00e9", false}, {"审批人", "审批员", false},
 	} {
 		if got := SamePrincipal(tc.a, tc.b); got != tc.want {
 			t.Errorf("SamePrincipal(%q, %q) = %v", tc.a, tc.b, got)

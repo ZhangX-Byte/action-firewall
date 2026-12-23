@@ -15,6 +15,7 @@ import (
 	"action-firewall/internal/envelope"
 	"action-firewall/internal/executor"
 	"action-firewall/internal/facts"
+	"action-firewall/internal/keys"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
@@ -31,7 +32,7 @@ func newQueuedRig(t *testing.T, exec executor.Executor, fp facts.Provider) *rig 
 
 func (r *rig) usePolicy(t *testing.T, policyYAML string, exec executor.Executor, tweak func(*ActionRegistration)) {
 	t.Helper()
-	r.useDefinition(t, r.svc.actions["run_change"].Engine.Definition(), policyYAML, exec, tweak)
+	r.useDefinition(t, r.reg().Engine.Definition(), policyYAML, exec, tweak)
 }
 
 func (r *rig) useDefinition(t *testing.T, def envelope.ActionDefinition, policyYAML string, exec executor.Executor, tweak func(*ActionRegistration)) {
@@ -40,7 +41,7 @@ func (r *rig) useDefinition(t *testing.T, def envelope.ActionDefinition, policyY
 	if err != nil {
 		t.Fatal(err)
 	}
-	reg := r.svc.actions["run_change"]
+	reg := r.reg()
 	reg.Engine, reg.Executor = engine, exec
 	if tweak != nil {
 		tweak(&reg)
@@ -131,8 +132,8 @@ func TestPermitsAreCheckedAgainBeforeExecution(t *testing.T) {
 	}{
 		"facts changed": {func(_ *testing.T, _ *rig, risky *bool, _ executor.Executor) { *risky = true }, staging.Quarantined, "RISKY"},
 		"policy changed": {func(t *testing.T, r *rig, _ *bool, exec executor.Executor) {
-			r.usePolicy(t, strings.Replace(rigPolicy, "SMALL", "STILL_SMALL", 1), exec, nil)
-		}, staging.Rejected, "PERMIT_INVALIDATED"},
+			r.usePolicy(t, strings.Replace(rigPolicy, "decision: allow\n    reason_code: SMALL", "decision: deny\n    reason_code: FROZEN", 1), exec, nil)
+		}, staging.Rejected, "FROZEN"},
 		"window passed": {func(_ *testing.T, r *rig, _ *bool, _ executor.Executor) {
 			r.svc.now = func() time.Time { return time.Now().Add(ports.DefaultExecutionWindow + time.Second) }
 			r.svc.Sweep(context.Background())
@@ -140,7 +141,7 @@ func TestPermitsAreCheckedAgainBeforeExecution(t *testing.T) {
 		"executor removed": {func(t *testing.T, r *rig, _ *bool, _ executor.Executor) { r.usePolicy(t, rigPolicy, nil, nil) },
 			staging.Rejected, "EXECUTOR_UNAVAILABLE"},
 		"shadow mode":  {func(_ *testing.T, r *rig, _ *bool, _ executor.Executor) { r.svc.shadowMode = true }, staging.Rejected, "SHADOW_ALLOW"},
-		"tool removed": {func(_ *testing.T, r *rig, _ *bool, _ executor.Executor) { delete(r.svc.actions, "run_change") }, staging.Quarantined, "RECHECK_UNKNOWN_TOOL"},
+		"tool removed": {func(_ *testing.T, r *rig, _ *bool, _ executor.Executor) { r.svc.tools.remove("run_change") }, staging.Quarantined, "RECHECK_UNKNOWN_TOOL"},
 		"slot lost": {func(_ *testing.T, r *rig, _ *bool, _ executor.Executor) {
 			r.store.hook = func(method string, _ int, _ bool) error {
 				if method == "BeginExecution" {
@@ -714,8 +715,13 @@ func TestDeadMessages(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				log := logBuffer(t)
 				hook := &fakeSender{err: tc.err}
-				r := newRig(t, execFunc(succeed), nil, func(c *Config) { queuedMode(c); c.ResultWebhook = hook })
+				secret, err := keys.NewRing([]byte(secondSecret), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r := newRig(t, execFunc(succeed), nil, func(c *Config) { queuedMode(c); c.ResultWebhook, c.WebhookKeys = hook, secret })
 				r.submit(t, "db1", "10")
 				r.work(t)
 				for range 2 * 360 {
@@ -725,6 +731,10 @@ func TestDeadMessages(t *testing.T) {
 				dead := r.events("notification.failed")
 				if len(hook.ids) != tc.tries || len(dead) != 1 || dead[0].Reason != tc.err.(*webhook.Error).Reason {
 					t.Fatalf("tries=%d dead=%+v", len(hook.ids), dead)
+				}
+				if text := log.String(); strings.Count(text, "gives up a message") != 1 || !strings.Contains(text, "action_id=act_db1") ||
+					!strings.Contains(text, "key_id="+secret.Current().ID()) {
+					t.Errorf("log: %s", text)
 				}
 			})
 		})

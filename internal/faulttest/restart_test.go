@@ -81,8 +81,9 @@ func (in *install) sentTimes(id string) (n int) {
 	return n
 }
 
-// The processes come back with another limit. A permit counts only for the rules it
-// was given under, but what was sent already is settled where it was reserved.
+// The processes come back with another limit, which is another policy version. What still
+// waits is evaluated again under it (ADR 0001 section 11), but what was sent already is
+// settled where it was reserved.
 func TestRestartWithAnotherLimit(t *testing.T) {
 	t.Parallel()
 	in := newInstall(t, rules{perActor: 5000})
@@ -90,14 +91,15 @@ func TestRestartWithAnotherLimit(t *testing.T) {
 	in.deploy(rules{perActor: 200})
 	api, worker := in.serve("api", nil), in.serve("worker", nil)
 
-	in.wantEnd(l.permitted, staging.Rejected, "PERMIT_INVALIDATED", byPermitted, usageSums{})
-	in.wantSums("still waiting", byPending, usageSums{reserved: 600})
-	in.decided("approve", http.StatusOK)(approve(t.Context(), api, l.pending, "fin_1", "finance"))
-	in.wantEnd(l.pending, staging.Rejected, "APPROVAL_INVALIDATED", byPending, usageSums{})
+	in.wantEnd(l.permitted, staging.Succeeded, "", byPermitted, usageSums{settled: 100})
+	in.wantEnd(l.pending, staging.Rejected, "DAILY_AMOUNT_EXCEEDED", byPending, usageSums{})
+	in.wantEnd(l.abandoned, staging.Rejected, "DAILY_AMOUNT_EXCEEDED", byAbandoned, usageSums{})
+	in.decided("approve", http.StatusConflict)(approve(t.Context(), api, l.pending, "fin_1", "finance"))
+	// The reviewer has seen the rules of the old version, so the new ones ask once more.
 	in.decided("release", http.StatusOK)(review(t.Context(), api, l.quarantined, "release-quarantine"))
-	in.wantEnd(l.quarantined, staging.Rejected, "QUARANTINE_RELEASE_INVALIDATED", byQuarantined, usageSums{})
-	in.expires(l.abandoned)
-	in.wantEnd(l.abandoned, staging.Expired, "APPROVAL_EXPIRED", byAbandoned, usageSums{})
+	in.wantEnd(l.quarantined, staging.Quarantined, "ODD_AMOUNT", byQuarantined, usageSums{reserved: 66})
+	in.decided("release", http.StatusOK)(review(t.Context(), api, l.quarantined, "release-quarantine"))
+	in.wantEnd(l.quarantined, staging.Succeeded, "", byQuarantined, usageSums{settled: 66})
 	in.queryIsDue(l.unknown)
 	in.wantEnd(l.unknown, staging.Succeeded, "", byUnknown, usageSums{settled: 100})
 	in.reaches(l.running, 10*time.Second, staging.Unknown)
@@ -110,8 +112,8 @@ func TestRestartWithAnotherLimit(t *testing.T) {
 	in.order("order_1", 1, byUnknown).refused(t, api, "DAILY_AMOUNT_EXCEEDED")
 	in.wantSums("the limit is reached", byUnknown, usageSums{settled: 200})
 	// What was refused may be submitted again.
-	if a := l.orders[l.permitted].mustSubmit(t, api, 20, 200); a.id() == l.permitted || a.state() != "SUCCEEDED" {
-		t.Errorf("submitted again = %+v", a)
+	if a, err := l.orders[l.pending].submit(t.Context(), api, 0); err != nil || a.id() == l.pending || a.state() != "REJECTED" {
+		t.Errorf("submitted again = %+v, %v", a, err)
 	}
 
 	// Days of another zone are another sum, which starts at zero.

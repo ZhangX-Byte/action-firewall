@@ -1,7 +1,8 @@
 // Package bundle reads action bundles: directories that hold everything one tool
 // needs (ADR 0001 section 10). It checks them completely and compiles their policies,
-// but it opens no connection and reads no secret. Endpoints and token variables are
-// only described: the command turns them into fact providers and executors.
+// but it opens no connection and reads no secret. Endpoints and the variables of tokens
+// and secrets are only described: the command turns them into fact providers, executors
+// and, with CredentialKeys, key rings.
 package bundle
 
 import (
@@ -44,6 +45,14 @@ type Bundle struct {
 	Facts      *Facts // nil if the definition requests none
 	Executor   Executor
 	Approval   Approval
+	Escalation Escalation
+}
+
+// Escalation reminds somebody once in each round of an action that still waits for
+// approval. The zero value reminds nobody.
+type Escalation struct {
+	After  time.Duration // since the round began; shorter than the approval TTL
+	Notify []string      // channels
 }
 
 // Facts describes a fact provider.
@@ -65,6 +74,9 @@ type Executor struct {
 	// Timeout is 0 if the one of the process applies.
 	Timeout            time.Duration `yaml:"-"`
 	VerifiesCredential bool          `yaml:"verifies_credential"`
+	// SecretEnv is the environment variable with the secret that signs the credentials
+	// of this tool, see CredentialKeys. Without it that of the gateway does.
+	SecretEnv string `yaml:"-"`
 }
 
 // Approval holds what a bundle adds to the approve rules of its policy.
@@ -86,6 +98,11 @@ type Options struct {
 	// CheckToken says what is wrong with a token variable, for example that it is not
 	// set. Without it, variables are not looked at.
 	CheckToken func(variable string) error
+	// CheckSecret does the same for a secret variable and the one of its previous
+	// secret, usually with CredentialKeys. Its error names the variable and never the
+	// value. Without it executor.secret_env is refused: the secret of the gateway would
+	// sign for the tool, and nobody would notice.
+	CheckSecret func(variable string) error
 	// CheckTimeout says whether an execution timeout fits to the settings of the
 	// process (firewall.CheckTiming). Without it, only the range is checked.
 	CheckTimeout func(time.Duration) error
@@ -101,12 +118,12 @@ func Load(dir string, opts Options) ([]Bundle, error) {
 	}
 	var bundles []Bundle
 	var errs []error
-	tools := map[string]string{}
+	seen := names{tools: map[string]string{}, tokens: map[string]string{}, secrets: map[string]string{}}
 	for _, name := range opts.Reserved {
-		tools[name] = "the gateway itself"
+		seen.tools[name] = "the gateway itself"
 	}
 	for _, entry := range entries {
-		b, failed := loadOne(filepath.Join(dir, entry.Name()), opts, tools)
+		b, failed := loadOne(filepath.Join(dir, entry.Name()), opts, seen)
 		if b != nil {
 			bundles = append(bundles, *b)
 		}
@@ -121,8 +138,16 @@ func Load(dir string, opts Options) ([]Bundle, error) {
 	return bundles, nil
 }
 
+// names are what the bundles so far have used, each with the place.
+type names struct {
+	tools map[string]string
+	// The value of a token goes to an endpoint, that of a secret must not. So no
+	// variable may be both, not even in two bundles.
+	tokens, secrets map[string]string
+}
+
 // loadOne returns nothing for a path that is no bundle and does not look like one.
-func loadOne(dir string, opts Options, tools map[string]string) (*Bundle, []error) {
+func loadOne(dir string, opts Options, seen names) (*Bundle, []error) {
 	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
 		if filepath.Base(dir) == File {
 			return nil, []error{fmt.Errorf("%s: has to be in a directory of its own", dir)}
@@ -139,7 +164,7 @@ func loadOne(dir string, opts Options, tools map[string]string) (*Bundle, []erro
 	if _, err := root.Lstat(File); errors.Is(err, fs.ErrNotExist) {
 		return nil, noBundle(dir, root.FS(), opts.Warn)
 	}
-	r := reader{opts: opts, dir: dir, root: root, tools: tools}
+	r := reader{opts: opts, dir: dir, root: root, names: seen}
 	b := r.bundle()
 	if len(r.errs) > 0 {
 		return nil, r.errs
@@ -186,13 +211,16 @@ type document struct {
 		MaxAge *time.Duration `yaml:"max_age"`
 	} `yaml:"facts"`
 	Executor *struct {
-		Executor `yaml:",inline"`
-		Timeout  *time.Duration `yaml:"timeout"`
+		Executor  `yaml:",inline"`
+		Timeout   *time.Duration `yaml:"timeout"`
+		SecretEnv *string        `yaml:"secret_env"` // "" is a mistake and not the default
 	} `yaml:"executor"`
 	Inspect  *inspect.Config `yaml:"inspect"`
 	Limits   []staging.Limit `yaml:"limits"`
 	Approval struct {
 		Approval `yaml:",inline"`
 		TTL      *time.Duration `yaml:"ttl"`
+		After    *time.Duration `yaml:"escalate_after"`
+		Notify   []string       `yaml:"escalate_notify"`
 	} `yaml:"approval"`
 }

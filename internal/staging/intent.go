@@ -48,6 +48,11 @@ type Intent struct {
 	// ApprovalRound starts at 1 and grows whenever a recheck asks for approval
 	// again. Only grants of the current round count; see CurrentGrants.
 	ApprovalRound uint32
+	// RoundStartedAt is when people were asked in the current round. It is nil if the
+	// round was started before v0.6 part B, and for an action that never asked.
+	RoundStartedAt *time.Time
+	// EscalatedAt is when somebody was reminded of this round, nil if nobody was.
+	EscalatedAt *time.Time
 	// Reservations is what the submission saw and set aside. It never changes and is
 	// empty for rows written by v0.3; see SeenCounters and SeenUsage.
 	Reservations json.RawMessage
@@ -67,6 +72,23 @@ type Intent struct {
 	Version   uint64
 	CreatedAt time.Time
 	UpdatedAt time.Time
+}
+
+// PolicyDecision is what the policy said about the action: allow, approve, quarantine or
+// deny. It is an estimate that needs only State, FailureReason, RequiredRoutes and
+// QuarantineReviewedBy, for a list that must not read the payloads.
+func (it Intent) PolicyDecision() string {
+	switch {
+	case it.State == Quarantined || it.QuarantineReviewedBy != "":
+		return "quarantine"
+	case it.State == PendingApproval || len(it.RequiredRoutes) > 0:
+		return "approve"
+	case it.State == Rejected && it.FailureReason == "DUPLICATE_ACTION":
+		return "none" // no rule was asked
+	case it.State != Rejected || it.FailureReason == "SHADOW_ALLOW" || it.FailureReason == "EXECUTOR_UNAVAILABLE" || it.FailureReason == "CALLER_CANCELLED":
+		return "allow"
+	}
+	return "deny"
 }
 
 // Reservations is stored in action_intents.reservations when an action is submitted.

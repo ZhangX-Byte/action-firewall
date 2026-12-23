@@ -22,7 +22,9 @@ func (s *Server) requireCaller(next callerHandler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		binding, err := identity.Binding{}, identity.ErrUnauthenticated
 		if cred := bearerOrAPIKey(r); cred != "" {
-			binding, err = s.opts.CallerAuth.Authenticate(r.Context(), cred)
+			if binding, err = s.opts.CallerAuth.Authenticate(r.Context(), cred); err == nil {
+				err = binding.Validate()
+			}
 		}
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="action-firewall"`)

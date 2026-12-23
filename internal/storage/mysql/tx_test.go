@@ -261,6 +261,10 @@ func batchCases(s *Store) map[string]struct {
 			list, err := s.ClaimReconciliations(ctx, ports.ReconcileClaim{Lease: time.Minute, Limit: limit, Now: late})
 			return len(list), err
 		}},
+		"ClaimOutdated": {lifecycle.Due{Kind: lifecycle.Outdated, Now: testTime, ToolName: "refund", Accepted: []string{"p2"}},
+			func(t *testing.T) staging.Intent { return stageRow(t, s, false) }, func(ctx context.Context, limit int) (int, error) {
+				return count(s.ClaimOutdated(ctx, ports.OutdatedInput{ToolName: "refund", Accepted: []string{"p2"}, RetryAt: late, Limit: limit, Now: testTime}))
+			}},
 	}
 }
 
@@ -331,6 +335,17 @@ func TestBatchesLockOnlyWhatTheyReturn(t *testing.T) {
 		if name == "ClaimNext" { // overdue rows come first in the index and are not returned
 			for range rows {
 				if _, err := store.StageIntent(ctx, stageInput(t, testTime.Add(-time.Hour), true)); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+		if name == "ClaimOutdated" { // neither are those with an accepted version, or overdue ones
+			for i := range 2 * rows {
+				in := stageInput(t, testTime, false)
+				if in.Intent.PolicyVersion = "p2"; i%2 == 0 {
+					in = stageInput(t, testTime.Add(-time.Hour), false)
+				}
+				if _, err := store.StageIntent(ctx, in); err != nil {
 					t.Fatal(err)
 				}
 			}

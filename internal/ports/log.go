@@ -66,7 +66,7 @@ type Outbox interface {
 
 	// MarkDelivered is final and may be repeated. It succeeds even if another
 	// deliverer has claimed the message meanwhile, because it did arrive. A dead
-	// message is ErrConflict, an unknown one ErrNotFound.
+	// message is ErrConflict, an unknown or removed one ErrNotFound.
 	MarkDelivered(ctx context.Context, eventID string, now time.Time) error
 
 	// RescheduleOutbox sets next_at after a failed delivery.

@@ -18,6 +18,8 @@ const (
 	shutdownMargin = 10 * time.Second
 	// notifyCloseTimeout is for the notifications that are already under way.
 	notifyCloseTimeout = 5 * time.Second
+	// policiesCloseTimeout is for the last statistics of releases in shadow.
+	policiesCloseTimeout = 5 * time.Second
 )
 
 // newHTTPServer applies the limits every public listener needs. budget is the
@@ -64,6 +66,20 @@ func startWorker(w *worker.Worker) (stop func(context.Context) error) {
 	}
 }
 
+// inBackground runs a job until stop is called, which waits for its end.
+func inBackground(job func(context.Context)) (stop func()) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		job(ctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
 // shutdown stops accepting requests, then waits for executions that no longer
 // have a client. Open requests may still wait for the worker, so it goes on until
 // they are answered. But it has to stop claiming early enough to finish what it
@@ -97,5 +113,5 @@ func shutdownTimeout(svc *firewall.Service, times timing) time.Duration {
 
 // stopGrace is how long a supervisor has to wait before it kills the process.
 func stopGrace(svc *firewall.Service, times timing) time.Duration {
-	return shutdownTimeout(svc, times) + notifyCloseTimeout
+	return shutdownTimeout(svc, times) + policiesCloseTimeout + notifyCloseTimeout
 }

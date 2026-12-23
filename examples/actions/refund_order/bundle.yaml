@@ -37,6 +37,11 @@ executor:
   query_endpoint: "http://127.0.0.1:8090/query"
   timeout: 10s
   verifies_credential: true
+  # Without the next key the secret of the gateway signs the credentials, and every
+  # service that checks them could forge those of the others. Give each service one of
+  # its own (at least 32 bytes); REFUNDS_CREDENTIAL_SECRET_PREVIOUS has the old one while
+  # it is replaced. The demo backend knows only the secret of the gateway.
+  # secret_env: REFUNDS_CREDENTIAL_SECRET
 
 # policy.yaml reads this sum as usage["actor_day_amount"]: what the same actor has
 # refunded or reserved since midnight in Shanghai, without the refund in question.

@@ -10,11 +10,12 @@ import (
 
 	"action-firewall/internal/executor"
 	"action-firewall/internal/firewall"
+	"action-firewall/internal/keys"
 	"action-firewall/internal/storage/memory"
 	"go.yaml.in/yaml/v3"
 )
 
-// settingNames are the settings of v0.4 and those that every process has to share.
+// settingNames are the settings since v0.4 and those that every process has to share.
 var settingNames = []string{
 	"ACTION_FIREWALL_EXECUTION_TIMEOUT", "ACTION_FIREWALL_EXECUTION_WINDOW", "ACTION_FIREWALL_CREDENTIAL_TTL", "ACTION_FIREWALL_SYNC_WAIT",
 	"ACTION_FIREWALL_WORKER_CONCURRENCY", "ACTION_FIREWALL_WORKER_POLL", "ACTION_FIREWALL_SWEEP_INTERVAL",
@@ -22,6 +23,10 @@ var settingNames = []string{
 	"ACTION_FIREWALL_APPROVAL_WEBHOOK_URL", "ACTION_FIREWALL_RESULT_WEBHOOK_URL", "ACTION_FIREWALL_WEBHOOK_SECRET",
 	"ACTION_FIREWALL_IDEMPOTENCY_SECRET", "ACTION_FIREWALL_APPROVAL_SECRET", "ACTION_FIREWALL_CREDENTIAL_SECRET",
 	"ACTION_FIREWALL_EXEC_ENDPOINT", "ACTION_FIREWALL_FACT_ENDPOINT", "ACTION_FIREWALL_FACT_TOKEN",
+	"ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS", "ACTION_FIREWALL_APPROVAL_SECRET_PREVIOUS", "ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS",
+	"ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS", "ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS",
+	"ACTION_FIREWALL_ANCHOR_DIR", "ACTION_FIREWALL_ANCHOR_WEBHOOK_URL", "ACTION_FIREWALL_OUTBOX_RETENTION",
+	"ACTION_FIREWALL_METRICS_ADDR", "ACTION_FIREWALL_OIDC_CONFIG",
 }
 
 const testWebhookSecret = "5f0c9d1e7a3b4c6d8e2f1a0b9c8d7e6f"
@@ -92,21 +97,31 @@ func TestWebhookSettings(t *testing.T) {
 		approval, final bool
 		ok              bool
 	}{
-		"none":            {ok: true},
-		"approvals":       {env: map[string]string{"ACTION_FIREWALL_APPROVAL_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": testWebhookSecret}, approval: true, ok: true},
-		"results":         {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": testWebhookSecret}, final: true, ok: true},
-		"no secret":       {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url}},
-		"short secret":    {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": "short"}},
-		"no url":          {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": "hooks.internal", "ACTION_FIREWALL_WEBHOOK_SECRET": testWebhookSecret}},
-		"public secret":   {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": "replace-with-at-least-32-random-bytes"}},
+		"none":          {ok: true},
+		"approvals":     {env: map[string]string{"ACTION_FIREWALL_APPROVAL_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": testWebhookSecret}, approval: true, ok: true},
+		"results":       {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": testWebhookSecret}, final: true, ok: true},
+		"no secret":     {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url}},
+		"short secret":  {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": "short"}},
+		"no url":        {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": "hooks.internal", "ACTION_FIREWALL_WEBHOOK_SECRET": testWebhookSecret}},
+		"public secret": {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": "replace-with-at-least-32-random-bytes"}},
+		"a rotation": {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": testWebhookSecret,
+			"ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS": "6f0c9d1e7a3b4c6d8e2f1a0b9c8d7e6f"}, final: true, ok: true},
+		"short previous secret": {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": testWebhookSecret,
+			"ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS": "short"}},
+		"the same twice": {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": testWebhookSecret,
+			"ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS": testWebhookSecret}},
 		"public in demos": {env: map[string]string{"ACTION_FIREWALL_RESULT_WEBHOOK_URL": url, "ACTION_FIREWALL_WEBHOOK_SECRET": "demo-webhook-secret-0123456789abcdef"}, demo: true, final: true, ok: true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			setenv(t, map[string]string{"ACTION_FIREWALL_APPROVAL_WEBHOOK_URL": "", "ACTION_FIREWALL_RESULT_WEBHOOK_URL": "", "ACTION_FIREWALL_WEBHOOK_SECRET": ""})
+			setenv(t, map[string]string{"ACTION_FIREWALL_APPROVAL_WEBHOOK_URL": "", "ACTION_FIREWALL_RESULT_WEBHOOK_URL": "", "ACTION_FIREWALL_WEBHOOK_SECRET": "",
+				"ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS": ""})
 			setenv(t, tc.env)
-			approval, result, err := loadWebhooks(tc.demo)
+			approval, result, signing, err := loadWebhooks(tc.demo)
 			if (err == nil) != tc.ok || (approval != nil) != tc.approval || (result != nil) != tc.final {
 				t.Fatalf("loadWebhooks() = %v, %v, %v", approval, result, err)
+			}
+			if want := keys.ID([]byte(os.Getenv("ACTION_FIREWALL_WEBHOOK_SECRET"))); (signing != nil) != (tc.approval || tc.final) || signing != nil && signing.Current().ID() != want {
+				t.Errorf("signing keys = %v", signing)
 			}
 			if err != nil && strings.Contains(err.Error(), "hooks.internal") {
 				t.Errorf("the address may be a secret: %v", err)

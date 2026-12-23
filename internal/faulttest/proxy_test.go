@@ -33,6 +33,12 @@ type proxy struct {
 type fault struct {
 	sent []string
 	at   string
+	// nth, if not 0, asks for the nth statement of the transaction instead of a text.
+	nth int
+	// skip lets that many such commands pass first.
+	skip int
+	// wait only delays the command, until it is closed. Nothing breaks then.
+	wait <-chan struct{}
 	// after lets MySQL carry the command out. Only its answer is lost.
 	after bool
 	// freeze keeps the connection open but silent, until the process is killed. The
@@ -42,6 +48,8 @@ type fault struct {
 	// lost power.
 	vanish bool
 	hit    chan struct{} // closed when it happens
+	// statements are those of the transaction until then, for whoever has seen hit.
+	statements []string
 }
 
 func newProxy(t *testing.T, dsn string) *proxy {
@@ -101,18 +109,27 @@ func (p *proxy) clear() {
 	p.faults = nil
 }
 
-func (p *proxy) take(command, sent []byte) *fault {
+func (p *proxy) take(command []byte, tx *transaction) *fault {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for i, f := range p.faults {
 		at := bytes.Contains(command, []byte(f.at))
-		if f.at == "COMMIT" { // not READ COMMITTED
+		switch {
+		case f.nth > 0:
+			at = tx.open && executes(command) && len(tx.statements) == f.nth
+		case f.at == "COMMIT": // not READ COMMITTED
 			at = string(command[1:]) == f.at
 		}
-		if at && !slices.ContainsFunc(f.sent, func(s string) bool { return !bytes.Contains(sent, []byte(s)) }) {
-			p.faults = slices.Delete(p.faults, i, i+1)
-			return f
+		if !at || slices.ContainsFunc(f.sent, func(s string) bool { return !bytes.Contains(tx.sent, []byte(s)) }) {
+			continue
 		}
+		if f.skip > 0 {
+			f.skip--
+			continue
+		}
+		p.faults = slices.Delete(p.faults, i, i+1)
+		f.statements = slices.Clone(tx.statements)
+		return f
 	}
 	return nil
 }
@@ -179,8 +196,7 @@ func (p *proxy) serve(client net.Conn) {
 		}
 	}()
 
-	var sent []byte // by the current transaction
-	var ordered lockOrder
+	var tx transaction
 	for {
 		packet, err := readPacket(client)
 		if err != nil {
@@ -189,29 +205,31 @@ func (p *proxy) serve(client net.Conn) {
 			}
 			return
 		}
-		command := packet[4:]
-		if packet[3] == 0 { // the packets of the login have other numbers
-			if strings.HasSuffix(string(command), "START TRANSACTION") {
-				sent, ordered = nil, lockOrder{}
-			}
-			if ordered.breaks(command) {
+		if command := packet[4:]; packet[3] == 0 { // the packets of the login have other numbers
+			if tx.follow(command) {
 				p.mu.Lock()
 				p.wrong = append(p.wrong, string(command[1:]))
 				p.mu.Unlock()
 			}
-			sent = append(append(sent, command...), '\n')
-			if f := p.take(command, sent); f != nil {
-				if !f.after {
-					close(f.hit)
-					if f.freeze {
-						_, _ = io.Copy(io.Discard, client)
-					}
-					if f.vanish {
-						<-p.closed
-					}
-					return
+			switch f := p.take(command, &tx); {
+			case f == nil:
+			case f.wait != nil:
+				close(f.hit)
+				select {
+				case <-f.wait:
+				case <-p.closed:
 				}
+			case f.after:
 				lost.Store(f)
+			default:
+				close(f.hit)
+				if f.freeze {
+					_, _ = io.Copy(io.Discard, client)
+				}
+				if f.vanish {
+					<-p.closed
+				}
+				return
 			}
 		}
 		if _, err := server.Write(packet); err != nil {
@@ -220,21 +238,70 @@ func (p *proxy) serve(client net.Conn) {
 	}
 }
 
-// lockOrder follows one transaction. A row of the ledger, or a slot, that is locked
-// after an action (ADR 0001 section 6) only leads to transactions that MySQL has to
-// repeat, so nothing else would tell.
-type lockOrder struct{ action bool }
+// The commands of the protocol that matter here.
+const (
+	comQuery   = 0x03
+	comPrepare = 0x16
+	comExecute = 0x17
+)
 
-func (l *lockOrder) breaks(command []byte) bool {
-	const query, prepare = 0x03, 0x16
-	if len(command) == 0 || command[0] != query && command[0] != prepare || !bytes.Contains(command, []byte("FOR UPDATE")) {
+func executes(command []byte) bool {
+	return len(command) > 0 && (command[0] == comQuery || command[0] == comExecute)
+}
+
+// transaction is what the client has sent since START TRANSACTION.
+type transaction struct {
+	open, over bool // over: by the last command
+	sent       []byte
+	statements []string // that were executed, without START TRANSACTION
+	prepared   string
+	lockOrder
+}
+
+// follow adds a command. It reports a lock against the lock order.
+func (t *transaction) follow(command []byte) (wrong bool) {
+	if len(command) == 0 {
 		return false
 	}
-	if bytes.Contains(command, []byte("FROM action_intents")) {
-		l.action = true
+	text := string(command[1:])
+	t.open = t.open && !t.over
+	switch {
+	case command[0] == comPrepare:
+		t.prepared = text
+	case !executes(command):
+	case strings.HasSuffix(text, "START TRANSACTION"):
+		*t = transaction{open: true}
+	case t.open:
+		if command[0] == comExecute {
+			text = t.prepared
+		}
+		t.statements = append(t.statements, text)
+		t.over = text == "COMMIT" || text == "ROLLBACK"
+	}
+	t.sent = append(append(t.sent, command...), '\n')
+	return (command[0] == comQuery || command[0] == comPrepare) && t.breaks(text)
+}
+
+// lockOrder follows one transaction. A policy head, a slot or a row of the ledger that
+// is locked after something that comes later (ADR 0001 section 6) only leads to
+// transactions that MySQL has to repeat, so nothing else would tell.
+type lockOrder struct{ any, action bool }
+
+func (l *lockOrder) breaks(statement string) bool {
+	if !strings.Contains(statement, "FOR UPDATE") && !strings.Contains(statement, "FOR SHARE") {
 		return false
 	}
-	return l.action && (bytes.Contains(command, []byte("FROM usage_ledger")) || bytes.Contains(command, []byte("FROM idempotency_slots")))
+	from := func(table string) bool { return strings.Contains(statement, "FROM "+table) }
+	switch {
+	case from("policy_heads"):
+		return l.any
+	case from("action_intents"):
+		l.any, l.action = true, true
+	case from("usage_ledger"), from("idempotency_slots"):
+		l.any = true
+		return l.action
+	}
+	return false
 }
 
 func readPacket(r io.Reader) ([]byte, error) {

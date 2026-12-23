@@ -6,6 +6,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
 	"testing"
 
 	"action-firewall/internal/executor"
@@ -72,7 +75,7 @@ func TestActionsOfV04GoOnAfterTheUpgrade(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newQueuedRig(t, tc.exec, rigFacts(func() bool { return tc.risky }))
-			engine := r.svc.actions["run_change"].Engine
+			engine := r.reg().Engine
 			v1 := versionOfV04(t, engine, rigPolicy)
 			r.svc.store = &v04Store{Store: r.store, v1: v1}
 			if sub := r.submit(t, "db1", tc.amount); sub.Intent.State != tc.waits || sub.Intent.PolicyVersion != v1 {
@@ -104,16 +107,93 @@ func TestActionsOfV04GoOnAfterTheUpgrade(t *testing.T) {
 	}
 }
 
-// Other files still invalidate the permit.
-func TestAV04PermitForOtherFilesIsInvalid(t *testing.T) {
+// v05Store stores submissions as v0.5 did: nobody knew which secret made a slot.
+type v05Store struct{ Store }
+
+func (s v05Store) StageIntent(ctx context.Context, in ports.StageInput) (ports.StageResult, error) {
+	in.KeyID, in.Previous = "", ports.SlotKey{}
+	return s.Store.StageIntent(ctx, in)
+}
+
+// An upgrade from v0.5 changes nothing for waiting actions with the same files. With
+// other ones they are evaluated again (ADR 0001 section 11). Their slots block as before,
+// also when the secret is replaced afterwards.
+func TestActionsOfV05GoOnAfterTheUpgrade(t *testing.T) {
+	for _, changed := range []bool{false, true} {
+		t.Run(fmt.Sprintf("changed=%v", changed), func(t *testing.T) {
+			logBuffer(t)
+			exec, risky := &countingExec{}, false
+			facts := rigFacts(func() bool { return risky })
+			old := newQueuedRig(t, exec, facts)
+			old.svc.store = v05Store{old.store}
+			old.submit(t, "db1", "5")
+			old.submit(t, "db2", "500")
+			risky = true
+			old.submit(t, "db3", "5")
+			risky = false
+			version := old.intent(t, "act_db1").PolicyVersion
+
+			r := newQueuedRig(t, exec, facts)
+			r.store, r.svc.store = old.store, old.store
+			if changed {
+				r.usePolicy(t, largeAsksRisk, exec, nil)
+			}
+			if err := errors.Join(r.svc.CheckSlots(t.Context()), r.svc.LoadPolicies(t.Context())); err != nil {
+				t.Fatal(err)
+			}
+			for target, amount := range map[string]string{"db1": "5", "db2": "500", "db3": "5"} {
+				if sub := r.again(t, target, amount, "act_again"); !sub.Replayed || sub.ActionID != "act_"+target {
+					t.Errorf("%s was accepted twice: %+v", target, sub)
+				}
+			}
+			r.sweep(t)
+			r.work(t)
+			r.wantState(t, "act_db1", staging.Succeeded, "")
+			round, route := uint32(1), "ops"
+			if changed {
+				round, route = 2, "risk"
+			}
+			if it := r.intent(t, "act_db2"); it.State != staging.PendingApproval || it.ApprovalRound != round || !slices.Equal(it.RequiredRoutes, []string{route}) {
+				t.Errorf("%s in round %d for %v", it.State, it.ApprovalRound, it.RequiredRoutes)
+			}
+			if err := r.approve(t, "act_db2", route, "bob"); err != nil {
+				t.Error(err)
+			}
+			if _, err := r.svc.ReleaseQuarantine(t.Context(), QuarantineReview{TenantID: "acme", ActionID: "act_db3", Mode: "recheck", ReviewedBy: "bob", Reason: "checked"}); err != nil {
+				t.Error(err)
+			}
+			r.work(t)
+			for _, id := range []string{"act_db1", "act_db2", "act_db3"} {
+				if it := r.intent(t, id); it.State != staging.Succeeded || (it.PolicyVersion != version) != changed {
+					t.Errorf("%s is %s %s under %s", id, it.State, it.FailureReason, it.PolicyVersion)
+				}
+			}
+
+			both := r.withSecrets(t, secondSecret, firstSecret, exec)
+			if report, err := both.svc.RekeySlots(t.Context(), nil); err != nil || !report.Complete() {
+				t.Errorf("report = %+v, %v", report, err)
+			}
+			if sub := r.withSecrets(t, secondSecret, "", exec).again(t, "db1", "5", "act_late"); !sub.Replayed {
+				t.Error("the slot was lost with the secret")
+			}
+		})
+	}
+}
+
+// Other files do not keep the permit: the action is evaluated again under them (ADR 0001
+// section 11).
+func TestAV04PermitForOtherFilesIsEvaluatedAgain(t *testing.T) {
 	exec := &countingExec{}
 	r := newQueuedRig(t, exec, nil)
-	engine := r.svc.actions["run_change"].Engine
+	engine := r.reg().Engine
 	r.svc.store = &v04Store{Store: r.store, v1: versionOfV04(t, engine, "# another policy\n"+rigPolicy)}
 	r.submit(t, "db1", "5")
 	r.svc.store = r.store
 	r.work(t)
-	if it := r.intent(t, "act_db1"); it.State != staging.Rejected || it.FailureReason != "PERMIT_INVALIDATED" || exec.calls != 0 {
-		t.Errorf("%s %s after %d calls", it.State, it.FailureReason, exec.calls)
+	if it := r.intent(t, "act_db1"); it.State != staging.Succeeded || it.PolicyVersion != engine.Version() || exec.calls != 1 {
+		t.Errorf("%s %s with the version %s after %d calls", it.State, it.FailureReason, it.PolicyVersion, exec.calls)
+	}
+	if ev := r.events("policy.reevaluated"); len(ev) != 1 {
+		t.Errorf("events = %+v", ev)
 	}
 }

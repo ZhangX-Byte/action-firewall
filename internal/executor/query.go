@@ -34,6 +34,7 @@ type QueryRequest struct {
 	TenantID, ActionID, AttemptID string
 	IdempotencyKey, ActionHash    string
 	Credential                    string // issued with PurposeQuery
+	CredentialKeyID               string // as in Request
 }
 
 type QueryResult struct {
@@ -137,13 +138,16 @@ func (h HTTPQueryExecutor) Query(ctx context.Context, r QueryRequest) (QueryResu
 		return fail("", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+r.Credential)
+	setCredential(req.Header, r.Credential, r.CredentialKeyID)
 	client := h.client(ctx)
 	res, err := client.Do(req)
 	if err != nil {
 		return fail("", err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode == http.StatusUnauthorized {
+		warnRefused(r.TenantID, r.ActionID, r.CredentialKeyID)
+	}
 	if res.StatusCode != http.StatusOK {
 		return fail(fmt.Sprintf("HTTP_%d", res.StatusCode), nil)
 	}

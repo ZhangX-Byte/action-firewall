@@ -15,6 +15,7 @@ import (
 
 	"action-firewall/internal/demobackend"
 	"action-firewall/internal/storage/mysql"
+	"action-firewall/internal/storage/mysqltest"
 )
 
 type scenarioReport struct {
@@ -147,16 +148,10 @@ func TestDemoGuidedLedger(t *testing.T) {
 	}
 }
 
-// Run the same serve + HTTP backend combination as Compose. All writes are
-// scoped to fresh demo tenants, even on a shared MySQL integration database.
+// Run the same serve + HTTP backend combination as Compose. It has a database of its own,
+// since serve refuses one with idempotency slots of other secrets (ADR 0001 section 11).
 func TestDockerDemoRoundIsolation(t *testing.T) {
-	dsn := os.Getenv("ACTION_FIREWALL_MYSQL_DSN")
-	if dsn == "" {
-		if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
-			t.Fatal("MySQL required")
-		}
-		t.Skip("no MySQL integration DSN")
-	}
+	dsn := mysqltest.Database(t, "../../migrations")
 	db, err := mysql.Open(t.Context(), dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -187,7 +182,7 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	}
 	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	cmd := exec.Command(bin, "serve", "-addr", addr, "-audit", path, "-definition", "../../examples/refund-demo/action-definition.yaml", "-policy", "../../policies/refund.yaml")
-	cmd.Env = append(os.Environ(), "ACTION_FIREWALL_AUTO_MIGRATE=false", "ACTION_FIREWALL_DEMO_MODE=true", "ACTION_FIREWALL_DEMO_BACKEND_URL="+server.URL,
+	cmd.Env = append(os.Environ(), "ACTION_FIREWALL_MYSQL_DSN="+dsn, "ACTION_FIREWALL_AUTO_MIGRATE=false", "ACTION_FIREWALL_DEMO_MODE=true", "ACTION_FIREWALL_DEMO_BACKEND_URL="+server.URL,
 		"ACTION_FIREWALL_CREDENTIAL_SECRET="+secret, "ACTION_FIREWALL_FACT_TOKEN="+factToken, "ACTION_FIREWALL_FACT_ENDPOINT=", "ACTION_FIREWALL_EXEC_ENDPOINT=",
 		"ACTION_FIREWALL_APPROVAL_SECRET=", "ACTION_FIREWALL_IDEMPOTENCY_SECRET=")
 	if err := cmd.Start(); err != nil {

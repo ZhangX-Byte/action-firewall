@@ -116,7 +116,7 @@ func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []A
 	defer cancel()
 	for _, r := range e.rules {
 		if ctx.Err() != nil {
-			return deny("EVALUATION_TIMEOUT")
+			return deny(ReasonTimeout)
 		}
 		value, details, evalErr := r.program.ContextEval(ctx, vars)
 		if evalErr != nil || details == nil || details.ActualCost() == nil {
@@ -163,7 +163,7 @@ func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []A
 		}
 	}
 	if ctx.Err() != nil {
-		return deny("EVALUATION_TIMEOUT")
+		return deny(ReasonTimeout)
 	}
 	if res.Decision == "" {
 		return deny("NO_MATCHING_RULE")

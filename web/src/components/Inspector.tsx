@@ -1,15 +1,16 @@
-import { ArrowRight, ChevronRight, Database, Fingerprint, GitPullRequest, ShieldAlert, ShieldCheck, WalletCards } from 'lucide-react';
+import { ArrowRight, ShieldCheck } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { useDemo } from '../DemoContext';
 import { currentGrants, isRunning, reconciliation, resolutionOf } from '../execution';
 import { fill, useI18n, type Messages } from '../i18n';
 import { explainFailure } from '../i18n/explain';
+import { useWords } from '../i18n/words';
 import type { DemoRun, DemoStep, IntentSummary, Ledger } from '../types';
-import { ActionRecord, LiveState } from './ActionRecord';
+import { ActionHistory, LiveState } from './ActionRecord';
 import { ActionChecks } from './Checks';
 import { NotificationPreviewCard } from './NotificationPreview';
-import { formatTime, StatusBadge } from './ui';
+import { formatTime, Note, Section, StatusBadge, Values } from './ui';
 
 const money = (minor: number) => '¥' + (minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
 const auditURL = (id: string) => '/audit?action_id=' + encodeURIComponent(id);
@@ -74,28 +75,18 @@ function target(ledger: Ledger | undefined, id: string, L: Messages['playground'
     return {
       kind: 'pull_request',
       version: pr.version,
-      headline: pr.status === 'merged' ? L.mergedExit0 : `${L.openExitPrefix}${pr.ci_exit_code})`,
+      headline: pr.status === 'merged' ? L.mergedExit0 : L.openExit,
       numericValue: pr.status === 'merged' ? 1 : 0,
       name: L.fieldPrStatus,
       lines: [
-        [L.fieldStatus, pr.status.toUpperCase()],
-        [L.fieldCiExit, `${pr.ci_exit_code}${pr.ci_exit_code === 0 ? L.passSuffix : L.blockedSuffix}`],
+        [L.fieldStatus, pr.status === 'merged' ? L.mergedExit0 : L.openExit],
+        [L.fieldCiExit, pr.ci_exit_code === 0 ? L.passSuffix : L.blockedSuffix],
         [L.fieldDiffSize, `${pr.changed_lines} ${pr.ai_authored ? L.linesAi : L.linesHuman}`],
-        [L.fieldSensitivePath, pr.touches_sensitive_path ? 'migrations/ (true)' : 'false'],
+        [L.fieldSensitivePath, pr.touches_sensitive_path ? L.yes : L.no],
       ],
     };
   }
   return undefined;
-}
-
-function formatFactValue(key: string, value: string | number | boolean): string {
-  if (typeof value === 'boolean') return String(value);
-  if (typeof value === 'number') {
-    if (key.endsWith('_minor')) return money(value);
-    if (key === 'paid_amount' || key === 'refunded_amount') return money(value * 100);
-    return String(value);
-  }
-  return value;
 }
 
 function resultOf(step: DemoStep, t: Messages, intent?: IntentSummary) {
@@ -156,80 +147,30 @@ function auditStatus(event: { event_type: string; decision?: string; state?: str
 
 function PolicyCheck({ step }: { step: DemoStep }) {
   const { t } = useI18n();
+  const { reason } = useWords();
   const I = t.playground.inspector;
   const { checked, response } = step;
-  if (step.method === 'GET') {
-    return (
-      <p className="font-mono text-[11px] text-slate-600">
-        {I.strictTenantQuery} <code>WHERE tenant_id = ? AND action_id = ?</code> → HTTP {step.http_status}
-      </p>
-    );
-  }
-  if (response.replayed) return <p>{I.replayNotChecked}</p>;
-  if (!checked) return <p>{response.error === 'invalid_action_body' ? I.schemaFailed : I.noFactSnapshot}</p>;
+  if (step.method === 'GET') return <p className="mt-1 text-slate-600">{I.strictTenantQuery}</p>;
+  if (response.replayed) return <p className="mt-1 text-slate-600">{I.replayNotChecked}</p>;
+  if (!checked) return <p className="mt-1 text-slate-600">{response.error === 'invalid_action_body' ? I.schemaFailed : I.noFactSnapshot}</p>;
   const primary = response.hits?.find(hit => hit.decision === response.decision)
     || response.hits?.find(hit => hit.reason_code === response.reason_code);
-  const seenRules = new Set<string>(primary ? [primary.rule_id] : []);
-  const secondary: { rule_id: string; title?: string }[] = [];
-  for (const hit of response.hits || []) {
-    if (!seenRules.has(hit.rule_id)) {
-      seenRules.add(hit.rule_id);
-      secondary.push({ rule_id: hit.rule_id, title: `${hit.decision} · ${hit.reason_code}` });
-    }
-  }
-  for (const rule of response.matched_rules || []) {
-    if (!seenRules.has(rule)) {
-      seenRules.add(rule);
-      secondary.push({ rule_id: rule });
-    }
-  }
-  const primaryClass = response.decision === 'deny'
-    ? 'bg-rose-700 text-white'
-    : response.decision === 'quarantine'
-      ? 'bg-purple-700 text-white'
-      : response.decision === 'approve'
-        ? 'bg-amber-600 text-white'
-        : 'bg-emerald-700 text-white';
+  // Two rules may give the same reason.
+  const others = [...new Set((response.hits || []).filter(hit => hit !== primary && hit.reason_code !== primary?.reason_code).map(hit => hit.reason_code))];
+  const code = primary?.reason_code || response.reason_code;
   return (
-    <>
-      <p className="font-mono text-[11px]">{checked.source_version} · policy {response.policy_version?.slice(0, 10) || I.unavailable}</p>
-      <div className="mt-2 flex flex-wrap gap-1">
-        {Object.entries(checked.facts).map(([k, value]) => (
-          <span key={k} className="rounded bg-slate-100 px-1.5 py-1 text-[11px] text-slate-600">
-            {k.replace(/_minor$/, '').replaceAll('_', ' ')} <b className="font-medium text-slate-900">
-              {formatFactValue(k, value)}
-            </b>
-          </span>
-        ))}
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-        <StatusBadge value={response.decision} />
-        {primary && (
-          <span className={`rounded-full px-2 py-1 font-mono text-[10px] font-semibold ${primaryClass}`} title={primary.reason_code}>
-            {primary.rule_id}
-          </span>
-        )}
-      </div>
-      {secondary.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
-          <span className="text-slate-500">{I.alsoMatched}</span>
-          {secondary.map(item => (
-            <span key={item.rule_id} className="rounded-full bg-slate-100 px-2 py-1 font-mono text-[10px] text-slate-500" title={item.title}>
-              {item.rule_id}
-            </span>
-          ))}
-        </div>
-      )}
-      {!primary && !response.matched_rules?.length && (
-        <p className="mt-2 text-[11px] text-slate-500">{I.noIndividualRule}</p>
-      )}
-    </>
+    <div className="mt-2 space-y-3">
+      <p className="flex flex-wrap items-center gap-2.5"><StatusBadge value={response.decision} /><span title={code} className="text-slate-900">{reason(code) || I.noIndividualRule}</span></p>
+      {others.length > 0 && <p className="text-slate-600">{I.alsoMatched} {others.map(reason).join(' · ')}</p>}
+      <div className="rounded-lg border border-border px-4 py-1"><Values data={checked.facts} /></div>
+    </div>
   );
 }
 
 export function ActionInspector({ run }: { run: DemoRun }) {
   const { meta, switchDemoRole } = useAuth();
   const { t } = useI18n();
+  const { ui, state: stateWord, route } = useWords();
   const I = t.playground.inspector;
   const L = t.playground.ledger;
   const { detail, busy, approve, canQuickApprove, quickApproveLabel, selfApprovalBlockedMsg, setSelfApprovalBlockedMsg } = useDemo();
@@ -261,41 +202,33 @@ export function ActionInspector({ run }: { run: DemoRun }) {
   const isAlice = meta?.approver.approver_id === 'user_alice';
   const showSwitchToBob = isEngineering && pending && isAlice;
 
+  const tone = isProbe || duplicate || replayed || running ? 'bg-accent-50 text-accent-950'
+    : state === 'SUCCEEDED' ? 'bg-emerald-50 text-emerald-950'
+    : state === 'QUARANTINED' ? 'bg-purple-50 text-purple-950'
+    : state === 'REJECTED' || state === 'FAILED' ? 'bg-rose-50 text-rose-950'
+    : state === 'PENDING_APPROVAL' || state === 'UNKNOWN' ? 'bg-amber-50 text-amber-950' : 'bg-slate-100 text-slate-900';
+
   return (
-    <div className="p-4 sm:p-5">
+    <div className="space-y-6 p-6 sm:p-8">
       <ol className="lab-flow">
         <li>
           <strong>{isProbe ? I.crossTenantProbe : t.playground.flowStep1Title}</strong>
           {isProbe ? (
-            <p>
-              <code>{step.method} {step.path}</code> · <code>{response.caller_workspace}</code> → <code>{response.foreign_workspace}</code>
-            </p>
+            <p className="mt-1 text-slate-700">{response.caller_workspace} → {response.foreign_workspace}</p>
           ) : isSQL ? (
-            <>
-              <p><code>execute_sql</code> · <code>{id}</code></p>
-              <pre className="mt-2 overflow-x-auto rounded-md border border-slate-200 bg-slate-950 p-2.5 font-mono text-[11px] text-emerald-200">
-                {String(request.arguments.sql || '')}
-              </pre>
-            </>
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-lg bg-slate-100 px-4 py-3 font-mono text-sm text-slate-900">{String(request.arguments.sql || '')}</pre>
           ) : isPR ? (
-            <>
-              <p><code>merge_pull_request</code> · <code>{id}</code> → <code>{String(request.arguments.base_branch || 'main')}</code></p>
-              <p className="font-mono text-[11px] text-slate-500">head_sha: {String(request.arguments.head_sha || '').slice(0, 12)}</p>
-            </>
+            <p className="mt-1 text-slate-700">{I.mergeInto} <code title={String(request.arguments.head_sha || '')}>{id}</code> → <code>{String(request.arguments.base_branch || 'main')}</code></p>
           ) : (
-            <p>{batch ? run.steps.length + ' × ' : ''}{money(Number(amount))} {request.target.type === 'order' ? I.refundWord : I.settlementWord} · <code>{batch ? I.sixOrders : id}</code></p>
+            <p className="mt-1 text-slate-700"><b className="text-lg font-semibold text-slate-900">{batch ? run.steps.length + ' × ' : ''}{money(Number(amount))}</b> {request.target.type === 'order' ? I.refundWord : I.settlementWord} · {batch ? I.sixOrders : id}</p>
           )}
-          {!isProbe && (
-            <p className="mt-2 inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] text-indigo-900">
-              {I.callerVerified} <code className="ml-1 font-semibold">{response.actor_id || I.unavailable}</code>
-            </p>
-          )}
-          {request.evidence_refs && <p>{I.agentClaim} {request.evidence_refs.join(', ')}</p>}
+          {!isProbe && <p className="mt-1 text-slate-600">{I.callerVerified} {response.actor_id || I.unavailable}</p>}
+          {request.evidence_refs && <p className="mt-1 text-slate-600">{I.agentClaim} {request.evidence_refs.join(', ')}</p>}
           {batch && (
-            <div className="mt-2 divide-y rounded-lg border px-2">
+            <div className="mt-3 divide-y divide-slate-100 rounded-lg border border-border px-4">
               {run.steps.map((s, i) => (
-                <details key={i} className="py-1.5">
-                  <summary className="cursor-pointer text-xs">{i + 1}. {s.request.target.id} · {money(Number(s.request.arguments.amount) * 100)} <StatusBadge value={s.response.status} /></summary>
+                <details key={i} className="py-2.5">
+                  <summary className="cursor-pointer">{i + 1}. {s.request.target.id} · {money(Number(s.request.arguments.amount) * 100)} <StatusBadge value={s.response.status} /></summary>
                   <PolicyCheck step={s} />
                 </details>
               ))}
@@ -305,115 +238,78 @@ export function ActionInspector({ run }: { run: DemoRun }) {
         <li>
           <strong>{isProbe ? I.tenantBoundaryCheck : `${t.playground.flowStep2Title}${batch ? ` · ${I.lastSubmission}` : ''}`}</strong>
           <PolicyCheck step={step} />
-          {detail?.intent.approved_at && detail.intent.fact_source_version && (
-            <p>{I.recheckedAt} {detail.intent.fact_source_version}</p>
-          )}
+          {detail?.intent.approved_at && detail.intent.fact_source_version && <p className="mt-2 text-slate-600">{I.recheckedAt}</p>}
         </li>
         <li>
           <strong>{t.playground.flowStep3Title}{batch && ' · ' + id}</strong>
-          <div className={'lab-outcome ' + (isProbe || duplicate || replayed ? 'duplicate' : state.toLowerCase())}>
-            <div className="flex flex-wrap items-center gap-2 font-mono text-sm font-semibold">
-              {(duplicate || replayed || isProbe) && <ShieldCheck size={17} />}
-              {running ? <LiveState state={state} /> : <span>{state}</span>}
-              {round > 1 && <span className="text-[11px] font-medium">{fill(t.execution.round, { n: round })}</span>}
-              {isPR && (
-                <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
-                  state === 'SUCCEEDED' ? 'bg-emerald-700 text-white' : 'bg-amber-700 text-white'
-                }`}>
-                  {state === 'SUCCEEDED' ? I.ciExitMerged : I.ciExitBlocked}
-                </span>
-              )}
+          <div className={`mt-2 rounded-lg px-5 py-4 ${tone}`}>
+            <div className="flex flex-wrap items-center gap-2.5 text-lg font-semibold">
+              {(duplicate || replayed || isProbe) && <ShieldCheck className="h-5 w-5" aria-hidden="true" />}
+              {running ? <LiveState state={state} /> : <span title={state}>{isProbe ? I.probeBlocked : stateWord(state)}</span>}
+              {round > 1 && <span className="text-sm font-medium">{fill(t.execution.round, { n: round })}</span>}
             </div>
-            {replayed && <div className="mt-1 leading-relaxed">{I.outcomeReplayed}</div>}
-            <div className="mt-1 leading-relaxed" role="status">{label}{meaning && <p className="mt-1">{meaning}</p>}</div>
-            {state === 'UNKNOWN' && (
-              <div className="mt-1">{checking?.phase === 'waiting' ? fill(t.execution.reconcileWaiting, { time: formatTime(checking.nextAt) }) : I.unknownVerifyNote}</div>
-            )}
+            {replayed && <p className="mt-1">{I.outcomeReplayed}</p>}
+            <div className="mt-1" role="status">{label}{meaning && <p className="mt-1">{meaning}</p>}</div>
+            {state === 'UNKNOWN' && <p className="mt-1">{checking?.phase === 'waiting' ? fill(t.execution.reconcileWaiting, { time: formatTime(checking.nextAt) }) : I.unknownVerifyNote}</p>}
             {waiting && waiting.length > 0 && state === 'PENDING_APPROVAL' && (
-              <div className="mt-1">
-                {I.stillRequired} {waiting.join(' + ')}
+              <p className="mt-1">
+                {I.stillRequired} {waiting.map(route).join(' + ')}
                 {response.self_approval_disallowed && Object.keys(response.self_approval_disallowed).length > 0 && ` ${I.fourEyesSuffix}`}
-              </div>
+              </p>
             )}
-            {duplicate && before && before.kind === 'money' && (before.numericValue || 0) > 0 && request.target.type === 'order' && change === 0 && (
-              <div>{I.alreadyRefundedNote}</div>
-            )}
+            {duplicate && before && before.kind === 'money' && (before.numericValue || 0) > 0 && request.target.type === 'order' && change === 0 && <p className="mt-1">{I.alreadyRefundedNote}</p>}
           </div>
 
-          {selfApprovalBlockedMsg && (
-            <div role="alert" className="mt-2.5 flex items-start gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2.5 text-xs text-rose-900">
-              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-700" />
-              <div>
-                <div className="font-semibold">{I.selfApprovalTitle}</div>
-                <p className="mt-0.5 text-rose-800">{selfApprovalBlockedMsg}</p>
-              </div>
-            </div>
-          )}
+          {selfApprovalBlockedMsg && <Note kind="err" className="mt-3"><strong className="font-semibold">{I.selfApprovalTitle}</strong><p className="mt-0.5">{selfApprovalBlockedMsg}</p></Note>}
 
           {before && (
-            <div className="lab-compare">
-              <div>{I.before} · v{before.version}<b>{before.headline}</b></div>
-              <ArrowRight size={16} />
-              <div>{timedOut || running ? I.lastObserved : I.after} {after && '· v' + after.version}<b>{after ? after.headline : I.unavailable}</b></div>
-              <div className="col-span-3">
-                {before.name} · {id}
+            <div className="mt-4 rounded-lg border border-border px-5 py-4">
+              <p className="text-slate-600">{before.name} · {id}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-2">
+                <span><span className="block text-xs text-slate-500">{I.before}</span><b className="text-xl font-semibold">{before.headline}</b></span>
+                <ArrowRight className="h-5 w-5 text-slate-400" aria-hidden="true" />
+                <span><span className="block text-xs text-slate-500">{timedOut || running ? I.lastObserved : I.after}</span><b className="text-xl font-semibold">{after ? after.headline : I.unavailable}</b></span>
                 {!timedOut && !running && change !== undefined && (
-                  before.kind === 'money'
-                    ? (change === 0 ? ` · ${I.noChange}` : ' · ' + (change > 0 ? '+' : '−') + money(Math.abs(change)))
-                    : before.kind === 'database'
-                      ? (change === 0 ? ` · ${I.zeroRowsChanged}` : ` · +${change} ${I.rowsUpdatedSuffix}`)
-                      : (change === 0 ? ` · ${I.prRemainsOpen}` : ` · ${I.mergedIntoMain}`)
+                  <span className={`rounded-md px-2.5 py-1 font-medium ${change === 0 ? 'bg-slate-100 text-slate-700' : 'bg-emerald-50 text-emerald-800'}`}>
+                    {before.kind === 'money' ? (change === 0 ? I.noChange : (change > 0 ? '+' : '−') + money(Math.abs(change)))
+                      : before.kind === 'database' ? (change === 0 ? I.zeroRowsChanged : `+${change} ${I.rowsUpdatedSuffix}`)
+                      : change === 0 ? I.prRemainsOpen : I.mergedIntoMain}
+                  </span>
                 )}
               </div>
             </div>
           )}
 
-          {step.notifications && step.notifications.length > 0 && (
-            <NotificationPreviewCard groups={step.notifications} />
-          )}
-
           {actionId && (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {canQuickApprove && (
-                <button disabled={busy} onClick={() => void approve()} className="lab-cta">
-                  {quickApproveLabel}
-                </button>
-              )}
+            <div className="mt-5 flex flex-wrap gap-3">
+              {canQuickApprove && <button disabled={busy} onClick={() => void approve()} className="btn-primary">{quickApproveLabel}</button>}
               {showSwitchToBob && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => {
-                    setSelfApprovalBlockedMsg('');
-                    void switchDemoRole('user_bob', 'tenant_engineering');
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-md bg-indigo-700 px-3 py-2 text-xs font-semibold text-white hover:bg-indigo-800 disabled:opacity-50"
-                >
+                <button type="button" disabled={busy} className="btn-quiet"
+                  onClick={() => { setSelfApprovalBlockedMsg(''); void switchDemoRole('user_bob', 'tenant_engineering'); }}>
                   {I.switchToTechLead}
                 </button>
               )}
               {(pending || pendingActionId) && (
-                <Link className={pendingActionId ? 'lab-cta' : 'lab-secondary'} to={'/inbox?state=' + (pendingActionId ? 'PENDING_APPROVAL' : state) + '&action_id=' + encodeURIComponent(pendingActionId || actionId)}>
+                <Link className={canQuickApprove ? 'btn-quiet' : 'btn-primary'} to={'/inbox?state=' + (pendingActionId ? 'PENDING_APPROVAL' : state) + '&action_id=' + encodeURIComponent(pendingActionId || actionId)}>
                   {pendingActionId ? I.openPendingInbox : I.openInbox}
                 </Link>
               )}
-              <Link className={pendingActionId || canQuickApprove ? 'lab-secondary' : 'lab-cta'} to={auditURL(actionId)}>
-                {I.viewAudit}
-              </Link>
+              <Link className="btn-quiet" to={auditURL(actionId)}>{I.viewAudit}</Link>
             </div>
           )}
+
+          {step.notifications && step.notifications.length > 0 && <div className="mt-5"><NotificationPreviewCard groups={step.notifications} /></div>}
         </li>
       </ol>
-      {own && <div className="mb-4 space-y-4"><ActionChecks detail={own} /><ActionRecord detail={own} /></div>}
-      <details className="lab-raw" key={actionId || run.scenario}>
-        <summary>{'{ }'} {I.inspectRawJson}</summary>
+      {own && <div className="space-y-4"><ActionChecks detail={own} /><ActionHistory detail={own} /></div>}
+      <Section title={ui.technical} key={actionId || run.scenario}>
         {run.steps.map((s, i) => (
-          <div key={i}>
-            <p>{s.method} {s.path} · {s.http_status}</p>
-            <pre>{JSON.stringify({ request: s.request, response: s.response }, null, 2)}</pre>
+          <div key={i} className="mt-2 first:mt-0">
+            <p className="font-mono text-xs text-slate-600">{s.method} {s.path} · {s.http_status}</p>
+            <pre className="mt-1.5 max-h-80 overflow-auto whitespace-pre-wrap rounded-lg bg-slate-100 p-3 font-mono text-xs text-slate-800 [overflow-wrap:anywhere]">{JSON.stringify({ request: s.request, response: s.response }, null, 2)}</pre>
           </div>
         ))}
-      </details>
+      </Section>
     </div>
   );
 }
@@ -421,8 +317,10 @@ export function ActionInspector({ run }: { run: DemoRun }) {
 export function LiveLedger() {
   const { meta } = useAuth();
   const { t } = useI18n();
+  const { tool, ago } = useWords();
   const L = t.playground.ledger;
   const I = t.playground.inspector;
+  const eventWords = t.execution.events as Record<string, string>;
   const { ledger, run, detail, events } = useDemo();
   const isEngineering = (ledger?.workspace || meta?.demo_workspace) === 'tenant_engineering';
   const step = run?.steps.at(-1);
@@ -446,75 +344,64 @@ export function LiveLedger() {
       ? L.protectedPrOpen
       : L.protectedZeroMoney;
 
+  const others: [string, string][] = !ledger ? [] : isEngineering
+    ? [
+        ...(ledger.databases || []).map(d => [d.database_id, `${d.rows_updated} ${L.rowsUpdated}`] as [string, string]),
+        ...(ledger.pull_requests || []).map(p => [p.pr_id, p.status === 'merged' ? L.mergedExit0 : L.openExit] as [string, string]),
+      ]
+    : [
+        ...(ledger.orders || []).map(o => [o.order_id, `${L.refunded} ${money(o.refunded_minor)}`] as [string, string]),
+        ...(ledger.payees || []).map(p => [p.payee_id, `${L.available} ${money(p.legacy_available_minor + p.new_available_minor)}`] as [string, string]),
+      ];
+
   return (
-    <aside className="grid min-w-0 gap-4">
-      <section className="lab-panel">
-        <h2>
-          <span className="flex items-center gap-2">
-            {isEngineering ? <Database size={16} /> : <WalletCards size={16} />}
-            {isEngineering ? L.engineeringState : L.liveLedger}
-          </span>
-          {ledger && <span className="lab-meta">{L.round} {ledger.round}</span>}
-        </h2>
+    <aside className="grid min-w-0 gap-5">
+      <section className="card">
+        <div className="card-head"><h2 className="card-title">{isEngineering ? L.engineeringState : L.liveLedger}</h2></div>
         {ledger && record ? (
-          <div className="p-4">
-            <div className="flex items-center justify-between gap-1">
-              <code className="font-semibold flex items-center gap-1.5">
-                {record.kind === 'pull_request' && <GitPullRequest size={14} className="text-indigo-600" />}
-                {id}
-              </code>
-              <span key={id + record.version} className={before && record.version !== before.version ? 'lab-change' : ''}>v{record.version}</span>
-            </div>
-            {result?.timedOut && <p className="mt-2 text-xs text-amber-800">{L.lastObservedOnly} {result.label}</p>}
-            <dl className="mt-2 divide-y divide-slate-100">
+          <div className="px-5 py-4">
+            <p className="text-slate-600">{id}</p>
+            {result?.timedOut && <p className="mt-1 text-amber-800">{L.lastObservedOnly} {result.label}</p>}
+            <dl className="mt-1 divide-y divide-slate-100">
               {record.lines.map(([key, value], i) => (
-                <div key={key} className="flex flex-wrap justify-between gap-2 py-2.5">
-                  <dt className="text-slate-500">{key}</dt>
-                  <dd key={id + value} className={'font-mono font-semibold ' + (before && before.lines[i]?.[1] !== value ? 'lab-change' : '')}>{value}</dd>
+                <div key={key} className="flex flex-wrap items-baseline justify-between gap-3 py-2.5">
+                  <dt className="text-slate-600">{key}</dt>
+                  <dd key={id + value} className={'rounded font-semibold text-slate-900 ' + (before && before.lines[i]?.[1] !== value ? 'lab-change' : '')}>{value}</dd>
                 </div>
               ))}
             </dl>
-            {protectedAction && <div key={step?.response.action_id} className="lab-protected"><ShieldCheck size={16} />{protectedLabel}</div>}
-            {isEngineering ? (
-              <details className="lab-all" open>
-                <summary>{L.workspaceTargets} ({(ledger.databases?.length || 0) + (ledger.pull_requests?.length || 0)})</summary>
-                {(ledger.databases || []).map(d => (
-                  <div key={d.database_id}>
-                    <code>{d.database_id} · v{d.version}</code>
-                    <span>{d.rows_updated} {L.rowsUpdated}</span>
-                  </div>
-                ))}
-                {(ledger.pull_requests || []).map(p => (
-                  <div key={p.pr_id}>
-                    <code>{p.pr_id} · v{p.version}</code>
-                    <span>{p.status === 'merged' ? L.mergedExit0 : `${L.openExitPrefix}${p.ci_exit_code})`}</span>
-                  </div>
-                ))}
-              </details>
-            ) : (
-              <details className="lab-all">
-                <summary>{L.allOrdersAccounts} ({(ledger.orders?.length || 0) + (ledger.payees?.length || 0)})</summary>
-                {(ledger.orders || []).map(o => <div key={o.order_id}><code>{o.order_id} · v{o.version}</code><span>{money(o.refunded_minor)} {L.refunded}</span></div>)}
-                {(ledger.payees || []).map(p => <div key={p.payee_id}><code>{p.payee_id} · v{p.version}</code><span>{money(p.legacy_available_minor + p.new_available_minor)} {L.available}</span></div>)}
-              </details>
-            )}
+            {protectedAction && <p key={step?.response.action_id} className="mt-3 flex items-center gap-2 rounded-lg bg-accent-50 px-3 py-2.5 font-medium text-accent-900"><ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />{protectedLabel}</p>}
           </div>
-        ) : <p className="p-4 text-slate-500">{L.waitingSnapshot}</p>}
+        ) : <p className="p-5 text-slate-500">{L.waitingSnapshot}</p>}
+        {others.length > 0 && (
+          <details className="border-t border-border px-5 py-3.5" open={isEngineering}>
+            <summary className="cursor-pointer font-medium text-slate-700">{isEngineering ? L.workspaceTargets : L.allOrdersAccounts} ({others.length})</summary>
+            <dl className="mt-1 divide-y divide-slate-100">
+              {others.map(([name, value]) => <div key={name} className="flex flex-wrap justify-between gap-3 py-2"><dt className="text-slate-600">{name}</dt><dd>{value}</dd></div>)}
+            </dl>
+          </details>
+        )}
       </section>
-      <section className="lab-panel">
-        <h2><span className="flex items-center gap-2"><Fingerprint size={16} />{L.recentAudit}</span><Link className="text-xs text-teal-700" to="/audit">{L.viewAll}</Link></h2>
-        {events.length ? events.map(e => (
-          <Link key={e.event_hash} to={auditURL(e.action_id)} className="lab-event" title={e.event_type + ' · ' + e.action_id}>
-            <time>{new Date(e.occurred_at).toISOString().slice(11, 19)}</time>
-            <StatusBadge value={auditStatus(e)} />
-            <span className="truncate">
-              {e.demo_summary?.amount_minor !== undefined && e.demo_summary.target_id
-                ? `${money(e.demo_summary.amount_minor)} · ${e.demo_summary.target_id}`
-                : e.demo_summary?.target_id || e.tool || e.event_type}
-            </span>
-            <code>{e.event_hash?.slice(0, 6)}</code><ChevronRight size={13} />
-          </Link>
-        )) : <p className="p-4 text-xs leading-relaxed text-slate-500">{L.noEvents}</p>}
+      <section className="card overflow-hidden">
+        <div className="card-head"><h2 className="card-title">{L.recentAudit}</h2><Link className="btn-link" to="/audit">{L.viewAll}</Link></div>
+        {events.length ? (
+          <ul className="divide-y divide-slate-100">
+            {events.map(e => (
+              <li key={e.event_hash}>
+                <Link to={auditURL(e.action_id)} title={e.event_type + ' · ' + e.action_id} className="flex items-center justify-between gap-3 px-5 py-3 transition-colors hover:bg-slate-50">
+                  <span className="min-w-0">
+                    <span className="block truncate font-medium text-slate-900">
+                      {tool(e.tool) || eventWords[e.event_type] || e.event_type}
+                      {e.demo_summary?.amount_minor !== undefined && ` ${money(e.demo_summary.amount_minor)}`}
+                    </span>
+                    <span className="block text-xs text-slate-500">{ago(e.occurred_at)}</span>
+                  </span>
+                  <StatusBadge value={auditStatus(e)} />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        ) : <p className="p-5 text-slate-500">{L.noEvents}</p>}
       </section>
     </aside>
   );

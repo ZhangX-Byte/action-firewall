@@ -16,8 +16,13 @@ export type Decision = 'allow' | 'deny' | 'approve' | 'quarantine';
 export interface ApproverIdentity {
   approver_id: string;
   tenant_id: string;
-  allowed_routes: string[];
+  // null for somebody without a route.
+  allowed_routes: string[] | null;
   can_manage?: boolean;
+  // May publish policies, for every tenant. Neither a route nor can_manage implies it.
+  policy_admin?: boolean;
+  // Who has signed the token. Without it, it is a fixed one of the gateway.
+  issuer?: string;
 }
 
 export interface DemoWorkspace {
@@ -130,6 +135,12 @@ export interface IntentSummary {
   reconcile_count?: number;
   next_run_at?: string;
   lease_until?: string;
+  // Since v0.6. Rounds of older versions count from created_at.
+  round_started_at?: string;
+  // When a reminder went out in this round.
+  escalated_at?: string;
+  // Only in the inbox.
+  routes?: RouteView[];
   version: number;
   created_at: string;
   updated_at: string;
@@ -143,6 +154,9 @@ export interface GrantView {
   action_hash: string;
   policy_version: string;
   approved_by: string;
+  // Whose right was used, if it was not the own one.
+  on_behalf_of?: string;
+  delegation_id?: string;
   token_id?: string;
   token_hash?: string;
   approved_at: string;
@@ -164,8 +178,54 @@ export interface Attempt {
   last_query_result?: string;
 }
 
+// How one route stands and what the signed-in person can do about it.
+export interface RouteView {
+  route_id: string;
+  status: 'open' | 'granted';
+  granted_by?: string;
+  granted_on_behalf_of?: string;
+  // Only this person decides, or somebody who stands in.
+  assigned_to?: string;
+  may_approve: boolean;
+  // Approving works without a delegation.
+  own_right?: boolean;
+  may_reassign: boolean;
+  delegations?: { delegation_id: string; delegator: string; ends_at: string }[];
+}
+
+export interface Reassignment {
+  route_id: string;
+  round: number;
+  assigned_to: string;
+  assigned_by: string;
+  reason?: string;
+  assigned_at: string;
+}
+
+export interface DelegationView {
+  delegation_id: string;
+  route_id: string;
+  delegator: string;
+  delegate: string;
+  reason?: string;
+  created_at: string;
+  ends_at: string;
+  ended_at?: string;
+  ended_by?: string;
+  active: boolean;
+  // Active, and the delegator still has the route as far as the gateway knows.
+  usable: boolean;
+  may_end: boolean;
+}
+
+// Without complete, people from an identity provider are missing.
+export interface KnownApprovers {
+  approvers: string[];
+  complete: boolean;
+}
+
 export type ManualAction =
-  | 'approve' | 'reject' | 'release_quarantine' | 'close_quarantine' | 'resolve_unknown' | 'resolve_not_applied';
+  | 'reassign' | 'approve' | 'reject' | 'release_quarantine' | 'close_quarantine' | 'resolve_unknown' | 'resolve_not_applied';
 
 // What an action did to one limit of its tool. Only tools with limits have it.
 export interface LimitUse {
@@ -196,6 +256,10 @@ export interface Inspection {
 export interface IntentDetailResponse {
   intent: IntentSummary;
   approval_grants: GrantView[];
+  // Empty unless the action waits for approval.
+  routes?: RouteView[];
+  // Those of all rounds, the oldest first.
+  reassignments?: Reassignment[];
   attempts?: Attempt[];
   limits?: LimitUse[];
   inspection?: Inspection;
@@ -244,14 +308,134 @@ export interface InspectSettings {
 export interface ActivePolicy extends PolicyMeta {
   rules: RuleSummary[];
   yaml: string;
+  // Since v0.6. seq is that of the latest activation, 0 before the first one.
+  source?: 'file' | 'console';
+  seq?: number;
+  release_id?: string;
+  // The deployed file says something else than the release in use.
+  file_ignored?: boolean;
+  // This process cannot use the release. rules and yaml are those of the file then.
+  unavailable?: boolean;
   // Since v0.5, and only for a tool from an action bundle.
   limits?: LimitRule[];
   inspect?: InspectSettings;
   // A bundle that is shared with other tenants only says how many callers it lists.
   access?: { tenants: string[]; callers?: string[]; caller_count?: number };
-  approval?: { distinct_approvers: boolean; allow_self_approval: boolean };
+  approval?: { distinct_approvers: boolean; allow_self_approval: boolean; escalate_after?: string; escalate_notify?: string[] };
   facts_protocol?: string;
   executor_protocol?: string;
+}
+
+export type ReleaseState = 'DRAFT' | 'VALIDATED' | 'SHADOW' | 'APPROVED' | 'ACTIVE' | 'RETIRED' | 'REJECTED';
+
+export interface PolicyRelease {
+  tool: string;
+  release_id: string;
+  revision: number;
+  state: ReleaseState;
+  policy_version?: string;
+  report_hash?: string;
+  author: string;
+  // Who approved or rejected it.
+  reviewer?: string;
+  review_reason?: string;
+  created_at: string;
+  validated_at?: string;
+  shadow_since?: string;
+  reviewed_at?: string;
+  updated_at: string;
+  // Not in a list.
+  yaml?: string;
+  report?: ReleaseReport;
+  // What an approver has to acknowledge: LOOSENED, RULES_LOOSENED, PARTIAL, NOTHING_REPLAYED.
+  findings?: string[];
+}
+
+// What a validation found out: both policies were asked about the same stored actions.
+export interface ReleaseReport {
+  at: string;
+  policy_version: string;
+  // The policy that the release was compared with.
+  active_version: string;
+  rules?: RuleChange[];
+  replayed: number;
+  from?: string;
+  to?: string;
+  // For each decision that the recent actions had got: how many there were, and how many of
+  // them were replayed.
+  former?: Record<string, { found: number; replayed: number }>;
+  // The time was up before all chosen actions had their turn.
+  out_of_time?: boolean;
+  skipped?: Record<string, number>;
+  unchanged?: Record<string, number>;
+  loosened: ReportChanges;
+  tightened: ReportChanges;
+  relabeled: ReportChanges;
+  // How many examples belong to other tenants.
+  restricted_examples?: number;
+}
+
+export interface ReportChanges {
+  total: number;
+  // By decisions, such as "deny to allow".
+  pairs?: Record<string, number>;
+  examples?: ReportExample[];
+}
+
+// An action of another tenant has nothing but the decisions and the kind of change.
+export interface ReportExample {
+  tenant_id?: string;
+  action_id?: string;
+  before: ReportAnswer;
+  after: ReportAnswer;
+  // "decision", "route:<name>", "self_approval:<route>" or "quarantine_rule:<id>", or only
+  // what is before the colon.
+  loosened?: string[];
+  restricted?: boolean;
+}
+
+export interface ReportAnswer {
+  decision: string;
+  reason_code?: string;
+  rules?: string[];
+  notify?: string[];
+}
+
+export interface RuleChange {
+  rule_id?: string;
+  kind: 'added' | 'removed' | 'changed' | 'reordered';
+  // Named as in the policy file.
+  fields?: { field: string; before?: string; after?: string }[];
+  // Set if a condition differs in nothing else.
+  constants?: { before: string; after: string }[];
+  reads?: string[];
+  read_before?: string[];
+  // It may permit more, whatever the replayed actions show.
+  loosens?: boolean;
+  text: string;
+}
+
+export interface ShadowCount {
+  hour: string;
+  active_decision: string;
+  shadow_decision: string;
+  evaluations: number;
+}
+
+export interface PolicyActivation {
+  seq: number;
+  source: 'file' | 'console';
+  release_id?: string;
+  activated_by: string;
+  reason?: string;
+  activated_at: string;
+}
+
+// The actions of the own tenant that a change of the policy affects.
+export interface WaitingActions {
+  pending: number;
+  permitted: number;
+  quarantined: number;
 }
 
 export interface ReplayDiffEntry {

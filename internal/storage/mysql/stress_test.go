@@ -1,6 +1,7 @@
 package mysql
 
 import (
+	"cmp"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 
 	"action-firewall/internal/audit"
 	"action-firewall/internal/ports"
+	"action-firewall/internal/release"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/storetest"
 )
@@ -32,6 +34,8 @@ type stress struct {
 	seen  map[string]map[uint64]string // state by action and version, as told to callers
 	begun map[string]int
 	calls map[string]int
+
+	governance
 }
 
 func (x *stress) now() time.Time {
@@ -49,7 +53,8 @@ func (x *stress) saw(it staging.Intent) {
 
 // done records the answer of one call. Losing a race is fine, anything else is not.
 func (x *stress) done(name string, it staging.Intent, err error) bool {
-	for _, expected := range []error{ports.ErrConflict, ports.ErrExpired, ports.ErrCredentialLive, ports.ErrGrantMismatch, ports.ErrInvalidRoute, ports.ErrNotFound} {
+	for _, expected := range []error{ports.ErrConflict, ports.ErrExpired, ports.ErrCredentialLive, ports.ErrGrantMismatch, ports.ErrInvalidRoute, ports.ErrNotFound,
+		ports.ErrPolicyMoved, ports.ErrVersionNotCurrent} {
 		if errors.Is(err, expected) {
 			if errors.Is(err, ports.ErrExpired) {
 				x.saw(it)
@@ -102,10 +107,17 @@ func (x *stress) submit() {
 	at := x.now()
 	in := stageInput(x.T, at, rand.IntN(3) > 0)
 	allowed := in.Decide
-	in.Intent.IdempotencyKey = strings.Repeat(string("0123456789abcdef"[rand.IntN(16)]), 63) + string("0123456789abcdef"[rand.IntN(16)])
+	x.rotation.RLock()
+	defer x.rotation.RUnlock()
+	in.Intent.SubjectID = fmt.Sprint("business_", rand.IntN(256))
+	keys := x.keys(in.Intent.SubjectID)
+	in.Intent.IdempotencyKey, in.KeyID = keys[0].Key, keys[0].KeyID
+	if len(keys) == 2 {
+		in.Previous = keys[1]
+	}
 	in.Intent.ActionHash = strings.Repeat(string("ab"[rand.IntN(2)]), 64)
 	in.Intent.NonceHash = randomHex(x.T, 32)
-	in.Intent.ExpiresAt = at.Add(5 * time.Second)
+	in.Intent.ExpiresAt = at.Add([]time.Duration{5 * time.Second, time.Minute}[rand.IntN(2)]) // some live until the policy changes
 	in.Effects = versioned(nil)
 	in.Intent.ActorID = fmt.Sprintf("actor_%d", rand.IntN(8))
 	if rand.IntN(3) == 0 { // TestUsageUnderLoad has more of this
@@ -121,7 +133,13 @@ func (x *stress) submit() {
 		}
 		return allowed(dc)
 	}
-	res, err := x.s.StageIntent(x.Context(), in)
+	var res ports.StageResult
+	err := x.decide(func(h release.Head) (err error) {
+		in.PolicySeq, in.Intent.PolicyVersion = h.Seq, cmp.Or(h.Current, "p1")
+		res, err = x.s.StageIntent(x.Context(), in)
+		return err
+	})
+	x.submitted.Add(1)
 	if x.done("submit", res.Intent, err) && res.Intent.State != staging.Rejected {
 		x.mu.Lock()
 		x.ids = append(x.ids, res.Intent.ActionID)
@@ -180,23 +198,36 @@ func (x *stress) work() {
 	for _, it := range claimed {
 		x.saw(it)
 		ref, at := ports.RefOf(it), x.now()
-		switch rand.IntN(6) {
+		finish := func(name string, in ports.FinishRecheckInput) {
+			var got staging.Intent
+			err := x.decide(func(h release.Head) (err error) {
+				if in.PolicySeq = h.Seq; h.Current != it.PolicyVersion {
+					in.NewVersion = h.Current
+				}
+				got, err = x.s.FinishRecheck(ctx, in)
+				return err
+			})
+			x.done(name, got, err)
+		}
+		switch rand.IntN(7) {
 		case 0:
 			continue // the worker died
 		case 1:
-			got, err := x.s.FinishRecheck(ctx, ports.FinishRecheckInput{Ref: ref, To: staging.PendingApproval, RequiredRoutes: []string{"ops"},
+			finish("ask again", ports.FinishRecheckInput{Ref: ref, To: staging.PendingApproval, RequiredRoutes: []string{"ops"},
 				ApprovalRules: &staging.ApprovalRules{}, ExpiresAt: at.Add(5 * time.Second), Now: at, Effects: versioned(nil)})
-			x.done("ask again", got, err)
 			continue
 		case 2:
-			got, err := x.s.FinishRecheck(ctx, ports.FinishRecheckInput{Ref: ref, To: staging.Quarantined, FailureReason: "RISKY", Now: at, Effects: versioned(nil)})
-			x.done("quarantine", got, err)
+			finish("quarantine", ports.FinishRecheckInput{Ref: ref, To: staging.Quarantined, FailureReason: "RISKY", Now: at, Effects: versioned(nil)})
+			continue
+		case 3:
+			got, err := x.s.ReturnClaim(ctx, ports.ReturnClaimInput{Ref: ref, NextRunAt: at.Add(time.Second), Now: at, Effects: versioned(nil)})
+			x.done("return claim", got, err)
 			continue
 		}
 		in := beginInput(x.T, it, at)
 		in.Effects = versioned(&ports.AttemptChange{Start: &ports.AttemptStart{WorkerID: "w1", CredentialExpiresAt: at.Add(time.Second)}})
 		in.Lease = 2 * time.Second
-		running, err := x.s.BeginExecution(ctx, in)
+		running, err := x.begin(it, in)
 		if !x.done("begin", running, err) {
 			continue
 		}
@@ -221,6 +252,23 @@ func (x *stress) work() {
 			x.done("late result", got, err)
 		}
 	}
+}
+
+func (x *stress) begin(it staging.Intent, in ports.BeginInput) (running staging.Intent, err error) {
+	x.rotation.RLock()
+	defer x.rotation.RUnlock()
+	keys := x.keys(it.SubjectID)
+	if len(keys) == 2 && slices.ContainsFunc(keys, func(k ports.SlotKey) bool { return k.Key == it.IdempotencyKey }) {
+		in.Slots = keys
+	}
+	err = x.decide(func(h release.Head) (err error) {
+		if in.PolicySeq = h.Seq; h.Current != it.PolicyVersion {
+			in.NewVersion = h.Current
+		}
+		running, err = x.s.BeginExecution(x.Context(), in)
+		return err
+	})
+	return running, err
 }
 
 func (x *stress) sweep() {
@@ -354,15 +402,15 @@ func (x *stress) check(db *sql.DB) {
 			x.Errorf("%s was sent %d times", id, n)
 		}
 		if !staging.ReleasesIdempotencySlot(it.State, it.FailureClass) {
-			holders[it.IdempotencyKey] = append(holders[it.IdempotencyKey], id)
+			holders[it.SubjectID] = append(holders[it.SubjectID], id)
+			if holder, held, err := x.s.SlotHolder(x.Context(), "tenant_a", it.IdempotencyKey, ""); err != nil || !held || holder.ActionID != id {
+				x.Errorf("the slot of %s points to %+v, %v", id, holder, err)
+			}
 		}
 	}
-	for key, list := range holders {
+	for business, list := range holders {
 		if len(list) > 1 {
-			x.Errorf("slot %.4s... is held by %v", key, list)
-		}
-		if it, held, err := x.s.SlotHolder(x.Context(), "tenant_a", key, ""); err != nil || !held || !slices.Contains(list, it.ActionID) {
-			x.Errorf("slot %.4s... points to %+v, %v, want %v", key, it, err, list)
+			x.Errorf("%s has the actions %v at the same time", business, list)
 		}
 	}
 }
@@ -381,10 +429,14 @@ func TestStoreUnderLoad(t *testing.T) {
 		}
 	}
 	x := &stress{T: t, s: New(db), seen: map[string]map[uint64]string{}, begun: map[string]int{}, calls: map[string]int{}}
+	x.refresh()
 	end := time.Now().Add(duration)
 	var wg sync.WaitGroup
-	for i := range 24 {
+	for i := range 29 {
 		role := []func(){x.submit, x.submit, x.people, x.work, x.sweep, x.deliver}[i%6]
+		if i >= 24 {
+			role = []func(){x.rotate, x.govern}[min(i-24, 1)]
+		}
 		wg.Go(func() {
 			for time.Now().Before(end) && !t.Failed() {
 				role()
@@ -393,9 +445,11 @@ func TestStoreUnderLoad(t *testing.T) {
 	}
 	wg.Wait()
 	x.check(db)
+	x.checkGovernance(db)
 	storetest.CheckLedger(t, x.s, "tenant_a")
 	t.Log(fmt.Sprint(x.calls), "repeated transactions:", x.s.repeats.Load())
-	for _, call := range []string{"submit", "approve", "claim", "begin", "settle", "expire", "cancel", "reconcile", "deliver"} {
+	for _, call := range []string{"submit", "approve", "claim", "begin", "settle", "expire", "cancel", "reconcile", "deliver",
+		"activate", "set version", "claim outdated", "reevaluate", "return claim", "rekey", "rotate"} {
 		if x.calls[call] == 0 {
 			t.Errorf("%s never succeeded", call)
 		}

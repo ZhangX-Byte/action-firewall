@@ -46,7 +46,7 @@ func open() bundle.Access { return bundle.Access{Tenants: []string{"*"}, Callers
 // useBundle replaces the tool of the rig by a bundle.
 func (r *rig) useBundle(t *testing.T, policyYAML string, opts policy.Options, exec executor.Executor, tweak func(*bundle.Bundle)) {
 	t.Helper()
-	reg := r.svc.actions["run_change"]
+	reg := r.reg()
 	engine, err := policy.CompileWith([]byte(policyYAML), reg.Engine.Definition(), opts)
 	if err != nil {
 		t.Fatal(err)
@@ -56,9 +56,8 @@ func (r *rig) useBundle(t *testing.T, policyYAML string, opts policy.Options, ex
 	if tweak != nil {
 		tweak(&b)
 	}
-	delete(r.svc.actions, "run_change")
-	r.svc.order = nil
-	if err := r.svc.RegisterBundle(b, reg.Facts, exec); err != nil {
+	r.svc.tools.remove("run_change")
+	if err := r.svc.RegisterBundle(b, reg.Facts, exec, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -96,7 +95,7 @@ func TestAccessIsForTheAgentOrElseTheActor(t *testing.T) {
 	} {
 		r := newQueuedRig(t, &countingExec{}, nil)
 		r.useBundle(t, rigPolicy, policy.Options{}, &countingExec{}, func(b *bundle.Bundle) { b.Access = tc.access })
-		reg := r.svc.actions["run_change"]
+		reg := r.reg()
 		if got := reg.permits("acme", tc.agent, alice); got != tc.want {
 			t.Errorf("%s: %v", tc.name, got)
 		}
@@ -116,7 +115,7 @@ func TestAccessIsForTheAgentOrElseTheActor(t *testing.T) {
 	if defs := r.svc.DefinitionsFor(rigRequest("db1", "5").Binding); len(defs) != 1 {
 		t.Error("a tool without a bundle is not open")
 	}
-	if _, isBundle := r.svc.actions["run_change"].Bundle(); isBundle {
+	if _, isBundle := r.reg().Bundle(); isBundle {
 		t.Error("a registration without a bundle has one")
 	}
 }
@@ -151,9 +150,9 @@ func TestAForbiddenToolLooksUnknown(t *testing.T) {
 
 func TestABundleCannotLoseItsAccessList(t *testing.T) {
 	r := newQueuedRig(t, &countingExec{}, nil)
-	plain := r.svc.actions["run_change"]
+	plain := r.reg()
 	b := bundle.Bundle{Engine: plain.Engine, Access: open()}
-	if err := r.svc.RegisterBundle(b, plain.Facts, &countingExec{}); err == nil {
+	if err := r.svc.RegisterBundle(b, plain.Facts, &countingExec{}, nil); err == nil {
 		t.Error("a bundle replaced a tool")
 	}
 	r.useBundle(t, rigPolicy, policy.Options{}, &countingExec{}, nil)
@@ -161,12 +160,12 @@ func TestABundleCannotLoseItsAccessList(t *testing.T) {
 		t.Error("a registration that is open to everybody replaced a bundle")
 	}
 	other := newQueuedRig(t, &countingExec{}, nil).svc
-	delete(other.actions, "run_change")
-	if err := other.RegisterBundle(b, plain.Facts, nil); err == nil {
+	other.tools.remove("run_change")
+	if err := other.RegisterBundle(b, plain.Facts, nil, nil); err == nil {
 		t.Error("a bundle without an executor was registered")
 	}
 	b.Executor.Timeout = 55 * time.Second // the credential lives for a minute
-	if err := other.RegisterBundle(b, plain.Facts, &countingExec{}); err == nil {
+	if err := other.RegisterBundle(b, plain.Facts, &countingExec{}, nil); err == nil {
 		t.Error("a timeout that contradicts the credential was accepted")
 	}
 }
@@ -193,7 +192,7 @@ func TestTheRecheckLooksAtTheAccessAgain(t *testing.T) {
 	if asked != 0 || exec.calls != 0 {
 		t.Errorf("%d questions and %d executions for somebody without access", asked, exec.calls)
 	}
-	version := r.svc.actions["run_change"].Engine.Version()
+	version := r.reg().Engine.Version()
 	for _, id := range []string{"act_db1", "act_db2"} {
 		r.wantState(t, id, staging.Rejected, "ACCESS_REVOKED")
 		sub, err := r.svc.Status(t.Context(), rigRequest("", "").Binding, id) // reading needs no access
@@ -298,7 +297,7 @@ func TestARecheckWithoutTheSumsDenies(t *testing.T) {
 	for name, stored := range map[string]string{"lost": "", "unreadable": `{"limits":7}`, "of another definition": `{"limits":[{"name":"day_amount","spec":"0"}]}`} {
 		it := claimed[0]
 		it.Reservations = json.RawMessage(stored)
-		res, failure := r.svc.recheck(t.Context(), it)
+		res, failure := r.svc.recheck(t.Context(), it, r.reg(), true, false, new(factSheet))
 		if failure != nil || res.eval.Decision != policy.Deny || res.eval.Reason != "MISSING_OR_INVALID_USAGE" {
 			t.Errorf("%s: %+v %v", name, res.eval, failure)
 		}
@@ -511,7 +510,7 @@ func TestStricterReviewsApplyToWaitingActions(t *testing.T) {
 		}
 	}
 
-	// If the policy has changed as well, the approvals end as they always do.
+	// If the policy has changed as well, no approval counts and a new round starts.
 	r := newQueuedRig(t, &countingExec{}, nil)
 	r.useBundle(t, openRoutePolicy, policy.Options{}, &countingExec{}, loose)
 	r.submit(t, "db1", "500")
@@ -522,7 +521,10 @@ func TestStricterReviewsApplyToWaitingActions(t *testing.T) {
 	}
 	r.useBundle(t, twoRoutePolicy, policy.Options{}, &countingExec{}, strict)
 	r.work(t)
-	r.wantState(t, "act_db1", staging.Rejected, "APPROVAL_INVALIDATED")
+	r.wantState(t, "act_db1", staging.PendingApproval, "")
+	if it := r.intent(t, "act_db1"); it.ApprovalRound != 2 || it.PolicyVersion != r.reg().Engine.Version() {
+		t.Errorf("round %d with the version %s", it.ApprovalRound, it.PolicyVersion)
+	}
 }
 
 // If the bundle of an action is removed while it waits, nothing can check it any more.
@@ -536,8 +538,8 @@ func TestTheBundleOfAWaitingActionIsRemoved(t *testing.T) {
 	r.wantState(t, "act_db0", staging.Unknown, "DOWNSTREAM_TIMEOUT")
 	r.submit(t, "db1", "10")
 	r.submit(t, "db2", "60")
-	reg := r.svc.actions["run_change"]
-	delete(r.svc.actions, "run_change")
+	reg := r.reg()
+	r.svc.tools.remove("run_change")
 
 	if err := r.approve(t, "act_db2", "ops", "bob"); err != nil {
 		t.Fatal(err)
@@ -576,7 +578,7 @@ func TestTheBundleOfAWaitingActionIsRemoved(t *testing.T) {
 
 	exec := &countingExec{}
 	reg.Executor = exec
-	r.svc.actions["run_change"] = reg
+	r.svc.tools.put("run_change", reg)
 	release("act_db1", "recheck")
 	r.work(t)
 	r.wantState(t, "act_db1", staging.Succeeded, "")
@@ -666,12 +668,12 @@ policies:
 	r := newQueuedRig(t, exec, nil)
 	inspector := &stubInspector{cfg: inspect.Config{Kind: inspect.KindMySQL, Argument: "sql", AllowStatements: []string{"UPDATE"}},
 		report: inspect.Report{Statement: "UPDATE", HasWhere: true, Tables: []string{"orders"}}}
-	reg := r.svc.actions["run_change"]
+	reg := r.reg()
 	reg.Engine, err = policy.Compile([]byte("tool: {name: run_change, version: \"1\"}\npolicies: [{id: a, condition: 'true', decision: allow, reason_code: A}]"), def)
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.svc.actions["run_change"] = reg
+	r.svc.tools.put("run_change", reg)
 	// The name of a limit is free and may look like that of a secret.
 	tokens := staging.Limit{Name: "tokens", Dimension: staging.DimensionTenant, Window: staging.WindowHour, Sum: "arguments.amount"}
 	r.useBundle(t, rules, policy.Options{Limits: []staging.Limit{tokens}, Inspector: inspector}, exec, nil)

@@ -32,8 +32,10 @@ Existing package names stay; boundaries are enforced by an architecture test
 (`internal/archtest`) that runs `go list -deps`:
 
 - core: `staging`, `envelope`, `policy`, `inspect`, `redact`, `audit`, `facts`,
-  `executor`, `ports`, `firewall`, `worker`, `bundle`. Core must not import
-  `storage/*`, `api`, `mcp`, `webui`, `demobackend` or `cmd/*`.
+  `executor`, `ports`, `firewall`, `worker`, `bundle`, `release` (the life of a policy
+  text), `keys` (HMAC secrets and their rotation) and `anchor` (audit anchors, their copies and the
+  verification of the audit log). `oidc` and `metrics` are not core, but
+  keep the same rule: none of these packages may import `storage/*`, `api`, `mcp`, `webui`, `demobackend` or `cmd/*`.
 - `internal/ports` owns every persistence type and error that is currently
   declared in `internal/storage/mysql` (inputs, results, `ErrConflict`,
   `ErrNotFound`, ...). `mysql` and `memory` implement `ports.Store`.
@@ -44,6 +46,7 @@ Existing package names stay; boundaries are enforced by an architecture test
   operations, so their semantics cannot drift apart.
 - The comments in `internal/ports` are the exact form of sections 3 to 8 for a
   store.
+- `sdk` is the only package for other modules. It imports the standard library only.
 - `internal/firewall` holds every step an action goes through; `internal/worker`
   only decides when they run. The worker knows the service as an interface.
 
@@ -83,10 +86,11 @@ A released quarantine is executed by a worker like any other action. The recheck
 waives only the quarantine rules recorded for this action hash and policy
 version; a deny still rejects, and a required approval moves the action to
 PENDING_APPROVAL. The permit is bound to the action hash and policy version it was
-given for: if the policy has changed meanwhile, the recheck ends in REJECTED with
+given for. If the action hash differs, the recheck ends in REJECTED with
 `PERMIT_INVALIDATED` (`APPROVAL_INVALIDATED` if people approved the action,
 `QUARANTINE_RELEASE_INVALIDATED` if a reviewer released it), and the caller may submit
-the action again. A recheck that
+the action again. If the policy has changed meanwhile, the action is evaluated again, see
+section 11. A recheck that
 could not be done, for example because the fact provider is down, never executes: it
 ends in QUARANTINED with failure class `PRE_EXECUTION` and a `RECHECK_...` reason, and
 a reviewer decides. What the recheck reads from the store is read up to 4 times within
@@ -94,7 +98,9 @@ a reviewer decides. What the recheck reads from the store is read up to 4 times 
 
 Whenever an action (re)enters PENDING_APPROVAL it gets a fresh `expires_at` and
 starts a new `approval_round`; whenever it (re)enters APPROVED it gets a fresh
-execution window, except when a lease expires, which must not extend it. A new round
+execution window, except when a lease expires or a claim is given back (section 11),
+which must not extend it. An action that is evaluated again and stays in
+PENDING_APPROVAL does not enter it: it gets a new round but keeps its `expires_at`. A new round
 needs every required route again, also those granted in an earlier round: people
 approved facts that no longer hold.
 
@@ -106,11 +112,12 @@ stored counters are counted again.
 
 `next_run_at` is the earliest time a worker may act: claim the action in
 APPROVED (NULL means now, as v0.3 rows have none), query it in UNKNOWN (NULL
-means that only a person can resolve it). The oldest is served first.
+means that only a person can resolve it), evaluate it again in PENDING_APPROVAL if its
+policy version is outdated (NULL means that nobody has tried). The oldest is served first.
 
 `claim_count` counts the claims of one permit. It returns to 0 with every fresh
 permit and is kept when a lease expires. "After 5 claims" means that the lease of
-the fifth claim expired.
+the fifth claim expired. A claim that is given back is not counted.
 
 A request that finds its action overdue does not wait for the sweeper: replay
 check, approve, reject, cancel and the commit of `EXECUTING` first move the
@@ -179,7 +186,10 @@ action would have no owner (invariant 4). The gateway therefore sets `wait_timeo
 connections after 20s. The rows of the usage ledger can be held like that too: then
 the submissions of that principal, or of the whole tenant if a limit is by tenant, wait
 until then. The result of an execution cannot be stored either, so that action becomes
-UNKNOWN until a query, or a person if there is no query endpoint, resolves it.
+UNKNOWN until a query, or a person if there is no query endpoint, resolves it. If the host
+was lost during a decision, the head of the policy (section 6) is held as well, but shared:
+others go on deciding, and only changes of the policy are refused with `policy_busy` until
+then.
 
 Safety comes from the version CAS, not from clocks. Leases only decide who may
 try next. They are never renewed: a worker that is slower than its lease loses the
@@ -300,7 +310,8 @@ and 7): the submission fails with an internal error instead of taking it over.
 Whoever deletes old actions must delete their slots deliberately.
 
 Changing the idempotency secret, key arguments or scope can make an already
-executed action look new. Section 11 defines the only supported rotation.
+executed action look new. Section 11 defines the only supported rotation of the secret.
+During it an action has two keys, and "the slot is held" means that either of its slots is.
 
 ## 6. Data model
 
@@ -339,8 +350,37 @@ but neither settles nor releases, so its actions stay reserved until their windo
 and would merge two principals. All key columns compare by bytes, so that the order of
 the index is the one in which the program sorts keys. Readiness needs the table.
 
-Migration 007 (v0.6): `action_bundles`, `bundle_activations`,
-`bundle_shadow_stats`, `audit_anchors`.
+Migration 007 (v0.6): the five `policy_...` tables of section 11, and the indexes
+`action_intents (state, tool_name, policy_version, next_run_at, created_at)`,
+`action_intents (tool_name, created_at)` and `idempotency_slots (key_id, updated_at)`. MySQL
+builds them online. Additive: v0.5 runs on the result, but uses its policy files whatever
+was activated, so nothing may be activated before all processes run v0.6. Readiness needs the
+tables.
+
+Migration 008 (v0.6 part B):
+
+- `action_intents`: `round_started_at` and `escalated_at DATETIME(6) NULL`; index `(state,
+  tool_name, escalated_at, round_started_at, created_at)`.
+- `approval_grants`: `on_behalf_of`, `delegation_id`, both NULL or neither.
+- `manual_resolved_by`, `quarantine_reviewed_by` and `approved_by` become `VARCHAR(128)` with
+  the collation `utf8mb4_0900_bin`. The rows keep their bytes.
+- `audit_events`: index `(occurred_at)`.
+- `approval_reassignments` PK `(tenant_id, action_id, route_id, round)`, foreign key to the
+  action: assigned_to, assigned_by, reason, assigned_at.
+- `approval_delegations` PK `(tenant_id, delegation_id)`: route_id, delegator, delegate, reason,
+  created_at, ends_at, ended_at, ended_by; indexes by delegate, by delegator and by time. Checks:
+  two people, at most 14 days, an end has a person.
+- `audit_anchors` PK `hour` and its lines `audit_anchor_chains` PK `(tenant_id, action_id,
+  last_seq)`, unique `(hour, tenant_id, action_id)`: last_hash, events.
+- `audit_jobs` PK `job`: owner, lease_until, finished_at, result. The rows `anchors` and
+  `verification` are locks of their jobs.
+
+MySQL changes the character set of a column only by copying the table, and blocks writes to
+`action_intents` and `approval_grants` meanwhile. Large installations need a maintenance window;
+the indexes are built online. Additive: v0.5 and v0.6 part A run on the result. But they know
+neither reassignments nor delegations and leave `round_started_at` as it was when they begin a
+round. So all processes have to run part B before the first reassignment or delegation and
+before a bundle sets `escalate_after`. Readiness needs the tables and columns.
 
 `approval_rules` holds only routing constraints and is stored without
 redaction: `{"routes":{"finance":{"disallow_self_approval":true}},
@@ -355,18 +395,39 @@ to the chain of the action id that was generated for the request.
 
 Every mutating store call accepts `ports.Effects` (audit events, outbox events,
 attempt changes) built from the post-update intent and commits it
-in the same transaction. Lock order is fixed: idempotency slot(s) in key order ->
-usage rows in primary-key order -> intent row -> `approval_grants` ->
-`execution_attempts` -> `audit_events` -> `outbox_events`. The keys of usage rows
+in the same transaction. Lock order is fixed: the row of `policy_heads` (shared for a
+decision, exclusive for a change of policies), with the other policy tables under it ->
+idempotency slot(s) in key order -> usage rows in primary-key order -> intent row ->
+`approval_reassignments` -> `approval_delegations` -> `approval_grants` -> `execution_attempts` ->
+`audit_events` -> `outbox_events`. The jobs of `audit_jobs` lock their row there first and no
+intent. A grant locks its delegation shared, creating or ending one takes it exclusively and
+without an intent. The removal of old rows locks nothing else, skips locked rows and waits for
+nobody. Only a
+submission with two keys may lock two intents, in the order of their ids. The keys of usage rows
 must be known before the intent is locked. They come from the input or from the
 immutable `reservations` column, not from the effects callback, which runs later. This
 also holds for `ExpireOverdue`, the only sweep that releases: it finds the actions that
 have reservations, skipping locked ones, lets go of them and changes each in its own
 transaction, if it is still due by then. Usage changes are not part of the effects, see section 10.
+The renewal of the current policy version (section 11) locks nothing but its row of
+`policy_versions`, by primary key.
+
+MySQL serves locks in the order of the requests: as long as a change of policies waits for the
+head, every later decision about the tool waits behind it. So a change of policies waits at most
+3s for a lock (`ports.PolicyLockWait`). Then nothing has changed and it fails with
+`ports.ErrPolicyBusy`, 503 `policy_busy` with `Retry-After` in the console. This and the time that
+the change itself takes bound what a decision may lose. A change whose host disappears before
+its COMMIT holds the head exclusively, so nobody can decide anything about the tool. MySQL
+therefore ends its session after 10s without a statement, not after 60s as for others
+(section 4). The transaction has a connection of its
+own for that, because MySQL 8.4 takes the lock wait of a statement from the session only.
 
 Every such call needs at least one audit event that names the resulting state;
 claims, expiries and deferred queries are no exception. Only the claim of a
-reconciliation writes none: it is a lease and changes no state.
+reconciliation writes none: it is a lease and changes no state. The same goes for the
+claim of an outdated action (section 11), which changes `next_run_at` and not even the version.
+An escalation has an audit event, but does not change the version or `updated_at` either, so that
+an approval which somebody has on the screen still fits.
 
 The MySQL store repeats a transaction after a deadlock (1213) or a lost race for an
 audit `seq` up to 10 times and after a lock wait timeout (1205) once. This is safe
@@ -410,12 +471,12 @@ reported to the caller as `audit_error: audit_append_failed`, and changes nothin
 else. `ACTION_FIREWALL_AUDIT_PATH=off` turns the mirror off; processes must not share
 one file. Events from before v0.4 exist only in the file.
 
-`action-firewall audit verify [-tenant ID [-action ID]]` recomputes the chains, prints
-every break and goes on. Exit code 0 means that all of them are intact, 1 that at least
+`action-firewall audit verify [-anchors DIR | -tenant ID [-action ID]]` recomputes the chains,
+prints every break and goes on. Without `-tenant` it then checks the anchors (section 11), which
+show that the end of a chain or all of it is missing. Exit code 0 means that all of them are intact, 1 that at least
 one is broken, 2 that the check could not be completed, which includes a named tenant or
-action without events: a misspelled name must not look like a success. Until the anchors
-of v0.6 exist it cannot notice that the last events of a chain or a whole chain are
-missing.
+action without events: a misspelled name must not look like a success. A copy of the anchors that
+is empty or lacks hours is 2 as well, because these were not compared.
 
 The console exports every match as a stream, without a limit. An error after the first
 byte breaks the connection, because a file that was cut off must not look complete.
@@ -437,7 +498,8 @@ again. `attempts` identifies the claim: an outdated deliverer cannot reschedule
 or bury a message, but it may report success. Approval tokens are
 never stored: they are issued at delivery time. Webhooks are signed:
 `X-AF-Event-Id`, `X-AF-Timestamp`, `X-AF-Signature: v1=<hex
-HMAC-SHA256(timestamp + "." + body)>`, the timestamp being Unix seconds.
+HMAC-SHA256(timestamp + "." + body)>`, the timestamp being Unix seconds, and
+`X-AF-Key-Id` (section 11).
 Receivers must deduplicate by event id. The signature does not cover the header, so
 the body repeats the id as `event_id`; receivers compare both and refuse
 timestamps more than 5 minutes off.
@@ -453,7 +515,10 @@ the tokens are issued at delivery, and an outdated round is dropped), `result` (
 when an action reaches a state that a worker or a person will not leave by itself:
 SUCCEEDED, FAILED, UNKNOWN, EXPIRED, REJECTED, QUARANTINED, unless the submission
 itself was refused or quarantined, which its answer tells; the channels of the rule are
-told then) and `channel`. If the receiver of a stored message is not
+told then) and `channel`, which is also that of a reminder (section 11). A reminder says so in its
+title, and its generic payload has `reminder: true`, `waiting_since` and `expires_at`; other
+messages have none of these. From v0.6 the worker also delivers messages of the kind `anchor`
+(section 11), which it hands to the package of the anchors and not to the service. If the receiver of a stored message is not
 configured any more, that counts as a failure to try again, since another process
 may know it. In inline mode the same messages go to the hook functions right after
 the commit, without a retry; an error is only logged.
@@ -461,7 +526,7 @@ the commit, without a retry; an error is only logged.
 Config: `ACTION_FIREWALL_APPROVAL_WEBHOOK_URL`,
 `ACTION_FIREWALL_RESULT_WEBHOOK_URL`, `ACTION_FIREWALL_WEBHOOK_SECRET`
 (32+ bytes, required when a URL is set). Outside demo mode a placeholder is refused. The
-API and the worker need the same values.
+API and the worker need the same values. No bundle may have this secret as its own (section 11).
 
 ## 9. HTTP and MCP surface
 
@@ -471,6 +536,12 @@ API and the worker need the same values.
 | `POST /v2/actions` | 202 after commit; `Prefer: wait=N` (max 30) waits until the action is settled; 200 if `terminal`, otherwise 202 |
 | `GET /v2/actions/{id}` | caller's own actions only (tenant, actor type and actor id); otherwise 404 |
 | `POST /v2/actions/{id}/cancel` | PENDING_APPROVAL / APPROVED -> REJECTED `CALLER_CANCELLED`; otherwise 409. Quarantined actions cannot be cancelled |
+| `/api/v1/policies/releases...` | policy releases, see section 11 |
+| `GET /api/v1/inbox` | what waits for approval, with what the approver may do about each route |
+| `POST /api/v1/intents/{id}/reassign` | one person decides a route in this round, section 11 |
+| `GET, POST /api/v1/delegations`, `POST /api/v1/delegations/{id}/end` | section 11 |
+| `GET /api/v1/approvers` | the names that the gateway knows, and whether these are all |
+| `GET /api/v1/audit/chain` | one audit chain in order, also one that belongs to no action |
 | `/mcp` tool `get_action_status` | same visibility as the GET; the name is reserved and may not be registered as an action |
 
 v2 body: `{"action_id","state","decision","reason_code","replayed","terminal",
@@ -529,6 +600,21 @@ The events are returned even if the chain is broken, because they are what a per
 look at then. An action without events, as from before v0.4, is not `verified`. An id
 without action and events is a 404.
 
+For approval operations (section 11) the `intent` object has `round_started_at` and
+`escalated_at`, the detail has `routes[]`, the same as in the inbox, and `reassignments[]` of all
+rounds, and a grant has `on_behalf_of` and `delegation_id`. `approve` and `reject` take an optional
+`delegation_id`. Callers see none of this: `/v1`, `/v2` and MCP answer as before.
+
+The audit search, its export and `audit/chain` take `scope=installation` for the chains of
+`~installation`: policies and anchors. They concern all tenants, so only policy admins get them,
+and without the parameter they are never in an answer. An authenticator that names a tenant which
+is no identifier, such as this one, or a person without an id is answered with 401.
+
+An invalid credential is always a 401. If there is an `Authorization` header, `X-API-Key` is not
+looked at, and a token that OIDC refuses is not tried in any weaker way. Credentials come in
+headers only; the gateway sets and reads no cookie, so there is nothing that another site could use.
+`GET /api/v1/meta` has `approver.issuer` if the person signed in with OIDC.
+
 `resolve-unknown` accepts the outcome `NOT_APPLIED` next to `SUCCEEDED` and
 `FAILED`: the reviewer confirms with evidence that nothing happened downstream,
 the action becomes `FAILED/NOT_APPLIED` and the slot is released. It is refused
@@ -563,11 +649,11 @@ definition: definition.yaml
 policy: policy.yaml
 access: { tenants: [tenant_commerce], callers: [support-agent] }
 facts: { protocol: facts/v2, endpoint: "https://...", token_env: ORDERS_FACT_TOKEN, max_age: 30s, send_arguments: [amount, currency] }
-executor: { protocol: exec/v2, endpoint: "https://...", query_endpoint: "https://...", timeout: 10s, verifies_credential: true }
+executor: { protocol: exec/v2, endpoint: "https://...", query_endpoint: "https://...", timeout: 10s, verifies_credential: true, secret_env: ORDERS_CREDENTIAL_SECRET }
 inspect: { kind: sql/mysql, argument: sql, allow_statements: [SELECT, UPDATE], allow_tables: [orders] }
 limits:
   - { name: actor_day_amount, dimension: actor, window: day, sum: arguments.amount, timezone: Asia/Shanghai }
-approval: { ttl: 30m, distinct_approvers: true }
+approval: { ttl: 30m, distinct_approvers: true, escalate_after: 15m, escalate_notify: [ops-room] }
 ```
 
 The argument that a limit sums needs `minimum` and `maximum` in the definition, see Limits.
@@ -586,6 +672,8 @@ endpoint that is not an absolute http(s) URL or contains credentials, a timeout 
 contradicts section 3. `action-firewall bundle check DIR` does the same without a
 database; there a missing variable is only a note, and so is an unknown notify channel
 if `ACTION_FIREWALL_NOTIFY_CHANNELS` is not set. It prints no endpoint.
+`eval`, `bench` and `replay` take one bundle with `-bundle DIR` instead of `-definition` and
+`-policy`. They look at no variable, and the sums of the limits come from the input.
 
 Nor may a tool be missing without a word: a subdirectory that has YAML files at any depth but
 no `bundle.yaml` is an error, and so is a `bundle.yaml` directly in `DIR`. Any other
@@ -635,6 +723,15 @@ because its CPU quota was used up denied good actions.
   because it may be the token itself, nor an endpoint. Variables of the gateway
   (`ACTION_FIREWALL_...`) are refused except `ACTION_FIREWALL_FACT_TOKEN`: whoever writes
   a bundle must not be able to send the secrets of the gateway to an endpoint.
+- `executor.secret_env` (v0.6, optional, section 11) follows the same rules, without the
+  exception, and its secret and that in `<name>_PREVIOUS` have at least 32 bytes and differ.
+  Neither may equal one of the four secrets of the gateway, current or previous. `bundle check`
+  compares with those that are set where it runs.
+  A name that ends with `_PREVIOUS` is refused: the old secret would stay in use. So is a
+  variable that any bundle names as `token_env`, because the endpoint of that bundle would
+  receive the secret. Tools may share a secret. `bundle check` gives a note if neither
+  variable is set; everything else, also if only the previous one is, is a mistake there
+  too. It prints the key id of a secret that is set, so that both sides can be compared.
 
 ### Access
 
@@ -841,10 +938,15 @@ approval looks at both, and the recheck does not count grants that the present s
 would refuse. If the policy then still asks for an approval, a new round starts for every
 route, and the event has the number of such grants as `void_approvals`.
 
+`escalate_after` and `escalate_notify` (v1.0, section 11) are given together or not at all.
+`escalate_after` is 1s to 7 days and shorter than the TTL, or it would never happen; without a TTL
+in the files `serve` compares with the default of the process. The channels must be configured,
+like those of a rule.
+
 ### What the console and the audit log show
 
 `GET /api/v1/policies/active` adds `limits`, `inspect`, `access`, `approval`
-{distinct_approvers, allow_self_approval}, `facts_protocol` and `executor_protocol`, but
+{distinct_approvers, allow_self_approval, escalate_after, escalate_notify}, `facts_protocol` and `executor_protocol`, but
 only for a bundle and only what it has. `access.tenants` is `["*"]` or the tenant of the
 approver, never another one. `access.callers` is given if it is `["*"]` or the bundle is for
 this tenant alone. The callers of a shared bundle may belong to others, so then there is only
@@ -871,8 +973,9 @@ settings of `approval` are not part of it either; they apply at once, see Approv
 An engine without limits and `inspect` also knows the v1 version of its files and
 accepts actions and grants that carry it. So an upgrade invalidates no approval as long
 as the files are the same. New actions get the v2 version. An action keeps the version
-it was submitted with, also after a recheck by a newer process, so that its events and
-grants name one version. The other way does not work: a v0.4 worker rejects an action of
+it was submitted with as long as that is accepted, also after a recheck by a newer process,
+so that its events and grants name one version. It gets another one only if it is evaluated
+again because of a changed policy (section 11). The other way does not work: a v0.4 worker rejects an action of
 v0.5 with `PERMIT_INVALIDATED`. Nothing is executed then, but all processes should be
 replaced together.
 
@@ -882,46 +985,125 @@ replaced together.
 
 Only the policy text of a tool can be published from the console. Definition, limits,
 inspection, access, endpoints and secrets stay in deployed files. A policy is valid for
-all tenants, so publishing needs `policy_admin: true` on the approver identity, which no
-route implies. For everybody else the endpoints of this section answer 403.
+all tenants, so publishing needs `policy_admin: true` on the approver identity, which
+neither a route nor `can_manage` implies. For everybody else the endpoints of this section
+answer 403.
 
-Migration 007 adds tables only:
+| Endpoint below `/api/v1/policies/releases` | Body |
+| --- | --- |
+| `GET ?tool=&state=&limit=&offset=` | newest first, without texts; for one tool also its latest 50 `activations` |
+| `POST` | `tool`, `yaml`; 201 with the DRAFT, 422 `policy_invalid` if it does not compile |
+| `GET /{tool}/{release_id}` | with text, report, `findings` to acknowledge and `shadow_stats` |
+| `POST .../validate`, `/shadow`, `/approve`, `/reject` | `expected_revision`, `reason`, `acknowledged_report` (approve only) |
+| `POST .../activate` (APPROVED), `/rollback` (RETIRED) | `replaces_seq`, `reason` |
+
+What somebody else has changed is 409: `release_conflict` (another revision),
+`invalid_release_state`, `policy_changed` (another seq), `validation_outdated`,
+`findings_not_acknowledged`, `shadow_taken`. So is `validation_running`: a process does one
+validation at a time. 503 `policy_busy` means that a lock was not free (section 6). Both have
+`Retry-After`. The author gets 403 `SAME_AUTHOR_FORBIDDEN`.
+Authors and approvers of different tenants are compared by name only, which can refuse too
+much but never too little; the audit event names the tenant of each. `GET
+/api/v1/policies/active` has `source` (file or console), `seq`, `release_id`,
+`file_ignored` and `unavailable`.
+
+Migration 007 adds these tables and three indexes (section 6):
 
 - `policy_heads` PK `tool_name`: `seq`, `release_id` (NULL: the policy file), updated_at.
-  Every process creates the missing rows of its tools with seq 0 at the start.
-- `policy_releases` PK `(tool_name, release_id)`: policy_version, policy text, `base`
-  (SHA-256 of the canonical definition, limits and inspection it was validated against),
-  state, author, reviewer, validation report, timestamps.
+  Whoever needs a missing row creates it with seq 0.
+- `policy_releases` PK `(tool_name, release_id)`: revision, policy_version, policy text, `base`
+  (SHA-256 of the canonical definition, limits and inspection it was validated against,
+  `release.Base`), state, author, reviewer, validation report and its hash, timestamps. The
+  database refuses a second release of a tool in SHADOW or in ACTIVE.
 - `policy_activations` PK `(tool_name, seq)`: release_id, activated_by, reason, activated_at.
-- `policy_versions` PK `(tool_name, policy_version)`: `current_since`, see below.
+- `policy_versions` PK `(tool_name, policy_version)`: `current_since` and `beats`, see below.
 - `policy_shadow_stats` PK `(tool_name, release_id, hour, active_decision, shadow_decision)`: count.
 
-States: `DRAFT -> VALIDATED -> SHADOW -> APPROVED -> ACTIVE -> RETIRED`, plus `REJECTED`.
-SHADOW may be skipped only with a reason, which is audited. A changed text is a new release.
+States: `DRAFT -> VALIDATED -> SHADOW -> APPROVED -> ACTIVE -> RETIRED`, plus `REJECTED`,
+which everything before ACTIVE can become, with a reason. SHADOW may be skipped only with a
+reason, which is audited. A changed text is a new release. A release can be validated again:
+in SHADOW it stays there, since a shadow may run for longer than a validation is good for; an
+APPROVED one goes back to VALIDATED, because people approved another report.
+`release.Next` and `release.Apply` are the only place with these rules.
 
 - **Files.** While the head has no release, every process uses its policy file, and a changed
   file takes effect with the next start, exactly as in v0.5. After the first activation the
   database decides: a policy file that differs from the active text is ignored, and the log
   and the console say so. `action-firewall policy use-file TOOL -reason TEXT` goes back to
-  the files; it is an activation like any other, with its own seq and audit event.
+  the files; it is an activation like any other, with its own seq and audit event. It is a
+  command only, since it has to work when serve does not start. `-by` is what the operator
+  says, not an authenticated person.
 - **Deployment.** The active text is compiled against the deployed definition, limits and
   inspection. If those changed and it still compiles, it is used, as an unchanged policy file
   would be, and the changed `base` is audited once. If it does not compile, serve refuses to
-  start and names `policy use-file`.
-- **Validation** compiles the text and replays stored actions of the tool (newest first, at
-  most 2,000 or 7 days) with their stored facts, counters and usage. Rows with redacted,
-  truncated or missing input are skipped and counted, never guessed. The report lists loosened
-  changes (a weaker decision, a missing route, a lifted ban on own approval) and tightened
-  ones separately, with up to 100 examples each and the total. Loosened changes have to be
-  acknowledged by naming the hash of the report; a new validation needs a new one. Zero
-  replayed actions are no proof: that has to be acknowledged too.
+  start and names `policy use-file`. The audit event has an id made of tool, seq and base,
+  so that it is stored once, whoever finds out first.
+- **Validation** compiles the text and replays stored actions of the tool with what the row
+  has of their last evaluation: facts, counters and
+  usage, without approvals and waivers. The arguments are inspected again, which gives the same.
+  Rows with redacted, truncated or missing input are skipped and counted by reason, never
+  guessed. So are actions that are denied before any rule is asked, since they prove nothing.
+  With a limit, a refused action and one that was only allowed in shadow mode are always
+  skipped (`USAGE_MISSING`): they reserve nothing, so their rows have no sums (section 10).
+  What a higher limit would permit therefore shows only in the rules. Whether a refused action
+  met a held slot is not stored either. It is replayed as a new one, which can only report a
+  change too many.
+- **Which actions** (`release.Sample`). A validation looks at the former decision of the newest
+  20,000 actions of the last 7 days and replays at most 2,000. Of each decision it takes the
+  newest 500 first, so that thousands of allowed actions do not hide the few that were refused;
+  the newest others fill the rest. The report says in `former` how many of each there were and
+  how many were replayed. The former decision is estimated from the state and the reasons of the
+  row (`Intent.PolicyDecision`), because the row does not keep it apart. It only guides the choice.
+  An action that was refused as `DUPLICATE_ACTION` has the former decision `none`: no rule was
+  asked. Otherwise a caller could push real refusals out of the sample with repetitions.
+- **Time.** A validation has 30s for reading and replaying, and the evaluations of one action
+  under both policies together have the time that one has in production. An action that takes
+  longer is skipped as `TIMEOUT`. What is left at the end counts as `OUT_OF_TIME`, and the report
+  has `out_of_time`. If the request itself ends, there is no report.
+- **The report** lists loosened changes and tightened ones separately. Loosened is a weaker
+  decision, or else a route, a ban on own approval or a quarantine rule that is gone. A
+  quarantine counts with the routes that are asked after its release. What is both counts as
+  loosened. Another reason code or notification is listed apart. Each list has its total, the
+  totals by pair of decisions and up to 100 examples with action and rule ids, but no facts or
+  arguments; a rare kind of change keeps an example. The report also has the unchanged actions
+  by decision, the skipped ones by reason, the time range, and how the rules differ (`rules`), in words
+  for somebody who does not read CEL, because stored actions never cover everything. The
+  settings of `approval` in a bundle do not count: they can change without a release.
+- **Tenants.** Whoever is a policy admin of one tenant writes rules for the actions of all.
+  Totals always tell something about those: a rule for one name or amount shows in them whether
+  there was such an action. That cannot be avoided, so `policy_admin` is a role of the whole
+  installation and must be given only to people who may know this. But single actions are not
+  shown: an example of another tenant has the two decisions and the kinds of what was loosened
+  (`decision`, `route`, `self_approval`, `quarantine_rule`), and `restricted: true` in place of tenant, action,
+  reason, rules, routes and channels. `restricted_examples` counts them. Pairs are totals and
+  are not split by tenant. The report is stored in full, once, and everybody acknowledges the
+  same hash; `release.ReportFor` filters it whenever it is shown. A report that cannot be read is
+  not shown at all. Audit events have totals only.
+- **Findings** have to be acknowledged by naming the hash of the report, the SHA-256 of
+  its canonical JSON; a new validation needs a new one.
+  - `LOOSENED`: replayed actions show it.
+  - `RULES_LOOSENED`: the texts alone show that more may be permitted (`rules[].loosens`). A rule
+    is gone (also an allow rule: a condition that fails refuses everything, and is gone with it) or has a weaker decision, a route or a ban on own approval is gone,
+    the condition of a rule that is not allow is another one in any way, or an allow rule is new
+    or has another condition. Whether a condition got wider is nothing that a program can tell. A
+    new rule that asks for an approval or quarantines is not a finding, although no rule may have
+    permitted these actions before: nothing happens without a person.
+  - `PARTIAL`: the time was up, more actions were skipped than replayed, or of one former
+    decision (`allow`, `approve`, `quarantine`, `deny`) less than half of those found, or of 500 if there were
+    more, could be replayed. So a tool with limits,
+    of which every refused action is skipped, never passes silently.
+  - `NOTHING_REPLAYED`: zero actions are no proof.
 - **Shadow** evaluates the release next to the active policy on the same input. It never
   changes an answer, asks nobody for anything, costs one evaluation and may lose statistics.
+  It counts submissions and rechecks that were stored, in batches every 5s. Repeated actions,
+  invalidated ones and evaluations that ran out of time do not count.
 - **Approval** needs another policy admin than the author (`staging.SamePrincipal`). The
-  validation must be younger than 24h and against the base of the process that is asked.
+  validation must be younger than 24h, against the base of the process that is asked, and
+  compared with the policy that is active there. Otherwise "loosened" would mean something else
+  than what the approver sees.
 - **Activation** by a policy admin takes the head row FOR UPDATE and stores head, activation,
   both states and the audit event in one transaction. It names the seq it replaces; another
-  one is 409.
+  one is 409. An APPROVED release still needs the base and the active policy of its report.
 - **Rollback** is the activation of a RETIRED release by one admin with a reason. It needs no
   second person, because it has to work at night, but the same base; otherwise it goes through
   a new draft.
@@ -929,9 +1111,17 @@ SHADOW may be skipped only with a reason, which is audited. A changed text is a 
   engine from the beginning to the end. The poll is not the safety: StageIntent and
   BeginExecution first lock the head row FOR SHARE, before every other lock, and compare its
   seq with that of the engine that evaluated. If it differs nothing is stored, the process
-  loads the head and evaluates again. So no action is permitted or sent under a policy that
-  was replaced before the transaction began. A release that a process cannot compile makes
-  its tool unavailable there (503, and `readyz` says why); it never falls back to another policy.
+  loads the head and evaluates again. FinishRecheck and a new evaluation do the same. So no
+  action is permitted or sent under a policy that was replaced before the transaction began.
+- A release that a process cannot compile makes its tool unavailable there; it never falls
+  back to another policy. Submissions and reviews of the tool that need a policy get 503 `policy_unavailable`, and claims are given back.
+  Repeated submissions, rejections, cancellations and the reconciliation of what was sent
+  go on. `readyz` stays 200, because the process still serves its other tools, and lists the
+  tool in `unavailable_tools`. A draft can be created then but not validated, since there is
+  nothing to compare it with; a rollback or use-file comes first.
+- A decision is repeated at most 3 times if the head moves. Then a request gets the
+  retryable 503, and a claim is given back. Facts are used again unless they are too old.
+- The first activation needs v0.6 in every process: v0.5 knows no head and uses its files.
 - The audit events of policies form chains of the tenant `~installation`, which no caller can
   have, with the action id `policy:<tool>`.
 
@@ -940,12 +1130,53 @@ SHADOW may be skipped only with a reason, which is audited. A changed text is a 
 During a rolling restart processes with different files work side by side. If each of them
 evaluated the waiting actions of the other again, they would rewrite them forever and send a
 new approval request each time. So exactly one version of a tool is current: the one with the
-latest `current_since`. A process writes it for its own version when it starts and when it
-loads an activation. After a deployment that is the new version, after a return to old files
-the old one. A process whose version is not current goes on answering submissions, as in v0.5,
+latest `current_since`. A process with a worker writes it for its own version when it starts and when it
+loads an activation, unless that version is current already. A process without one (role `api`,
+or a command) never does, and never renews a sign of life: it evaluates no waiting action, and
+if its version were current while the workers have other files, nobody would execute what it
+permits (`firewall.Config.WithoutWorker`). So the files of the workers decide about waiting
+actions. If an API process has had others for a minute, it logs a warning once: until the files are the
+same, the workers evaluate again what it has decided, and it refuses to approve with 409
+`policy_changed`. In a deployment with separate roles the workers go first; the other way round
+the people are asked once more.
+
+An announcement names the seq that the process has loaded, so
+a slow process cannot bring back an earlier activation, and the time is always later than the
+latest one of the tool, whatever its clock says. If somebody keeps the head locked, the process
+starts to decide without the announcement and repeats it every 30s: only waiting actions need it.
+After a deployment the new version is current, after a return to old files the old one. A process whose version is not current goes on answering submissions, as in v0.5,
 but changes no waiting action that has a version it does not accept: a claim of such an action
 is given back for 5s (the action stays APPROVED and its execution window goes on), an approval
-or a release is refused with 409 `policy_changed`.
+or a release is refused with 409 `policy_changed`. The store checks it, too: a new version is
+written to an action only if it is the current one (`ErrVersionNotCurrent`).
+
+serve announces its versions as the last step of its start: the port is taken, the schema is
+up to date (it refuses to start otherwise), the slots fit to its secrets and the releases of
+all tools compile. So a process that does not start changes nothing.
+
+The current version must not be one that no process has any more, or nobody would look after
+the waiting actions: the last old pod may load an activation after all new ones, and a
+deployment may be given up after one of its processes has announced itself. So there is a sign
+of life:
+
+- `policy_versions.beats` is a counter. A process whose version is current looks at it with each
+  poll and adds one if it has not changed for 30s (`RenewCurrentVersion`, a conditional UPDATE
+  of one row, without the head). Many processes with one version make one write in 30s together.
+- A renewal waits at most 1s for its row, so that one locked row does not cost the other tools their sign.
+- Another process takes over after it has seen the same current version with the same counter
+  for 2 minutes, without a gap of more than 15s between two looks, all on its own monotonic
+  clock. Clocks of different machines are never compared, and a process that stood still, or was
+  without its database, begins to count again. It takes over with a comparison of both under the
+  head lock, so only one process can win.
+- Thus versions that are alive never alternate: a sign comes every 35s at the latest, and a start
+  or an activation is the only other way to become current. A process that comes back after a
+  pause finds another version and leaves the waiting actions alone, like any other.
+- A process whose release is unusable neither renews nor takes over.
+- Until somebody takes over, waiting actions of the lost version stay as they are and keep their
+  deadlines. The log says that the process waits, and later that it has taken over.
+
+A quarantine is released by a process with the current version only, or if the action has a
+version that the process accepts.
 
 ### Waiting actions when the policy changes
 
@@ -958,10 +1189,18 @@ PERMIT_INVALIDATED and APPROVAL_INVALIDATED for a changed policy; a changed acti
 gives them.
 
 - APPROVED: at the recheck, before anything is sent. If the answer is allow the same recheck
-  goes on. PENDING_APPROVAL: by a worker sweep, at most 100 per run, oldest first. If the facts
-  cannot be fetched the action stays as it is and is tried again after a growing delay until it
-  expires; its deadline never moves. An approval of an outdated version is refused with 409
-  `policy_changed`, stores no grant and makes the sweep take this action next.
+  goes on. PENDING_APPROVAL: by a loop of its own in the worker, since it asks fact providers and
+  the sweep of deadlines and leases must not wait for them. A round takes at most 100 actions of a tool and begins
+  no new ones after 10s, for all tools together; the next round begins with the tool after the
+  last one that had its turn. A shutdown waits for the actions that have begun, as for a recheck
+  (section 4). It takes an action by
+  moving its `next_run_at` ahead, which is also the time of the next try if the facts cannot be
+  fetched or the worker dies. Until then the action stays as it is, and people can still decide;
+  its deadline never moves. The delay is half the time since the version became current, at least
+  30s and at most 10m (`ports.ReevaluationDelay`). Actions that are due again come first, then
+  those that nobody has tried, both by version and then oldest first. An approval of an outdated version is refused
+  with 409 `policy_changed`, stores no grant and sets `next_run_at` to now, so that the sweep
+  takes the action before all untried ones.
 - QUARANTINED: stays. Its release is evaluated under the current version and waives nothing of
   the old one: the reviewer saw other rules. UNKNOWN and EXECUTING are not touched.
 - An approver never approves something else than was shown: the round changes with every new
@@ -979,20 +1218,63 @@ digits of HMAC-SHA-256(secret, "action-firewall/key-id/v1"). Nobody configures i
 - Approval tokens, execution and query credentials and webhooks are signed with the current
   secret and carry its key id: tokens inside, the others as header `X-AF-Key-Id`, which is
   additive. Verification accepts both secrets. A receiver learns the new secret first.
+  Text without a key id, as from v0.5, is checked with both. An id that is unknown, empty or
+  given twice is refused without trying a key. `kid` in the claims of an approval token is
+  signed; the header is not, but a changed one can only make a receiver refuse.
+- The order for credentials and webhooks: the receiver gets both secrets, the gateway signs
+  with the new one, the receiver drops the old one when the last credential has expired. The
+  gateway only signs these, so `..._PREVIOUS` has no effect in it; it exists for receivers
+  with the same settings. In the wrong order nothing is applied. The downstream answers 401:
+  an execution ends in FAILED `DOWNSTREAM_REJECTED`, a query is `INDETERMINATE`, and the
+  gateway logs the key id. A webhook message is dead at once (section 8) and is not sent again;
+  its audit event `notification.failed` and a warning in the log, which has the key id too, say so.
+- Gateway processes check the approval tokens of each other. While they restart with a new
+  approval secret, those that have only the old one refuse the tokens of the others. A refused
+  token leaves the event `approval.invalid_token`, and the log names a key id that is unknown. To avoid
+  that, an approval secret that is set by itself can first be rolled out as `..._PREVIOUS`,
+  then as the current one. This does not hold for the idempotency secret, see below.
 - `executor.secret_env` in a bundle names a credential secret of its own, with
   `<name>_PREVIOUS`. Otherwise every downstream that checks credentials could forge them for
-  the tools of the others. Without the key the global secret is used, as before.
+  the tools of the others. Without the key the global secret is used, as before. With it the
+  tool never uses the global one, also not for queries about earlier executions, and a secret
+  that equals one of the four of the gateway, current or previous, is refused at the start.
+- The approval and the credential secret are derived from the idempotency secret if they are
+  not set. They then rotate together with it (`keys.Resolve`): each secret of the pair derives
+  its own. A `..._PREVIOUS` for a derived secret is refused while the idempotency secret rotates.
 - Idempotency: a submission derives the key with both secrets, locks both slots in key order,
-  treats the holder of either as the holder and takes both. So processes with the old, the
-  new or both secrets protect each other during a rolling restart. BeginExecution checks both.
+  treats the holder of either as the holder and takes both. The action stores the key of the
+  current secret, and always keeps it, since the downstream knows it. BeginExecution checks both
+  slots and takes the second one if it is free. Two processes protect each other if they have a
+  secret in common. **One with only the old and one with only the new secret do not**: nothing
+  they lock is the same. So the order is fixed: give all processes both secrets; when none has
+  only the old one any more, rekey the slots; then drop the previous secret. All of them must run
+  v0.6 before the first step.
+- `idempotency_slots.key_id` names the newest secret with which the holder of the slot can be
+  found, which need not be the one that gives the key of the slot. A process with both secrets
+  marks both slots with the current one. So the slots with another id are those that the current
+  secret alone would miss. Whether a slot blocks follows from the state of its holder, as
+  before, so a release writes neither of the two.
 - The previous idempotency secret may be dropped only after `action-firewall secrets
   rekey-slots`. It derives the new key of every old slot from the stored action, checks first
-  that the old secret gives the stored key, and points the new slot at the same action. It can
+  that the slot is known, points the new slot at the same action and marks the
+  old one. A slot is known if the old secret gives its key. After several rotations neither secret
+  does, since an action keeps the key of its submission. Then the slot is known if the one that
+  the previous (or already the current) secret gives has the same holder, and all slots of the
+  action are marked. Serve looks at slots in the same way. A slot whose holder does not block any more is only marked. It can
   be interrupted, repeated and run next to live traffic, and ends with a count of what it could
-  not convert (exit code 1). Serve refuses to start if there are slots of an unknown key id,
-  unless ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS=true. Slots from before v0.6 have no
+  not convert (exit code 1). Such a slot (`NO_KEY`) belongs to an action whose key arguments or
+  scope have changed in the definition: keep the previous secret until the action no longer
+  blocks, or change the definition only after a rotation. Serve refuses to start if there are slots of an unknown key id,
+  unless ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS=true. That also keeps a process with only the new
+  secret from starting too early. Slots from before v0.6 have no
   key id and nobody can prove which secret made them, since the key arguments may have changed
   too. Serve tries the newest 20 and only warns if neither secret gives their key.
+  rekey-slots converts them like the others. It needs the files and variables of serve,
+  since keys are derived from definitions. Exit code 1 means that slots are left, 2 that it
+  did not finish.
+- Serve logs which key ids it uses, never a secret. Placeholders are refused as previous
+  secrets, too. Demo mode has no exception: whoever loses its stored secrets needs a new
+  database or ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS.
 
 ### Sign-in with OIDC
 
@@ -1004,26 +1286,61 @@ policy_admin}}) and optional `required_amr`. Unknown keys are errors, like in a 
 
 - Signature, key id, `iss`, `aud`, `exp`, `nbf` and `iat` are checked. `none`, HMAC and every
   algorithm that is not listed are refused before a key is looked up; a key is used only with
-  its own type. A token counts for one use only: the audience of callers and that of approvers
-  differ, or serve refuses to start. So a caller cannot approve with the own token.
+  its own type. `exp` and `iat` are required. A token over 16 KiB, a repeated JSON key, a header
+  with `jku`, `x5u`, `jwk`, `x5c` or `crit` and a `typ` other than JWT or at+jwt are refused. A token counts for one use only: the audience of callers and that of approvers
+  differ, or serve refuses to start. So a caller cannot approve with the own token. An entry has
+  either `callers` or `approvers`; an issuer that serves both is listed twice, with the same
+  `jwks_url`. A token with more than one audience is refused, since the other receivers have it, too.
 - JWKS come over https only (http for loopback), of bounded size and time, without redirects to
   another host. They are cached, fetched again for an unknown key id at most every 30s, and
-  kept for at most 24h while the issuer does not answer.
+  kept for at most 24h while the issuer does not answer. They are also fetched again when they
+  are older than 10 minutes, so that a withdrawn key does not count for long. Without `jwks_url`
+  the discovery document names it. RSA keys have 2048 to 8192 bits, EC keys are P-256. A key id
+  that the set has twice counts for no key.
+- A token needs every configured claim: without its agent it would have the rights of the actor.
+  An approver needs a configured role, because whoever signs in can read the actions of the
+  tenant. `required_amr` lists methods that all have to be there. An id from the claim `email`
+  needs `email_verified: true`. Claims are found by their name at the top level only.
+- `principal_type` is `user` and `subject_type` (only with `subject_claim`) is `subject` if they are
+  not given. Both are part of the keys of usage limits: whoever moves from static tokens names the
+  types of those, or the limits of these people start at zero. `subject_claim` should hold the same
+  kind of id as `principal_claim`, or nobody notices that a subject approves.
 - One issuer uses the same principal_claim for callers and approvers. Otherwise nobody could
   tell that a requester approves the own action. Two issuers of one tenant share its ids: the
   same id is the same person. The release notes say so.
-- Static tokens go on working next to it. An id that no column can hold is refused, never cut.
+- Static tokens go on working next to it, and their maps may be missing for a use that an issuer
+  covers. serve refuses the setting together with demo mode, whose tokens are public. A worker
+  does not read the file, since it answers nobody.
+- An error at the start names the file and the field, never a value of the file.
+- An id that no column can hold is refused, never cut.
+  Tenants and callers are identifiers as in an envelope (`[a-zA-Z0-9_.:-]`, at most 128), so an
+  e-mail address cannot be a caller. An approver may have any 128 visible characters.
+- A refused token is logged with the issuer and the reason, each once a minute, and never with
+  anything from the token.
 - Migration 008 widens the columns of approvers, reviewers and resolvers to utf8mb4, 128
-  characters. It is additive for the code of v0.5.
+  characters (section 6).
 
 ### Audit anchors
 
 Hash chains show a changed event, but not a chain that was cut at its end or removed. So a
 worker job, one at a time through a row lock, closes every full hour 10 minutes later. Its root
-is the SHA-256 of the previous root and the sorted lines `tenant, action, last seq, last hash` of
-every chain with an event in that hour. Table `audit_anchors` PK `hour`: chains, events, root,
-previous_root, closed_at. An hour without events has an anchor too. Events that commit later
-than that with an older time belong to the hour in which the anchor job first sees them.
+is the SHA-256 of
+
+    action-firewall/anchor/v1 LF <previous root> LF <hour, RFC 3339, UTC> LF
+    <tenant> TAB <action> TAB <last seq> TAB <last hash> LF      (one per chain)
+
+with the chains sorted by the bytes of tenant and action, and 64 zeros before the first root. An
+anchor has a line for every chain with an event that no earlier anchor covers, that is, one with
+a seq after the last anchored one of its chain. The lines are kept in `audit_anchor_chains`,
+because nobody could compute an old root from chains that have grown since, nor say which chain
+is missing. An hour without events has an anchor too. Whoever is late closes the missed hours
+one by one, each in its own transaction. The message to the sink is part of it.
+
+Events that commit later than that with an older time are in the next anchor: each looks back 48
+hours. The first one looks back without a limit and so covers all chains of older versions; on a
+large database it takes a while, but blocks nobody. It is that of the last hour that can be
+closed. An event whose time is wrong by more than 48 hours is not covered until its chain gets
+another one.
 
 Each anchor also goes to an AnchorSink: an append-only JSONL directory
 (`ACTION_FIREWALL_ANCHOR_DIR`, for a WORM mount) or a signed webhook through the outbox
@@ -1031,7 +1348,32 @@ Each anchor also goes to an AnchorSink: an append-only JSONL directory
 database can forge both; the log says so once. `audit verify` checks chains and anchors, and
 `-anchors DIR` compares with the external copy. A missing chain, a cut end and a rewritten
 chain are reported with their hour. Once a day a worker verifies what changed since the last
-run and all anchors.
+run and all anchors. It claims the row `verification` with a lease and leaves the result there,
+which only the owner of the lease can do.
+
+The copy in the directory:
+
+- One file for each day of UTC, `anchors-YYYY-MM-DD.jsonl`, and in it one line for each hour, the JSON
+  of the anchor. A line is one write to a file opened for appending. The directory has to exist: one
+  that is not mounted must not be replaced by an empty one.
+- The directory is behind the database after a crash or a failure, and catches up in order. A worker
+  that has not closed the hour itself waits a minute before it copies it, so two workers rarely
+  write the same one. If they do, the line is there twice, which is no break. Two different lines for one
+  hour are one. The rest of a line after a crash stays, and the next line starts anew.
+- If the last line is not an anchor of the database, nothing is written: the database was restored or
+  its anchors were replaced. After a restore the operator names a new directory.
+- `audit verify -anchors` calls the hours that only the copy has a break, and those that it
+  lacks incomplete, except for the newest two, which may be on their way.
+
+The webhook gets `{"event_id", "type": "audit.anchor", ...the anchor}`, signed and tried again like the
+others. A message that is given up is in the audit chain `audit:anchors`; one that arrives is only counted.
+
+The daily run reads only the events that anchors cover, so transactions that are still open cannot
+look like a break. It goes on where the last one ended, but never past an hour with a break: a
+changed event is reported every day, not once. A run that was interrupted or takes more than 5h45m
+stores how far it came and goes on 10 minutes later; its lease is 6 hours. Anchors that are removed
+at the end are noticed if a run has already seen them. Otherwise, and if somebody computes
+all anchors anew, only the copy shows it.
 
 ### Metrics
 
@@ -1040,27 +1382,111 @@ submissions and decisions by tool, actions by state and the age of the oldest wa
 executions with their duration, unknown results and reconciliations, expired leases, outbox
 backlog and dead messages, repeated transactions, time and result of the last audit
 verification, active policy release, shadow differences. No label holds a tenant, an actor or an
-action. `docs/operations/alerts.yml` has rules for what needs a person, and
+action. Label values are a closed set or limited in number, and all others count as `other`. Gauges
+from the database are read on every scrape, next to each other and each with a time limit. One that
+fails or is late is missing in the text, instead of showing an old value, and
+`action_firewall_metrics_source_up{source}` is 0. `docs/operations/alerts.yml` has rules for what needs a person, and
 `docs/operations/runbook.md` says what to do about each.
+
+The engine counts through `firewall.Meter`, which knows nothing of Prometheus and counts nothing by
+default. It is told after the commit, by the audit events of the change, so a transaction that is
+repeated or fails counts nothing. `firewall.Service.FilesApart` says for each tool whether a
+process without a worker has had another policy version than the workers for a minute.
+
+- Every role serves them, at `/metrics` only and without a sign-in. The address must differ from that of
+  the API. If it cannot be opened, the process does not start.
+- An answer from the database is used for 10 seconds, also an error. A query looks at 10,000 rows at
+  most and MySQL ends it after 2 seconds, so 10,000 means "or more".
+- Only states that somebody has to end are counted: PENDING_APPROVAL, APPROVED, RECHECKING, EXECUTING,
+  UNKNOWN and QUARANTINED.
+- The tools of the process are the only values of `tool`: some names come from callers.
+- Repeated transactions are runs of the same transaction after the first, for whatever reason.
 
 ### Approval operations
 
-- `approval.escalate_after` and `approval.escalate_notify` (channels) in a bundle: one message
-  per round for an action that still waits.
-- Reassignment: an approver of a route names another approver of the same route. From then on
-  only that person decides this route in this round, or whoever a policy admin names. It never
-  gives anybody a right that they do not have.
-- Delegation: an approver lets another person decide one of their routes for at most 14 days
-  (`approval_delegations`), not further. The grant names both. An action whose requester is
-  either of them cannot be approved through it, and with distinct_approvers both count as used.
-  Both of them and policy admins can end it at once.
-- Both are audited, delegations in the chain `delegation:<id>` of their tenant.
+**Who is the same person.** `staging.SamePrincipal` decides it, and only to refuse something:
+self approval, distinct approvers, a delegation to oneself. It ignores case, surrounding spaces,
+invisible characters and the different Unicode forms of a letter (NFKD), so it can refuse too
+much but never too little. A right is never found with it: assignee, delegator and delegate have
+to be equal byte by byte, in the program and in the collations of the columns. So two spellings
+neither count as two people nor have each other's rights. Letters of different alphabets that
+only look alike are different; the identity provider has to prevent such names.
+
+**Escalation.** `approval.escalate_after` and `approval.escalate_notify` (channels) in a bundle:
+one message per round for an action that still waits.
+
+- The time runs from `round_started_at`: the submission, or the check that asked for approval
+  again. An approval of one of several routes and a reassignment do not start it anew. Rounds of
+  older versions have no such time and count from the creation of the action.
+- One transaction locks the action (`SKIP LOCKED`), sets `escalated_at` and stores the audit event
+  and the messages. So several workers and one that dies at any point still make exactly one
+  per round. The outbox delivers it at least once, like all messages.
+- Only a new round clears `escalated_at`. An expired action is not escalated.
+- The two settings are no part of the policy version nor of what a release is based on. Changing
+  them alone makes no waiting action outdated: they decide nothing. They apply at once, also to
+  rounds that began before, so a shorter time can remind of many actions in one sweep; a round
+  that was escalated already stays that way.
+- The sweep of the workers does it. The message names the open action, not who has to decide.
+  It has no token. In shadow mode the channels are treated as for any other message.
+
+**Reassignment.** An approver of a route names another approver of the same route. From then on
+only that person decides this route in this round, or whoever a policy admin names. It never
+gives anybody a right that they do not have.
+
+- It belongs to the round. A new round, and so a new policy version that asks again, starts
+  without it. It does not extend the approval time, and after an expiry it is only history.
+- Only a policy admin can replace one. The table then has the new one, the audit chain has all.
+- The requester (actor or subject) can neither reassign nor be named, whatever the policy says
+  about self approval. With distinct_approvers nobody can be named who already approved another
+  route of the round. A route that is granted cannot be reassigned.
+- The delegate of the named person can decide as well, that of anybody else cannot.
+- It limits approvals only. Every approver of the route can still reject, because that is safe.
+- An approver needs the route themselves, a delegation is not enough, and cannot name themselves. A
+  policy admin needs no route to name somebody, but whoever is named does, also the admin.
+- Whether the named person has the route is checked then and again at the approval. If they lose it
+  in between, nobody can approve the route until a policy admin names somebody else.
+
+**Delegation.** An approver lets another person decide one of their routes for at most 14 days,
+not further. The grant names both.
+
+- It begins when it is created. It ends at `ends_at` by the clock of the process that stores the
+  grant, the same clock that decides about expiries, or at once when one of the two people or a
+  policy admin ends it. After either it cannot be used, and an end cannot be taken back.
+- `approved_by` is whoever clicked, `on_behalf_of` the person whose right it was, with the
+  `delegation_id`. Both count as used for distinct_approvers. If the requester is one of
+  them, the approval is refused, also where the policy allows self approval.
+- The transaction of the grant locks the delegation shared and checks tenant, route, both people
+  and the time. So a grant is stored either before the end or not at all, and stays valid
+  when the delegation ends later.
+- Not further: the delegator of the one delegation that a grant names has to be the person who
+  holds the route. The store cannot know who holds one. The gateway checks that when
+  the delegation is created and, for identities from its files, again when it is used. With
+  OIDC it knows the roles of a person only at sign-in, so somebody who loses a role there can
+  have lent it until the delegation ends. Policy admins can end it.
+- It is used only by a request that names it. The server never chooses one, so nobody uses the
+  right of somebody else without knowing it.
+- It lends the approval, or the rejection, of one route. Not lent are other routes, reassigning,
+  releasing a quarantine, resolving an unknown result, and `*`, which is no route.
+
+**Whom the gateway knows** (`identity.Directory`). Of static tokens it knows everybody, with the
+routes of all their tokens. If approvers can sign in with OIDC there may be others. So a name
+that is not known is refused without OIDC (`unknown_approver`) and accepted with it, but the answer
+says `verified: false`, because a misspelled one blocks the route. For a person who is in the
+files, the files decide, whatever an issuer says as well: without the route there, nobody can be
+named for it or use a delegation of it. Only the own token of the person who asks is better evidence.
+Whoever has a route only from OIDC while a static token of the same id lacks it cannot lend it.
+
+Reassignments are audited in the chain of the action, delegations in the chain `delegation:<id>`
+of their tenant.
 
 ### Retention
 
-`ACTION_FIREWALL_OUTBOX_RETENTION` (default 30 days) removes delivered messages. Usage windows
-that ended more than 40 days ago are removed, but none that an action which still waits or is
-UNKNOWN has reserved in. The gateway never removes actions, slots, attempts or audit events.
+`ACTION_FIREWALL_OUTBOX_RETENTION` (default 30 days, 24h to 87600h) removes delivered messages; open and dead ones
+stay. Usage windows that ended more than 40 days ago are removed, but none that an action which
+still waits or is UNKNOWN has reserved in: their row has `reserved` above 0, and that is checked
+under its lock. The table has only the start of a window, so all count as ended after the longest
+one, 72 hours. Rows of `#submissions` are locks and stay. Both work in batches of 500 with a
+pause of 100 ms, at most 200 of them every 10 minutes, in a loop of their own next to the sweep. The gateway never removes actions, slots, attempts or audit events.
 
 ## 12. Compatibility rules
 
@@ -1072,6 +1498,7 @@ UNKNOWN has reserved in. The gateway never removes actions, slots, attempts or a
 | idempotency fields and scope | nothing | anything |
 | database | new tables, nullable columns | expand / migrate / contract over three releases |
 | audit events | new types and fields | hash rules (bump `format_version`) |
+| package `sdk` | new functions, types, struct fields, states and codes | removal, meaning, a new method of `Ledger` |
 
 ## 13. Working rules for this upgrade
 
@@ -1085,3 +1512,31 @@ UNKNOWN has reserved in. The gateway never removes actions, slots, attempts or a
   `cmd/action-firewall` must keep working. New dependencies need a reason here.
 - LF line endings, `gofmt`, `go vet`. English comments, only where the reason is
   not obvious from the code.
+
+## 14. The public SDK (v1.0)
+
+Package `sdk` is for services and callers outside of this module. It imports the standard library
+only, so no internal type can be in it. Its wire formats are therefore written a second time;
+its tests let the real fact provider, executor, webhook sender, API and worker talk to it, and
+compare the fields of every type.
+
+- It speaks `facts/v2` and `exec/v2`. A request in `facts/v1` gets 400.
+- `sdk.Executor` keeps one record per tenant and idempotency key in the `sdk.Ledger` of the
+  service, first `IN_PROGRESS`, then `APPLIED` or `REFUSED`. A refused record is replaced by
+  an attempt whose credential expires later, no other one is, so a late copy of a former
+  attempt that a proxy sends again is not applied. The result of the service is nested in `result`, because
+  fields such as `code` next to `status` would count as a failure (section 4).
+- Only an explicit refusal of the service is answered as one. Every other error, a panic and a
+  failing ledger give 5xx, and the record stays as it is.
+- A repetition gets the receipt, also with an expired credential or under another attempt id if
+  the action hash is the same. While the first one runs it gets 202. The same key with another
+  hash gets 409: that action was not applied.
+- The query says `NOT_APPLIED` if there is no record, or a refused one of another attempt;
+  `INDETERMINATE` if another attempt is running or the key belongs to another action.
+- The expiry is checked when the request arrives and again after the record is stored, and the
+  context of the service ends with it. The record exists before the effect, so an effect that
+  ignores the context is `IN_PROGRESS` and never `NOT_APPLIED`.
+
+`action-firewall conformance` tries a running service with the code of the gateway. It really
+applies the action and sends requests that a broken service would apply too, so it starts only
+with `-this-is-a-test-system`. It prints no endpoint and no secret.

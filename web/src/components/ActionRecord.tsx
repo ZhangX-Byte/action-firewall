@@ -1,11 +1,14 @@
-import { AlertTriangle, ChevronRight, Clock, Link2, Link2Off, Loader2, RefreshCw } from 'lucide-react';
+import { AlertTriangle, Clock, Link2, Link2Off, Loader2, RefreshCw } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../api';
 import { useAuth } from '../AuthContext';
 import { isRunning, reconciliation, resolutionOf } from '../execution';
 import { fill, useI18n } from '../i18n';
-import type { Attempt, IntentDetailResponse, TimelineResponse } from '../types';
-import { CopyHash, formatTime, StatusBadge } from './ui';
+import { usePeople } from '../i18n/people';
+import { useWords } from '../i18n/words';
+import { reevaluations } from '../releases';
+import type { Attempt, AuditEvent, IntentDetailResponse, IntentSummary, TimelineResponse } from '../types';
+import { CopyHash, formatTime, Section, StatusBadge } from './ui';
 
 // The current state of an action, never a past one: a running action says so in words.
 export function LiveState({ state }: { state?: string }) {
@@ -13,19 +16,16 @@ export function LiveState({ state }: { state?: string }) {
   if (!isRunning(state)) return <StatusBadge value={state} />;
   const Icon = state === 'APPROVED' ? Clock : Loader2;
   return (
-    <span className="inline-flex items-center gap-1.5 whitespace-nowrap" title={t.execution.runningHint[state]}>
-      <StatusBadge value={state} />
-      <span className="inline-flex items-center gap-1 font-sans text-[11px] font-medium text-sky-800">
-        <Icon className={`h-3 w-3 shrink-0 ${state === 'APPROVED' ? '' : 'motion-safe:animate-spin'}`} aria-hidden="true" />
-        {t.execution.running[state]}
-      </span>
+    <span title={`${state} · ${t.execution.runningHint[state]}`} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-50 px-2 py-0.5 text-xs font-medium text-accent-800 ring-1 ring-inset ring-accent-200">
+      <Icon className={`h-3.5 w-3.5 shrink-0 ${state === 'APPROVED' ? '' : 'motion-safe:animate-spin'}`} aria-hidden="true" />
+      {t.execution.running[state]}
     </span>
   );
 }
 
 export type PollStatus = 'ok' | 'failing' | 'stopped';
 
-function PollNote({ status, onRefresh }: { status: PollStatus; onRefresh: () => void }) {
+export function PollNote({ status, onRefresh }: { status: PollStatus; onRefresh: () => void }) {
   const { t } = useI18n();
   const E = t.execution;
   if (status !== 'stopped') return <p className="mt-1 opacity-80">{status === 'failing' ? E.refreshFailed : E.autoRefresh}</p>;
@@ -35,9 +35,9 @@ function PollNote({ status, onRefresh }: { status: PollStatus; onRefresh: () => 
       <button
         type="button"
         onClick={onRefresh}
-        className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+        className="btn-quiet"
       >
-        <RefreshCw className="h-3 w-3" aria-hidden="true" />
+        <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
         {E.refreshNow}
       </button>
     </div>
@@ -53,7 +53,7 @@ export function RunningNote({ detail, status, onRefresh }: { detail: IntentDetai
   // A claim that is over without a result: APPROVED again, or claimed once more.
   const interrupted = claims > (intent.state === 'APPROVED' ? 0 : 1);
   return (
-    <div role="status" className="rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-900">
+    <div role="status" className="rounded-lg border border-accent-200 bg-accent-50 px-4 py-3 text-sm text-accent-950">
       <p>{E.runningHint[intent.state]}</p>
       {intent.state === 'APPROVED'
         ? <p className="mt-1">{fill(E.startBy, { time: formatTime(intent.expires_at) })}</p>
@@ -66,19 +66,20 @@ export function RunningNote({ detail, status, onRefresh }: { detail: IntentDetai
 
 export function ReconcileNote({ detail, status, onRefresh }: { detail: IntentDetailResponse; status: PollStatus; onRefresh: () => void }) {
   const { t } = useI18n();
+  const { reason } = useWords();
   const E = t.execution;
   const r = reconciliation(detail);
   if (!r) return null;
   const text = r.phase === 'waiting' ? fill(E.reconcileWaiting, { time: formatTime(r.nextAt) })
     : r.phase === 'exhausted' ? E.reconcileExhausted : E.reconcileManual;
   return (
-    <div role="status" className="rounded-md border border-border bg-white px-3 py-2 text-xs text-slate-700">
+    <div role="status" className="rounded-lg border border-border bg-white px-4 py-3 text-sm text-slate-700">
       <strong className="font-semibold text-slate-900">{E.reconcileTitle}</strong>
       <p className="mt-1">{text}</p>
       {r.phase !== 'manual' && (
         <>
           <p className="mt-1">{fill(E.reconcileQueries, { n: r.queries })}</p>
-          {r.lastResult && <p className="mt-1">{E.reconcileLast} <code className="font-mono text-[11px]">{r.lastResult}</code></p>}
+          {r.lastResult && <p className="mt-1">{E.reconcileLast} <span title={r.lastResult}>{reason(r.lastResult)}</span></p>}
         </>
       )}
       {r.phase === 'waiting' && <PollNote status={status} onRefresh={onRefresh} />}
@@ -93,7 +94,7 @@ export function ResolutionNote({ detail: { intent } }: { detail: IntentDetailRes
   return (
     <p>
       {by === 'automatic' ? t.execution.resolvedAutomatic : fill(t.execution.resolvedManual, { person: intent.manual_resolved_by! })}
-      {intent.manual_resolve_evidence_ref && <> <code className="font-mono text-[11px] [overflow-wrap:anywhere]">{intent.manual_resolve_evidence_ref}</code></>}
+      {intent.manual_resolve_evidence_ref && <> <code className="font-mono text-xs [overflow-wrap:anywhere]">{intent.manual_resolve_evidence_ref}</code></>}
     </p>
   );
 }
@@ -114,12 +115,12 @@ function AttemptCard({ attempt }: { attempt: Attempt }) {
     rows.push([E.attemptQueries, `${queries} · ${attempt.last_query_result || '—'}`], [E.attemptLastQuery, formatTime(attempt.last_query_at)]);
   }
   return (
-    <li className="rounded-md border border-border bg-white p-3 text-xs">
+    <li className="rounded-md border border-border bg-white p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <CopyHash value={attempt.attempt_id} length={16} />
         {attempt.outcome && <StatusBadge value={attempt.outcome} />}
         {attempt.late && (
-          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 ring-1 ring-inset ring-amber-200">{E.attemptLate}</span>
+          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-inset ring-amber-200">{E.attemptLate}</span>
         )}
       </div>
       <p className="mt-1.5 text-slate-700">{outcomes[attempt.outcome || 'NONE']}</p>
@@ -134,7 +135,7 @@ function AttemptCard({ attempt }: { attempt: Attempt }) {
       {hasContent(attempt.outcome_detail) && (
         <details className="mt-2">
           <summary className="cursor-pointer text-slate-600">{E.attemptDetail}</summary>
-          <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-slate-50 p-2.5 font-mono text-[11px] text-slate-700">
+          <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-slate-50 p-2.5 font-mono text-xs text-slate-700">
             {JSON.stringify(attempt.outcome_detail, null, 2)}
           </pre>
         </details>
@@ -147,21 +148,21 @@ function hasContent(value: unknown): boolean {
   return value !== undefined && value !== null && !(typeof value === 'object' && Object.keys(value).length === 0);
 }
 
-function Section({ title, meta, open, children }: { title: string; meta?: React.ReactNode; open?: boolean; children: React.ReactNode }) {
-  return (
-    <details open={open} className="group rounded-md border border-border bg-slate-50/60">
-      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 px-3 py-2 text-xs [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400 transition-transform group-open:rotate-90" aria-hidden="true" />
-        <span className="font-semibold text-slate-800">{title}</span>
-        {meta}
-      </summary>
-      <div className="px-3 pb-3">{children}</div>
-    </details>
-  );
+// "carol for bob" if somebody has used the right of another person, and who comes next if
+// an approval was handed over.
+export function PersonOf({ event: { actor_id: actor, details = {} } }: { event: AuditEvent }) {
+  const I = usePeople().inbox;
+  const text = (value: unknown) => (typeof value === 'string' ? value : '');
+  const other = text(details.on_behalf_of);
+  const next = text(details.assigned_to) || text(details.delegate);
+  if (!actor) return null;
+  return <>{other ? fill(I.grantedFor, { person: actor, other }) : actor}{next && ` → ${next}`}</>;
 }
 
-function Timeline({ data }: { data: TimelineResponse }) {
+export function Timeline({ data }: { data: TimelineResponse }) {
   const { t } = useI18n();
+  const people = usePeople();
+  const { reason } = useWords();
   const E = t.execution;
   const labels = E.events as Record<string, string>;
   const events = data.events || [];
@@ -176,32 +177,32 @@ function Timeline({ data }: { data: TimelineResponse }) {
         <>
           <span className="text-slate-500">{fill(E.timelineEvents, { n: events.length })}</span>
           {verified && (
-            <span className="inline-flex items-center gap-1 text-emerald-800"><Link2 className="h-3.5 w-3.5" aria-hidden="true" />{E.chainVerified}</span>
+            <span className="inline-flex items-center gap-1 text-emerald-800"><Link2 className="h-4 w-4" aria-hidden="true" />{E.chainVerified}</span>
           )}
           {events.length === 0 && <span className="text-amber-800">{E.chainUnverified}</span>}
           {broken && (
-            <span className="inline-flex items-center gap-1 font-semibold text-rose-700"><Link2Off className="h-3.5 w-3.5" aria-hidden="true" />{E.chainBroken}</span>
+            <span className="inline-flex items-center gap-1 font-semibold text-rose-700"><Link2Off className="h-4 w-4" aria-hidden="true" />{E.chainBroken}</span>
           )}
         </>
       }
     >
       {broken && (
-        <div role="alert" className="mb-2 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <div>{E.chainBrokenHint}{data.chain?.error && <code className="mt-1 block font-mono text-[11px]">{data.chain.error}</code>}</div>
+        <div role="alert" className="mb-2 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+          <div>{E.chainBrokenHint}{data.chain?.error && <code className="mt-1 block font-mono text-xs">{data.chain.error}</code>}</div>
         </div>
       )}
-      {events.length === 0 ? <p className="text-xs text-slate-500">{E.timelineEmpty}</p> : (
+      {events.length === 0 ? <p className="text-sm text-slate-500">{E.timelineEmpty}</p> : (
         <ol tabIndex={0} aria-label={E.timelineAria} className="max-h-80 divide-y divide-slate-100 overflow-y-auto rounded-md border border-border bg-white">
           {events.map((ev, i) => (
-            <li key={ev.event_id || i} className="flex flex-wrap items-baseline gap-x-3 gap-y-0.5 px-3 py-2 text-xs">
-              <time dateTime={ev.occurred_at} className="shrink-0 font-mono text-[11px] text-slate-500">{formatTime(ev.occurred_at)}</time>
-              <div className="min-w-0 flex-1 basis-48">
-                <span className="text-slate-900">{labels[ev.event_type] || ev.event_type}</span>
-                <span className="ml-2 font-mono text-[11px] text-slate-500 [overflow-wrap:anywhere]">
-                  {[labels[ev.event_type] && ev.event_type, ev.reason_code, ev.actor_id].filter(Boolean).join(' · ')}
-                </span>
-              </div>
+            <li key={ev.event_id || i} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5 text-sm">
+              <time dateTime={ev.occurred_at} className="shrink-0 text-slate-500">{formatTime(ev.occurred_at)}</time>
+              <span className="min-w-0 flex-1 basis-48 text-slate-900" title={ev.event_type}>
+                {labels[ev.event_type] || people.events[ev.event_type] || ev.event_type}
+                {(ev.reason_code || ev.actor_id) && (
+                  <span className="ml-2 text-slate-500 [overflow-wrap:anywhere]" title={ev.reason_code}>{ev.reason_code && reason(ev.reason_code)}{ev.reason_code && ev.actor_id && ' · '}<PersonOf event={ev} /></span>
+                )}
+              </span>
               {ev.state && <StatusBadge value={ev.state} />}
             </li>
           ))}
@@ -211,18 +212,53 @@ function Timeline({ data }: { data: TimelineResponse }) {
   );
 }
 
-// What happened to one action: every execution attempt and its audit chain.
-export function ActionRecord({ detail }: { detail: IntentDetailResponse }) {
-  const { token } = useAuth();
+// The policy changed while the action waited, so the system asked the rules once more.
+// Only the last time: the timeline has all of them.
+export function ReevaluationNote({ events, intent }: { events: AuditEvent[]; intent: Pick<IntentSummary, 'state'> }) {
   const { t } = useI18n();
-  const E = t.execution;
-  const { intent, attempts = [] } = detail;
-  const [timeline, setTimeline] = useState<{ id: string; data?: TimelineResponse; failed?: boolean }>();
+  const { reason } = useWords();
+  const V = t.execution.reevaluated;
+  const last = reevaluations(events).at(-1);
+  if (!last) return null;
+  const rows: [string, React.ReactNode][] = [
+    [V.before, <CopyHash value={last.from} length={16} />],
+    [V.after, <CopyHash value={last.to} length={16} />],
+    [V.source, <span className="font-mono text-xs [overflow-wrap:anywhere]">{last.releaseId || t.releases.policyFile}</span>],
+    [V.answer, <span className="inline-flex flex-wrap items-center justify-end gap-1.5"><StatusBadge value={last.decision} /><span title={last.reason}>{reason(last.reason)}</span></span>],
+  ];
+  return (
+    <section className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-slate-800">
+      <h3 className="flex flex-wrap items-baseline gap-x-2 font-semibold text-amber-900">
+        {V.title}<time dateTime={last.at} className="font-mono text-xs font-normal text-slate-600">{formatTime(last.at)}</time>
+      </h3>
+      <dl className="mt-1.5 grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">
+        {rows.map(([label, value]) => (
+          <div key={label} className="flex items-baseline justify-between gap-3">
+            <dt className="shrink-0 text-slate-600">{label}</dt>
+            <dd className="min-w-0 text-right">{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {intent.state === 'PENDING_APPROVAL' && <p className="mt-1.5">{V.hint}</p>}
+    </section>
+  );
+}
+
+export interface TimelineState {
+  id: string;
+  data?: TimelineResponse;
+  failed?: boolean;
+}
+
+export function useTimeline(intent?: IntentSummary | null): TimelineState | undefined {
+  const { token } = useAuth();
+  const [timeline, setTimeline] = useState<TimelineState>();
+  const id = intent?.action_id || '';
 
   // A query of the downstream adds events without a new version.
   useEffect(() => {
+    if (!id) return;
     const ctrl = new AbortController();
-    const id = intent.action_id;
     api.timeline(token, id, ctrl.signal).then(
       data => { if (!ctrl.signal.aborted) setTimeline({ id, data }); },
       e => {
@@ -231,9 +267,16 @@ export function ActionRecord({ detail }: { detail: IntentDetailResponse }) {
       },
     );
     return () => ctrl.abort();
-  }, [token, intent.action_id, intent.version, intent.reconcile_count, intent.next_run_at]);
+  }, [token, id, intent?.version, intent?.reconcile_count, intent?.next_run_at]);
 
-  const current = timeline?.id === intent.action_id ? timeline : undefined;
+  return timeline?.id === id ? timeline : undefined;
+}
+
+// What happened to one action: every execution attempt and its audit chain.
+export function ActionRecord({ detail, timeline: current }: { detail: IntentDetailResponse; timeline: TimelineState | undefined }) {
+  const { t } = useI18n();
+  const E = t.execution;
+  const { intent, attempts = [] } = detail;
   if (!attempts.length && !current) return null;
   return (
     <div className="space-y-2">
@@ -247,7 +290,18 @@ export function ActionRecord({ detail }: { detail: IntentDetailResponse }) {
         </Section>
       )}
       {current?.data && <Timeline data={current.data} />}
-      {current?.failed && <p role="alert" className="text-xs text-rose-700">{E.timelineError}</p>}
+      {current?.failed && <p role="alert" className="text-sm text-rose-700">{E.timelineError}</p>}
     </div>
+  );
+}
+
+// ActionRecord for a page that shows nothing between the two.
+export function ActionHistory({ detail }: { detail: IntentDetailResponse }) {
+  const timeline = useTimeline(detail.intent);
+  return (
+    <>
+      <ReevaluationNote events={timeline?.data?.events || []} intent={detail.intent} />
+      <ActionRecord detail={detail} timeline={timeline} />
+    </>
   );
 }

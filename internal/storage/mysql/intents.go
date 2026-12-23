@@ -18,7 +18,7 @@ const intentColumns = `tenant_id, action_id, actor_id, subject_id, tool_name, id
 action_hash, policy_version, state, failure_class, failure_reason, action_payload, required_routes,
 result_payload, fact_snapshot_hash, fact_source_version, fact_snapshot, executor_id, execution_attempt_id, approved_at,
 expires_at, manual_resolved_by, manual_resolved_at, manual_resolve_evidence_ref, quarantine_reviewed_by, quarantine_review_reason, quarantine_reviewed_at,
-approval_rules, approval_round, reservations, lease_owner, lease_until, next_run_at, claim_count, reconcile_count,
+approval_rules, approval_round, round_started_at, escalated_at, reservations, lease_owner, lease_until, next_run_at, claim_count, reconcile_count,
 version, created_at, updated_at`
 
 func scanIntent(row interface{ Scan(...any) error }) (staging.Intent, error) {
@@ -29,13 +29,14 @@ func scanIntent(row interface{ Scan(...any) error }) (staging.Intent, error) {
 		evidenceRef, qrBy, qrReason, leaseOwner                sql.NullString
 		payload, routes, result, factSnap, rules, reservations []byte
 		approvedAt, manualAt, qrAt, leaseUntil, nextRunAt      sql.NullTime
+		roundAt, escalatedAt                                   sql.NullTime
 		state                                                  string
 	)
 	err := row.Scan(&in.TenantID, &in.ActionID, &in.ActorID, &subject, &in.ToolName, &in.IdempotencyKey, &nonce,
 		&in.ActionHash, &in.PolicyVersion, &state, &failureClass, &failureReason, &payload, &routes,
 		&result, &factHash, &factVersion, &factSnap, &executorID, &attemptID, &approvedAt,
 		&in.ExpiresAt, &manualBy, &manualAt, &evidenceRef, &qrBy, &qrReason, &qrAt,
-		&rules, &in.ApprovalRound, &reservations, &leaseOwner, &leaseUntil, &nextRunAt, &in.ClaimCount, &in.ReconcileCount,
+		&rules, &in.ApprovalRound, &roundAt, &escalatedAt, &reservations, &leaseOwner, &leaseUntil, &nextRunAt, &in.ClaimCount, &in.ReconcileCount,
 		&in.Version, &in.CreatedAt, &in.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return staging.Intent{}, ports.ErrNotFound
@@ -63,6 +64,7 @@ func scanIntent(row interface{ Scan(...any) error }) (staging.Intent, error) {
 	in.ApprovalRules, in.Reservations, in.LeaseOwner = rules, reservations, leaseOwner.String
 	in.ApprovedAt, in.ManualResolvedAt, in.QuarantineReviewedAt = timeOf(approvedAt), timeOf(manualAt), timeOf(qrAt)
 	in.LeaseUntil, in.NextRunAt = timeOf(leaseUntil), timeOf(nextRunAt)
+	in.RoundStartedAt, in.EscalatedAt = timeOf(roundAt), timeOf(escalatedAt)
 	return in, nil
 }
 
@@ -221,15 +223,7 @@ func (s *Store) ListIntents(ctx context.Context, f ports.ListIntentsFilter) ([]s
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM action_intents WHERE `+clause, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count intents: %w", err)
 	}
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 50
-	}
-	if limit > 200 {
-		limit = 200
-	}
-	offset := max(f.Offset, 0)
-	queryArgs := append(append([]any(nil), args...), limit, offset)
+	queryArgs := append(append([]any(nil), args...), columns.ListLimit(f.Limit), max(f.Offset, 0))
 	rows, err := s.db.QueryContext(ctx, `SELECT `+intentColumns+` FROM action_intents WHERE `+clause+
 		` ORDER BY created_at DESC, action_id DESC LIMIT ? OFFSET ?`, queryArgs...)
 	if err != nil {

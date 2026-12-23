@@ -19,7 +19,8 @@ const (
 
 // Sweep acts on every action whose deadline has passed (ADR 0001 section 3):
 // waiting ones expire, abandoned rechecks are permitted again, and executions
-// that nobody finished become UNKNOWN. Replicas may sweep at the same time. A
+// that nobody finished become UNKNOWN. It also reminds of actions that have waited for
+// approval too long (section 11). Replicas may sweep at the same time. A
 // restart is what leaves such actions behind, so sweep once at the start.
 func (s *Service) Sweep(ctx context.Context) {
 	s.sweep(ctx, "expire_overdue", func(ctx context.Context, now time.Time, j *journal) ([]staging.Intent, error) {
@@ -35,6 +36,7 @@ func (s *Service) Sweep(ctx context.Context) {
 			LegacyExecutionLease: s.longestTimeout() + ports.ExecutionLeaseMargin,
 		})
 	})
+	s.escalate(ctx)
 }
 
 // abandoned is the effect of an ended lease.
@@ -71,7 +73,7 @@ func (s *Service) sweep(ctx context.Context, step string, run func(context.Conte
 	total := 0
 	defer func() {
 		if total > 0 {
-			slog.Info("action-firewall sweep closed overdue intents", "step", step, "count", total)
+			slog.Info("action-firewall sweep changed intents", "step", step, "count", total)
 		}
 	}()
 	for range maxSweepBatches {

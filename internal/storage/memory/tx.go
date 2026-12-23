@@ -37,6 +37,11 @@ func (d database) InTx(ctx context.Context, fn func(lifecycle.Tx) error) error {
 	return err
 }
 
+// InPolicyTx has nobody to wait for.
+func (d database) InPolicyTx(ctx context.Context, fn func(lifecycle.Tx) error) error {
+	return d.InTx(ctx, fn)
+}
+
 func (t *tx) Savepoint(_ context.Context, fn func() error) (rowErr, err error) {
 	mark, done := len(t.undo), false
 	defer func() { // also when a callback panics
@@ -66,20 +71,30 @@ func put[V any](t *tx, m map[string]V, key string, value V) {
 	m[key] = value
 }
 
-func (t *tx) CreateSlot(_ context.Context, tenantID, key string, _ time.Time) error {
+func (t *tx) CreateSlot(_ context.Context, tenantID, key string, now time.Time) error {
 	if _, ok := t.slots[pairKey(tenantID, key)]; !ok {
-		put(t, t.slots, pairKey(tenantID, key), slotEntry{})
+		put(t, t.slots, pairKey(tenantID, key), slotEntry{updatedAt: now})
 	}
 	return nil
 }
 
-func (t *tx) LockSlot(_ context.Context, tenantID, key string) (string, error) {
-	return t.slots[pairKey(tenantID, key)].actionID, nil
+func (t *tx) LockSlot(_ context.Context, tenantID, key string) (lifecycle.Slot, error) {
+	slot := t.slots[pairKey(tenantID, key)]
+	return lifecycle.Slot{ActionID: slot.actionID, KeyID: slot.keyID}, nil
 }
 
-func (t *tx) SetSlot(_ context.Context, tenantID, key, actionID string, _ time.Time) error {
+func (t *tx) SetSlot(_ context.Context, tenantID, key string, to lifecycle.Slot, now time.Time) error {
 	k := pairKey(tenantID, key)
-	put(t, t.slots, k, slotEntry{actionID: actionID, generation: t.slots[k].generation + 1})
+	put(t, t.slots, k, slotEntry{actionID: to.ActionID, generation: t.slots[k].generation + 1, keyID: to.KeyID, updatedAt: now})
+	return nil
+}
+
+func (t *tx) MarkSlot(_ context.Context, tenantID, key, keyID string) error {
+	k := pairKey(tenantID, key)
+	if slot, ok := t.slots[k]; ok {
+		slot.keyID = keyID
+		put(t, t.slots, k, slot)
+	}
 	return nil
 }
 
@@ -135,6 +150,14 @@ func (t *tx) DueIntents(_ context.Context, due lifecycle.Due, limit int) ([]stag
 			return !it.UpdatedAt.After(due.LegacyRecheck)
 		},
 		lifecycle.Queryable: func(it staging.Intent) bool { return it.State == staging.Unknown && passed(it.NextRunAt) },
+		lifecycle.Outdated: func(it staging.Intent) bool {
+			return it.State == staging.PendingApproval && it.ToolName == due.ToolName && !slices.Contains(due.Accepted, it.PolicyVersion) &&
+				it.ExpiresAt.After(due.Now) && (it.NextRunAt == nil || passed(it.NextRunAt))
+		},
+		lifecycle.Escalatable: func(it staging.Intent) bool {
+			return it.State == staging.PendingApproval && it.ToolName == due.ToolName && it.EscalatedAt == nil && it.ExpiresAt.After(due.Now) &&
+				!cmp.Or(it.RoundStartedAt, &it.CreatedAt).After(due.WaitingSince)
+		},
 	}[due.Kind]
 	order := func(a, b staging.Intent) int { // NULL sorts first
 		at := func(p *time.Time) time.Time {
@@ -148,6 +171,17 @@ func (t *tx) DueIntents(_ context.Context, due lifecycle.Due, limit int) ([]stag
 			return cmp.Or(cmp.Compare(a.TenantID, b.TenantID), cmp.Compare(a.State, b.State), a.ExpiresAt.Compare(b.ExpiresAt))
 		case lifecycle.LeaseExpired:
 			return cmp.Or(cmp.Compare(a.State, b.State), at(a.LeaseUntil).Compare(at(b.LeaseUntil)))
+		case lifecycle.Escalatable:
+			return cmp.Or(at(a.RoundStartedAt).Compare(at(b.RoundStartedAt)), a.CreatedAt.Compare(b.CreatedAt))
+		case lifecycle.Outdated:
+			untried := func(it staging.Intent) int { // those come last
+				if it.NextRunAt == nil {
+					return 1
+				}
+				return 0
+			}
+			return cmp.Or(cmp.Compare(untried(a), untried(b)), cmp.Compare(a.PolicyVersion, b.PolicyVersion),
+				at(a.NextRunAt).Compare(at(b.NextRunAt)), a.CreatedAt.Compare(b.CreatedAt))
 		}
 		return at(a.NextRunAt).Compare(at(b.NextRunAt))
 	}
@@ -188,6 +222,14 @@ func (t *tx) UpdateIntent(_ context.Context, it staging.Intent) error {
 		return errors.New("update of a row that is not locked")
 	}
 	put(t, t.intents, k, cloneIntent(it))
+	return nil
+}
+
+func (t *tx) SetNextRun(_ context.Context, tenantID, actionID string, at time.Time) error {
+	k := pairKey(tenantID, actionID)
+	it := cloneIntent(t.intents[k])
+	it.NextRunAt = &at
+	put(t, t.intents, k, it)
 	return nil
 }
 

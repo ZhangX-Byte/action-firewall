@@ -8,8 +8,10 @@ import (
 	"strings"
 	"time"
 
+	"action-firewall/internal/bundle"
 	"action-firewall/internal/executor"
 	"action-firewall/internal/firewall"
+	"action-firewall/internal/keys"
 	"action-firewall/internal/ports"
 	"action-firewall/internal/webhook"
 )
@@ -106,31 +108,90 @@ func boolSetting(name string) (bool, error) {
 	}
 }
 
+// gatewaySecrets are required by serve. The webhook secret is optional.
+var gatewaySecrets = []string{"ACTION_FIREWALL_IDEMPOTENCY_SECRET", "ACTION_FIREWALL_APPROVAL_SECRET", "ACTION_FIREWALL_CREDENTIAL_SECRET"}
+
+// secret is an HMAC secret and, during a rotation, the one before it (ADR 0001 section
+// 11).
+type secret struct{ Current, Previous []byte }
+
+func loadSecret(name, auditPath string, demoMode bool) (s secret, err error) {
+	if s.Current, err = loadRequiredSecret(name, auditPath, demoMode); err != nil {
+		return secret{}, err
+	}
+	s.Previous, err = previousSecret(name, demoMode)
+	return s, err
+}
+
+// previousSecret returns nothing outside of a rotation.
+func previousSecret(name string, demoMode bool) ([]byte, error) {
+	name += bundle.PreviousSuffix
+	v := os.Getenv(name)
+	switch {
+	case v == "":
+		return nil, nil
+	case len(v) < keys.MinSecretBytes:
+		return nil, fmt.Errorf("%s must be at least %d bytes (got %d)", name, keys.MinSecretBytes, len(v))
+	case refusePlaceholder(demoMode)(v) != nil:
+		return nil, fmt.Errorf("%s %w", name, refusePlaceholder(demoMode)(v))
+	}
+	return []byte(v), nil
+}
+
+func refusePlaceholder(demoMode bool) func(string) error {
+	return func(v string) error {
+		if !demoMode && isPublicOrPlaceholder(v) {
+			return errors.New("must not use a public demo or placeholder value when ACTION_FIREWALL_DEMO_MODE is false")
+		}
+		return nil
+	}
+}
+
 // loadWebhooks configures the receivers of ADR 0001 section 8. Errors do not
 // repeat the address, which is often a secret.
-func loadWebhooks(demoMode bool) (approval, result firewall.Sender, err error) {
-	secret := os.Getenv("ACTION_FIREWALL_WEBHOOK_SECRET")
+//
+// signing are the secrets that sign them, nil without a receiver.
+func loadWebhooks(demoMode bool) (approval, result firewall.Sender, signing *keys.Ring, err error) {
 	for name, sender := range map[string]*firewall.Sender{
 		"ACTION_FIREWALL_APPROVAL_WEBHOOK_URL": &approval,
 		"ACTION_FIREWALL_RESULT_WEBHOOK_URL":   &result,
 	} {
-		url := strings.TrimSpace(os.Getenv(name))
-		if url == "" {
-			continue
-		}
-		if len(secret) < webhook.MinSecretBytes {
-			return nil, nil, fmt.Errorf("%s needs ACTION_FIREWALL_WEBHOOK_SECRET with at least %d bytes", name, webhook.MinSecretBytes)
-		}
-		if !demoMode && isPublicOrPlaceholder(secret) {
-			return nil, nil, errors.New("ACTION_FIREWALL_WEBHOOK_SECRET must not use a public demo or placeholder value when ACTION_FIREWALL_DEMO_MODE is false")
-		}
-		hook, err := webhook.New(webhook.Config{URL: url, Secret: []byte(secret)})
+		hook, ring, err := loadWebhook(name, demoMode)
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", name, err)
+			return nil, nil, nil, err
 		}
-		*sender = hook
+		if hook != nil {
+			*sender, signing = hook, ring
+		}
 	}
-	return approval, result, nil
+	return approval, result, signing, nil
+}
+
+// loadWebhook returns nil if the variable is not set.
+func loadWebhook(name string, demoMode bool) (*webhook.Sender, *keys.Ring, error) {
+	url, current := strings.TrimSpace(os.Getenv(name)), os.Getenv("ACTION_FIREWALL_WEBHOOK_SECRET")
+	if url == "" {
+		return nil, nil, nil
+	}
+	if len(current) < webhook.MinSecretBytes {
+		return nil, nil, fmt.Errorf("%s needs ACTION_FIREWALL_WEBHOOK_SECRET with at least %d bytes", name, webhook.MinSecretBytes)
+	}
+	if err := refusePlaceholder(demoMode)(current); err != nil {
+		return nil, nil, fmt.Errorf("ACTION_FIREWALL_WEBHOOK_SECRET %w", err)
+	}
+	previous, err := previousSecret("ACTION_FIREWALL_WEBHOOK_SECRET", demoMode)
+	if err != nil {
+		return nil, nil, err
+	}
+	ring, err := keys.NewRing([]byte(current), previous)
+	if err != nil {
+		return nil, nil, fmt.Errorf("ACTION_FIREWALL_WEBHOOK_SECRET: %w", err)
+	}
+	hook, err := webhook.New(webhook.Config{URL: url, Keys: ring})
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", name, err)
+	}
+	return hook, ring, nil
 }
 
 // loadDownstream returns nil if there is nothing to execute actions with. Only an

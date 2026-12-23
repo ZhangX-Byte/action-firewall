@@ -8,6 +8,9 @@ import (
 	"io"
 	"slices"
 	"strings"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // ErrUnreadableRules means that stored approval rules exist but cannot be
@@ -74,11 +77,30 @@ func decodeStrict(raw []byte, into any) error {
 	return nil
 }
 
-// SamePrincipal compares an approver id with an actor, subject or other
-// approver id: trimmed and case-insensitively. Empty ids match nobody.
+// SamePrincipal decides whether two ids may name one person: an approver, an actor or a
+// subject. It ignores case, surrounding space, invisible characters and how Unicode spells
+// a character (NFC, NFD, compatibility forms). Empty ids match nobody.
+//
+// It is only for refusing something, such as an own approval or a second one by the same
+// person, where one match too many is safe. Whoever wants to use a right, for example as
+// the delegate of somebody, has to have exactly the stored id, or an account with a
+// similar name would get it. So rights compare with ==, and the columns by bytes.
 func SamePrincipal(a, b string) bool {
-	a, b = strings.TrimSpace(a), strings.TrimSpace(b)
+	a, b = plainID(a), plainID(b)
 	return a != "" && strings.EqualFold(a, b)
+}
+
+func plainID(id string) string {
+	if strings.ContainsFunc(id, func(r rune) bool { return r > unicode.MaxASCII }) {
+		id = strings.Map(func(r rune) rune {
+			if unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Variation_Selector, r) || r == '\u034f' { // the grapheme joiner
+				return -1
+			}
+			return r
+		}, id)
+		id = strings.NewReplacer("ß", "ss", "ẞ", "ss").Replace(norm.NFKD.String(id))
+	}
+	return strings.TrimSpace(id)
 }
 
 // CurrentGrants selects the grants that count: those of the current round, hash

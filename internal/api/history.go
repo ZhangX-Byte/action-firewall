@@ -93,7 +93,11 @@ func sanitizeEvents(events []audit.Event) []audit.Event {
 }
 
 func (s *Server) handleAuditSearch(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
-	events, total, err := s.opts.Service.Store().SearchAudit(r.Context(), auditQueryFromRequest(r, approver.TenantID))
+	tenant := auditTenant(w, r, approver)
+	if tenant == "" {
+		return
+	}
+	events, total, err := s.opts.Service.Store().SearchAudit(r.Context(), auditQueryFromRequest(r, tenant))
 	if err != nil {
 		writeStoreError(w, r, err)
 		return
@@ -105,6 +109,10 @@ func (s *Server) handleAuditSearch(w http.ResponseWriter, r *http.Request, appro
 // error after the first byte breaks the connection: a file that is cut off must
 // not look complete.
 func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
+	tenant := auditTenant(w, r, approver)
+	if tenant == "" {
+		return
+	}
 	var newExporter func(http.ResponseWriter) *audit.Exporter
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
 	contentType := "application/x-ndjson; charset=utf-8"
@@ -128,7 +136,7 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request, appro
 	// The write timeout of the server is made for short answers.
 	extend := func() { _ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(exportStall)) }
 
-	q := auditQueryFromRequest(r, approver.TenantID)
+	q := auditQueryFromRequest(r, tenant)
 	q.Limit, q.Offset = 0, 0
 	n := 0
 	err := s.opts.Service.Store().ExportAudit(r.Context(), q, func(ev audit.Event) error {

@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"cmp"
 	"context"
+	"errors"
 	"slices"
 	"strings"
 
@@ -15,7 +16,7 @@ func (a Actions) GrantApproval(ctx context.Context, in ports.GrantInput) (ports.
 	if err := in.Validate(); err != nil {
 		return ports.ApproveResult{}, err
 	}
-	if err := asciiFields("ApprovedBy", in.ApprovedBy, "TokenID", in.TokenID); err != nil {
+	if err := errors.Join(people("ApprovedBy", in.ApprovedBy), checkFor(in.For), asciiFields("TokenID", in.TokenID)); err != nil {
 		return ports.ApproveResult{}, err
 	}
 	if !columns.ValidASCII(in.RouteID, 64) || in.TokenHash != "" && !columns.ValidHex64(in.TokenHash) {
@@ -31,12 +32,25 @@ func (a Actions) GrantApproval(ctx context.Context, in ports.GrantInput) (ports.
 		},
 		apply: func(s step) (staging.Intent, error) {
 			res = ports.ApproveResult{}
+			if !slices.Contains(s.before.RequiredRoutes, in.RouteID) {
+				return staging.Intent{}, ports.ErrInvalidRoute
+			}
+			assigned, err := s.tx.Reassignments(ctx, in.TenantID, in.ActionID)
+			if err != nil {
+				return staging.Intent{}, err
+			}
+			if err := checkDelegation(ctx, s, in.ApprovedBy, in.For, in.RouteID); err != nil {
+				return staging.Intent{}, err
+			}
+			if to := s.before.AssigneeOf(in.RouteID, assigned); to != "" && to != cmp.Or(in.For.Person, in.ApprovedBy) {
+				return staging.Intent{}, ports.ErrReassigned
+			}
 			all, err := s.tx.Grants(ctx, in.TenantID, in.ActionID)
 			if err != nil {
 				return staging.Intent{}, err
 			}
 			grant := staging.ApprovalGrant{TenantID: in.TenantID, ActionID: in.ActionID, RouteID: in.RouteID, Round: max(in.Round, 1),
-				ActionHash: in.ActionHash, PolicyVersion: in.PolicyVersion, ApprovedBy: in.ApprovedBy, TokenID: in.TokenID, TokenHash: in.TokenHash,
+				ActionHash: in.ActionHash, PolicyVersion: in.PolicyVersion, ApprovedBy: in.ApprovedBy, OnBehalfOf: in.For.Person, DelegationID: in.For.DelegationID, TokenID: in.TokenID, TokenHash: in.TokenHash,
 				ApprovedAt: s.now, ExpiresAt: utc(in.TokenExpires)}
 			if err := checkGrant(s.before, all, grant, in.DistinctApprovers); err != nil {
 				return staging.Intent{}, err
@@ -65,19 +79,13 @@ func (a Actions) GrantApproval(ctx context.Context, in ports.GrantInput) (ports.
 
 // checkGrant decides whether a grant may join those that the action has.
 func checkGrant(it staging.Intent, all []staging.ApprovalGrant, grant staging.ApprovalGrant, distinct bool) error {
-	if !slices.Contains(it.RequiredRoutes, grant.RouteID) {
-		return ports.ErrInvalidRoute
-	}
-	var rules staging.ApprovalRules
-	if len(it.ApprovalRules) > 0 {
-		var err error
-		if rules, err = staging.ParseApprovalRules(it.ApprovalRules); err != nil {
-			return err
-		}
+	rules, err := rulesOf(it)
+	if err != nil {
+		return err
 	}
 	current := it.CurrentGrants(all)
 	if (distinct || rules.DistinctApprovers) && slices.ContainsFunc(current, func(g staging.ApprovalGrant) bool {
-		return g.RouteID != grant.RouteID && staging.SamePrincipal(g.ApprovedBy, grant.ApprovedBy)
+		return g.RouteID != grant.RouteID && g.SharesPerson(grant)
 	}) {
 		return ports.ErrSameApprover
 	}
@@ -98,9 +106,14 @@ func (a Actions) DenyApproval(ctx context.Context, in ports.DenyInput) (staging.
 	if err := in.Validate(); err != nil {
 		return staging.Intent{}, err
 	}
+	if err := checkFor(in.For); err != nil {
+		return staging.Intent{}, err
+	}
 	reason := cmp.Or(strings.TrimSpace(in.Reason), ports.ReasonApprovalRejected)
 	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.PendingApproval}, now: in.Now, expires: true, fx: effects{fn: in.Effects},
-		apply: func(s step) (staging.Intent, error) { return next(s.before, staging.Rejected, "", reason, s.now), nil }})
+		apply: func(s step) (staging.Intent, error) {
+			return next(s.before, staging.Rejected, "", reason, s.now), checkDelegation(ctx, s, in.DeniedBy, in.For, "")
+		}})
 }
 
 func (a Actions) CancelIntent(ctx context.Context, in ports.CancelInput) (staging.Intent, error) {
@@ -130,7 +143,7 @@ func (a Actions) CloseQuarantine(ctx context.Context, in ports.QuarantineInput) 
 }
 
 func (a Actions) reviewQuarantine(ctx context.Context, in ports.QuarantineInput, decide func(step) staging.Intent) (staging.Intent, error) {
-	if err := asciiFields("ReviewedBy", in.ReviewedBy); err != nil {
+	if err := people("ReviewedBy", in.ReviewedBy); err != nil {
 		return staging.Intent{}, err
 	}
 	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Quarantined}, now: in.Now, fx: effects{fn: in.Effects},
@@ -146,7 +159,7 @@ func (a Actions) ResolveManually(ctx context.Context, in ports.ResolveInput) (st
 	if err := in.Validate(); err != nil {
 		return staging.Intent{}, err
 	}
-	if err := asciiFields("ResolvedBy", in.ResolvedBy); err != nil {
+	if err := people("ResolvedBy", in.ResolvedBy); err != nil {
 		return staging.Intent{}, err
 	}
 	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Unknown}, now: in.Now, fx: effects{fn: in.Effects},

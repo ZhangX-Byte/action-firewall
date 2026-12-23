@@ -1,0 +1,33 @@
+apiVersion: actionfirewall/v1
+kind: ActionBundle
+definition: definition.yaml
+policy: policy.yaml
+
+access:
+  tenants: [shop]
+  callers: [support-agent]
+
+facts:
+  protocol: facts/v2
+  endpoint: "http://127.0.0.1:9100/facts"
+  token_env: VOUCHER_FACT_TOKEN
+  max_age: 30s
+  send_arguments: [reason]
+
+executor:
+  protocol: exec/v2
+  endpoint: "http://127.0.0.1:9100/execute"
+  query_endpoint: "http://127.0.0.1:9100/query"
+  timeout: 10s
+  verifies_credential: true
+  secret_env: VOUCHER_CREDENTIAL_SECRET
+
+limits:
+  - name: actor_day_amount
+    dimension: actor
+    window: day
+    sum: arguments.amount
+    timezone: America/New_York
+
+approval:
+  ttl: 2h

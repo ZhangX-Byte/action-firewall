@@ -113,11 +113,21 @@ func TestMigrateAndVerifyCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	for _, table := range []string{"schema_migrations", "outbox_events", "audit_events", "execution_attempts", "idempotency_slots", "approval_grants", "action_intents"} {
-		if _, err := db.Exec("DROP TABLE " + table); err != nil {
+	// The tables refer to each other, so the order would change with every migration.
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables string
+	if err := conn.QueryRowContext(t.Context(), "SELECT GROUP_CONCAT(table_name) FROM information_schema.tables WHERE table_schema = DATABASE()").Scan(&tables); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{"SET SESSION foreign_key_checks = 0", "DROP TABLE " + tables, "SET SESSION foreign_key_checks = 1"} {
+		if _, err := conn.ExecContext(t.Context(), statement); err != nil {
 			t.Fatal(err)
 		}
 	}
+	_ = conn.Close()
 	t.Setenv("ACTION_FIREWALL_MYSQL_DSN", dsn)
 	command := func(args ...string) (string, error) {
 		var out bytes.Buffer

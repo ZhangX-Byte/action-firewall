@@ -25,6 +25,7 @@ type rules struct {
 	perActor    int64    // the most that one actor may refund in a day
 	perTenant   int64    // the most refunds in a day
 	free        int64    // what an actor may refund in a day without an approval
+	above       int      // a single amount above it needs an approval; default 500
 	zone        string   // of the day; default UTC
 	callers     []string // default all
 	approvalTTL time.Duration
@@ -43,6 +44,9 @@ func (in *install) deploy(r rules) {
 	if r.free == 0 {
 		r.free = 1_000_000_000
 	}
+	if r.above == 0 {
+		r.above = 500
+	}
 	if r.zone == "" {
 		r.zone = "UTC"
 	}
@@ -58,7 +62,7 @@ func (in *install) deploy(r rules) {
 	}
 	files := map[string]string{
 		"definition.yaml": strings.Replace(in.read(definitionFile), "approval_ttl: 30m", "", 1),
-		"policy.yaml": in.read(policyFile) + fmt.Sprintf(`
+		"policy.yaml": strings.Replace(in.read(policyFile), `"] > 500`, fmt.Sprintf(`"] > %d`, r.above), 1) + fmt.Sprintf(`
   - {id: daily-amount, condition: 'usage["%s"] + action.arguments["amount"] > %d', decision: deny, reason_code: DAILY_AMOUNT_EXCEEDED}
   - {id: daily-actions, condition: 'usage["%s"] + 1 > %d', decision: deny, reason_code: DAILY_ACTIONS_EXCEEDED}
   - {id: daily-free, condition: 'usage["%[1]s"] + action.arguments["amount"] > %[5]d', decision: approve, reason_code: LARGE_DAILY_AMOUNT, approval_route: finance}

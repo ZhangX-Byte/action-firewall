@@ -5,18 +5,21 @@ import { api } from '../api';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
-import { CopyHash, formatTime, StatusBadge } from '../components/ui';
-import { ActionRecord, LiveState, ReconcileNote, ResolutionNote, RunningNote } from '../components/ActionRecord';
+import { usePeople } from '../i18n/people';
+import { useWords } from '../i18n/words';
+import { CopyHash, formatTime, Note, PageHead, StatusBadge } from '../components/ui';
+import { ActionHistory, LiveState, PersonOf, ReconcileNote, ResolutionNote, RunningNote, Timeline } from '../components/ActionRecord';
 import { ActionChecks } from '../components/Checks';
 import { movesByItself, nextRefresh } from '../execution';
-import { explainFailure } from '../i18n/explain';
-import type { AuditEvent, IntentDetailResponse } from '../types';
+import { explainError, explainFailure } from '../i18n/explain';
+import type { AuditEvent, IntentDetailResponse, TimelineResponse } from '../types';
 import { usePolling } from '../usePolling';
 
 // Shown when the search is for exactly one action.
 function SingleAction({ actionId }: { actionId: string }) {
   const { token } = useAuth();
   const { t } = useI18n();
+  const { tool, reason } = useWords();
   const [detail, setDetail] = useState<IntentDetailResponse>();
 
   const load = useCallback(async () => setDetail(await api.getIntent(token, actionId)), [token, actionId]);
@@ -34,29 +37,50 @@ function SingleAction({ actionId }: { actionId: string }) {
   if (!detail || !intent) return null;
   const failure = explainFailure(intent, t);
   return (
-    <section className="space-y-3 rounded-lg border border-border bg-white p-4 text-xs text-slate-700 shadow-sm">
+    <section className="card space-y-4 p-6 text-slate-700">
       <div className="flex flex-wrap items-center gap-2">
-        <h2 className="font-mono text-sm font-semibold text-slate-900">{intent.tool_name}</h2>
+        <h2 className="text-lg font-semibold text-slate-900">{tool(intent.tool_name)}</h2>
         <LiveState state={intent.state} />
-        {intent.failure_reason && <code className="font-mono text-[11px] text-slate-600 break-all">{intent.failure_reason}</code>}
+        {intent.failure_reason && <span title={intent.failure_reason}>{reason(intent.failure_reason)}</span>}
       </div>
       {failure && <p>{failure}</p>}
       <ResolutionNote detail={detail} />
       <RunningNote detail={detail} status={status} onRefresh={resume} />
       <ReconcileNote detail={detail} status={status} onRefresh={resume} />
       <ActionChecks detail={detail} />
-      <ActionRecord detail={detail} />
+      <ActionHistory detail={detail} />
     </section>
   );
+}
+
+// A chain that belongs to no action: that of a delegation, a policy or the anchors.
+function OtherChain({ id, scope }: { id: string; scope?: 'installation' }) {
+  const { token } = useAuth();
+  const [chain, setChain] = useState<TimelineResponse>();
+  useEffect(() => {
+    let current = true;
+    api.auditChain(token, id, scope).then((c) => { if (current) setChain(c); }, () => {});
+    return () => { current = false; };
+  }, [token, id, scope]);
+  return chain ? <Timeline data={chain} /> : null;
 }
 
 export function Audit() {
   const { token, meta } = useAuth();
   const { t } = useI18n();
+  const { ui, state, tool: toolWord, reason } = useWords();
   const A = t.audit;
+  const people = usePeople();
+  const P = people.audit;
+  const eventWords = t.execution.events as Record<string, string>;
   const { inspected } = useDemo();
   const [searchParams] = useSearchParams();
   const [actionId, setActionId] = useState(searchParams.get('action_id') || '');
+  const admin = !!meta?.approver.policy_admin;
+  const [wide, setWide] = useState(searchParams.get('scope') === 'installation');
+  // Another person without the right may have signed in meanwhile.
+  const scope = wide && admin ? 'installation' as const : undefined;
+  const [error, setError] = useState('');
   const [actorId, setActorId] = useState('');
   const [tool, setTool] = useState('');
   const [decision, setDecision] = useState('');
@@ -73,15 +97,23 @@ export function Audit() {
         actor_id: actorId.trim() || undefined,
         tool: tool.trim() || undefined,
         decision: decision || undefined,
+        scope,
         limit: 100,
       });
+      setError('');
+      setExpanded(null);
       setEvents(res.events || []);
       if (meta?.demo_mode) inspected(res.events || []);
       setTotal(res.total || 0);
+    } catch (e) {
+      // Events of another search or scope would look like the answer.
+      setEvents([]);
+      setTotal(0);
+      setError(explainError(e, t, P.loadErr));
     } finally {
       setLoading(false);
     }
-  }, [token, actionId, actorId, tool, decision, inspected, meta?.demo_mode]);
+  }, [token, actionId, actorId, tool, decision, scope, inspected, meta?.demo_mode, t, P]);
 
   useEffect(() => {
     void load();
@@ -93,155 +125,105 @@ export function Audit() {
     actor_id: actorId.trim() || undefined,
     tool: tool.trim() || undefined,
     decision: decision || undefined,
+    scope,
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="space-y-5">
+      <PageHead title={A.title} hint={`${A.subtitlePrefix}${total}${A.subtitleSuffix}`}>
+        {(['csv', 'jsonl'] as const).map((format) => (
+          <button key={format} type="button" onClick={() => void api.exportAudit(token, format, filters)} className="btn-quiet">
+            <Download className="h-4 w-4" aria-hidden="true" />{format === 'csv' ? A.exportCSV : A.exportJSONL}
+          </button>
+        ))}
+      </PageHead>
+
+      {admin && (
         <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">{A.title}</h1>
-          <p className="text-xs text-slate-500">{A.subtitlePrefix}{total}{A.subtitleSuffix}</p>
+          <label className="label" htmlFor="audit-scope">{P.scope}</label>
+          <select id="audit-scope" value={scope || ''} onChange={(e) => { setWide(e.target.value !== ''); setActionId(''); }} className="input sm:max-w-xs">
+            <option value="">{P.tenant}</option>
+            <option value="installation">{P.installation}</option>
+          </select>
+          {scope && <p className="mt-1 text-slate-500">{P.installationHint}</p>}
         </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void api.exportAudit(token, 'jsonl', filters)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>{A.exportJSONL}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void api.exportAudit(token, 'csv', filters)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>{A.exportCSV}</span>
-          </button>
-        </div>
-      </div>
+      )}
+      {error && <Note kind="err">{error}</Note>}
 
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void load();
         }}
-        className="grid grid-cols-1 gap-2 rounded-lg border border-border bg-white p-3 shadow-sm sm:grid-cols-5"
+        className="card grid items-end gap-4 p-5 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]"
       >
-        <input
-          value={actionId}
-          onChange={(e) => setActionId(e.target.value)}
-          placeholder="action_id"
-          className="rounded-md border border-border px-2.5 py-1.5 font-mono text-xs focus:border-slate-400 focus:outline-none"
-        />
-        <input
-          value={actorId}
-          onChange={(e) => setActorId(e.target.value)}
-          placeholder="actor_id"
-          className="rounded-md border border-border px-2.5 py-1.5 font-mono text-xs focus:border-slate-400 focus:outline-none"
-        />
-        <input
-          value={tool}
-          onChange={(e) => setTool(e.target.value)}
-          placeholder="tool_name"
-          className="rounded-md border border-border px-2.5 py-1.5 font-mono text-xs focus:border-slate-400 focus:outline-none"
-        />
-        <select
-          value={decision}
-          onChange={(e) => setDecision(e.target.value)}
-          className="rounded-md border border-border bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-400 focus:outline-none"
-        >
-          <option value="">{A.allDecisions}</option>
-          <option value="allow">ALLOW</option>
-          <option value="deny">DENY</option>
-          <option value="approve">APPROVE</option>
-          <option value="quarantine">QUARANTINE</option>
-        </select>
-        <button
-          type="submit"
-          className="inline-flex items-center justify-center gap-1.5 rounded-md border border-border bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100"
-        >
-          <Search className="h-3.5 w-3.5" />
-          <span>{t.common.search}</span>
-        </button>
+        <label className="label">{ui.filterAction}
+          <input value={actionId} onChange={(e) => setActionId(e.target.value)} className="input font-normal" />
+        </label>
+        <label className="label">{ui.filterPerson}
+          <input value={actorId} onChange={(e) => setActorId(e.target.value)} className="input font-normal" />
+        </label>
+        <label className="label">{ui.filterTool}
+          <input value={tool} onChange={(e) => setTool(e.target.value)} className="input font-normal" />
+        </label>
+        <label className="label">{ui.result}
+          <select value={decision} onChange={(e) => setDecision(e.target.value)} className="input font-normal">
+            <option value="">{A.allDecisions}</option>
+            {['allow', 'deny', 'approve', 'quarantine'].map((d) => <option key={d} value={d}>{state(d)}</option>)}
+          </select>
+        </label>
+        <button type="submit" className="btn-primary"><Search className="h-4 w-4" aria-hidden="true" />{t.common.search}</button>
       </form>
 
-      {single && events[0]?.action_id === single && <SingleAction key={single} actionId={single} />}
+      {single && events[0]?.action_id === single && (scope || single.includes(':')
+        ? <OtherChain key={single} id={single} scope={scope} />
+        : <SingleAction key={single} actionId={single} />)}
 
-      <section className="rounded-lg border border-border bg-white shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-border bg-slate-50/70 text-[11px] font-medium uppercase tracking-wider text-slate-500">
-              <tr>
-                <th className="w-8 px-3 py-2.5" />
-                <th className="px-3 py-2.5">{A.colTime}</th>
-                <th className="px-3 py-2.5">{A.colEvent}</th>
-                <th className="px-3 py-2.5">{A.colAction}</th>
-                <th className="px-3 py-2.5">{A.colDecision}</th>
-                <th className="px-3 py-2.5">{A.colState}</th>
-                <th className="px-3 py-2.5">{A.colEventHash}</th>
-                <th className="px-3 py-2.5">{A.colToken}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {events.length === 0 ? (
+      <section className="card overflow-hidden">
+        {events.length === 0 ? <p className="px-5 py-14 text-center text-slate-500">{loading ? A.searching : A.empty}</p> : (
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[60rem] text-left">
+              <thead className="table-head">
                 <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
-                    {loading ? A.searching : A.empty}
-                  </td>
+                  <th className="w-10 px-4 py-3" />
+                  {[A.colTime, ui.event, ui.what, ui.result, ui.filterPerson, ui.fingerprint].map((name) => <th key={name} className="px-4 py-3 font-medium">{name}</th>)}
                 </tr>
-              ) : (
-                events.map((ev, idx) => {
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {events.map((ev, idx) => {
                   const open = expanded === idx;
                   return (
                     <Fragment key={`${ev.event_hash || idx}-${idx}`}>
-                      <tr
-                        onClick={() => setExpanded(open ? null : idx)}
-                        className="cursor-pointer hover:bg-slate-50"
-                      >
-                        <td className="px-3 py-2.5 text-slate-400">
-                          {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+                      <tr onClick={() => setExpanded(open ? null : idx)} className={`cursor-pointer ${open ? 'bg-slate-50' : 'hover:bg-slate-50'}`}>
+                        <td className="px-4 py-3.5">
+                          <button type="button" aria-expanded={open} aria-label={ui.technical} className="block text-slate-400">
+                            {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                          </button>
                         </td>
-                        <td className="px-3 py-2.5 font-mono text-slate-500 whitespace-nowrap">{formatTime(ev.occurred_at)}</td>
-                        <td className="px-3 py-2.5 font-mono text-slate-800">{ev.event_type}</td>
-                        <td className="px-3 py-2.5">
-                          <div className="font-mono text-slate-700">{ev.tool || '—'}</div>
-                          <div className="font-mono text-[10px] text-slate-400">{ev.action_id.slice(0, 14)}…</div>
+                        <td className="whitespace-nowrap px-4 py-3.5 text-slate-600">{formatTime(ev.occurred_at)}</td>
+                        <td className="px-4 py-3.5" title={ev.event_type}>
+                          <span className="font-medium text-slate-900">{eventWords[ev.event_type] || people.events[ev.event_type] || ev.event_type}</span>
+                          {ev.reason_code && <span className="block text-slate-600" title={ev.reason_code}>{reason(ev.reason_code)}</span>}
                         </td>
-                        <td className="px-3 py-2.5"><StatusBadge value={ev.decision} /></td>
-                        <td className="px-3 py-2.5"><StatusBadge value={ev.state} /></td>
-                        <td className="px-3 py-2.5"><CopyHash value={ev.event_hash} /></td>
-                        <td className="px-3 py-2.5">
-                          {ev.token_id ? (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                              {ev.token_id}
-                            </span>
-                          ) : ev.token_hash ? (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
-                              sha256:{ev.token_hash.slice(0, 8)}
-                            </span>
-                          ) : (
-                            <span className="text-slate-300">—</span>
-                          )}
-                        </td>
+                        <td className="whitespace-nowrap px-4 py-3.5 text-slate-800" title={ev.action_id}>{ev.tool ? toolWord(ev.tool) : ev.action_id.includes(':') ? ev.action_id.replace(/^(delegation:.{12}).+/, '$1…') : '—'}</td>
+                        <td className="px-4 py-3.5"><StatusBadge value={ev.state || ev.decision} /></td>
+                        <td className="px-4 py-3.5 text-slate-700">{ev.actor_id ? <PersonOf event={ev} /> : '—'}</td>
+                        <td className="px-4 py-3.5"><CopyHash value={ev.event_hash} length={8} /></td>
                       </tr>
                       {open && (
-                        <tr className="bg-slate-50/70">
-                          <td colSpan={8} className="px-4 py-3">
-                            <pre className="overflow-x-auto rounded-md border border-border bg-white p-3 font-mono text-[11px] leading-relaxed text-slate-700">
-                              {JSON.stringify(ev, null, 2)}
-                            </pre>
+                        <tr className="bg-slate-50">
+                          <td colSpan={7} className="px-5 pb-5">
+                            <pre className="overflow-x-auto rounded-lg border border-border bg-white p-4 font-mono text-xs text-slate-700">{JSON.stringify(ev, null, 2)}</pre>
                           </td>
                         </tr>
                       )}
                     </Fragment>
                   );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
     </div>
   );

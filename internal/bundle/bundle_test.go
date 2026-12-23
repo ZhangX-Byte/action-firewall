@@ -331,7 +331,12 @@ func TestBrokenBundles(t *testing.T) {
 			edit(File, "ttl: 20m, ", "")(t, f)
 			set("definition.yaml", definitionYAML+"approval_ttl: 100ms\n")(t, f)
 		}, []string{inBundle + "approval.ttl: must be from 1s to 168h0m0s, not 100ms, which definition.yaml says as approval_ttl"}},
-		"two different ttls": {set("definition.yaml", definitionYAML+"approval_ttl: 30m\n"), []string{inBundle + "approval.ttl: is 20m0s, but approval_ttl in definition.yaml is 30m0s"}},
+		"escalation without a channel": {edit(File, "ttl: 20m", "ttl: 20m, escalate_after: 5m"), []string{inBundle + "approval"}},
+		"escalation without a time":    {edit(File, "ttl: 20m", "ttl: 20m, escalate_notify: [ops]"), []string{inBundle + "approval"}},
+		"escalation after the end":     {edit(File, "ttl: 20m", "ttl: 20m, escalate_after: 20m, escalate_notify: [ops]"), []string{inBundle + "approval.escalate_after"}},
+		"escalation to one twice":      {edit(File, "ttl: 20m", "ttl: 20m, escalate_after: 5m, escalate_notify: [ops, ops]"), []string{inBundle + "approval.escalate_notify"}},
+		"escalation to no channel id":  {edit(File, "ttl: 20m", "ttl: 20m, escalate_after: 5m, escalate_notify: ['https://x']"), []string{inBundle + "approval.escalate_notify"}},
+		"two different ttls":           {set("definition.yaml", definitionYAML+"approval_ttl: 30m\n"), []string{inBundle + "approval.ttl: is 20m0s, but approval_ttl in definition.yaml is 30m0s"}},
 
 		// definition.yaml and policy.yaml
 		"definition: unknown key":     {set("definition.yaml", definitionYAML+"owner: me\n"), []string{inDefinition + "line 11: field owner not found", notChecked}},
@@ -588,5 +593,17 @@ func TestAccess(t *testing.T) {
 		if got := tc.access.Permits(tc.tenant, tc.caller); got != tc.want {
 			t.Errorf("%+v permits %q of %q: %t", tc.access, tc.caller, tc.tenant, got)
 		}
+	}
+}
+
+func TestEscalation(t *testing.T) {
+	f := full()
+	f["orders/bundle.yaml"] = strings.Replace(f["orders/bundle.yaml"], "ttl: 20m", "ttl: 20m, escalate_after: 15m, escalate_notify: [ops-room, managers]", 1)
+	bundles, err := Load(f.write(t), options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e := bundles[0].Escalation; e.After != 15*time.Minute || !slices.Equal(e.Notify, []string{"ops-room", "managers"}) {
+		t.Errorf("escalation = %+v", e)
 	}
 }

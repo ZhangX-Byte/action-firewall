@@ -17,6 +17,7 @@ import (
 	"action-firewall/internal/identity"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/ports"
+	"action-firewall/internal/release"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/memory"
 )
@@ -143,6 +144,32 @@ func (s *strictStore) RecordLateResult(ctx context.Context, in ports.SettleInput
 	return strict(s, ctx, "RecordLateResult", in, s.Store.RecordLateResult)
 }
 
+func (s *strictStore) ReevaluateIntent(ctx context.Context, in ports.ReevaluateInput) (staging.Intent, error) {
+	return strict(s, ctx, "ReevaluateIntent", in, s.Store.ReevaluateIntent)
+}
+
+func (s *strictStore) ReturnClaim(ctx context.Context, in ports.ReturnClaimInput) (staging.Intent, error) {
+	return strict(s, ctx, "ReturnClaim", in, s.Store.ReturnClaim)
+}
+
+func (s *strictStore) ActivateRelease(ctx context.Context, in ports.ActivateInput) (ports.Activated, error) {
+	return strict(s, ctx, "ActivateRelease", in, s.Store.ActivateRelease)
+}
+
+func (s *strictStore) SetCurrentVersion(ctx context.Context, in ports.CurrentVersionInput) (head release.Head, changed bool, err error) {
+	changed, err = strict(s, ctx, "SetCurrentVersion", in, func(ctx context.Context, in ports.CurrentVersionInput) (changed bool, err error) {
+		head, changed, err = s.Store.SetCurrentVersion(ctx, in)
+		return changed, err
+	})
+	return head, changed, err
+}
+
+func (s *strictStore) RenewCurrentVersion(ctx context.Context, tool string, seen ports.SignOfLife) (bool, error) {
+	return strict(s, ctx, "RenewCurrentVersion", seen, func(ctx context.Context, seen ports.SignOfLife) (bool, error) {
+		return s.Store.RenewCurrentVersion(ctx, tool, seen)
+	})
+}
+
 func (s *strictStore) GrantApproval(ctx context.Context, in ports.GrantInput) (ports.ApproveResult, error) {
 	return strict(s, ctx, "GrantApproval", in, s.Store.GrantApproval)
 }
@@ -157,6 +184,14 @@ func (s *strictStore) ExpireOverdue(ctx context.Context, in ports.SweepInput) ([
 
 func (s *strictStore) ReleaseExpiredLeases(ctx context.Context, in ports.LeaseSweepInput) ([]staging.Intent, error) {
 	return strict(s, ctx, "ReleaseExpiredLeases", in, s.Store.ReleaseExpiredLeases)
+}
+
+func (s *strictStore) ReassignRoute(ctx context.Context, in ports.ReassignInput) (staging.Intent, error) {
+	return strict(s, ctx, "ReassignRoute", in, s.Store.ReassignRoute)
+}
+
+func (s *strictStore) EscalateWaiting(ctx context.Context, in ports.EscalateInput) ([]staging.Intent, error) {
+	return strict(s, ctx, "EscalateWaiting", in, s.Store.EscalateWaiting)
 }
 
 type execFunc func(context.Context, executor.Request) (json.RawMessage, error)

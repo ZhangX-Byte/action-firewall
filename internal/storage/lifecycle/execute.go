@@ -67,26 +67,34 @@ func record(it *staging.Intent, facts ports.FactRecord, result json.RawMessage) 
 	}
 }
 
+// setRules replaces the approval rules unless rules is nil.
+func setRules(it *staging.Intent, rules *staging.ApprovalRules) (err error) {
+	if rules != nil {
+		it.ApprovalRules, err = json.Marshal(rules)
+	}
+	return err
+}
+
 func (a Actions) FinishRecheck(ctx context.Context, in ports.FinishRecheckInput) (staging.Intent, error) {
 	if err := in.Validate(); err != nil {
 		return staging.Intent{}, err
 	}
-	if err := checkFacts(in.Facts); err != nil {
+	if err := errors.Join(checkFacts(in.Facts), checkVersion(in.NewVersion)); err != nil {
 		return staging.Intent{}, err
 	}
 	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Rechecking}, now: in.Now, holds: holds(in.To, in.FailureClass), fx: effects{fn: in.Effects},
+		policy: &decidedBy{in.PolicySeq, in.NewVersion},
 		apply: func(s step) (staging.Intent, error) {
 			it := next(s.before, in.To, in.FailureClass, in.FailureReason, s.now)
+			it.PolicyVersion = cmp.Or(in.NewVersion, it.PolicyVersion)
 			record(&it, in.Facts, in.Evaluation)
-			if in.ApprovalRules != nil {
-				var err error
-				if it.ApprovalRules, err = json.Marshal(in.ApprovalRules); err != nil {
-					return it, err
-				}
+			if err := setRules(&it, in.ApprovalRules); err != nil {
+				return it, err
 			}
 			if in.To == staging.PendingApproval {
 				it.ApprovalRound = max(it.ApprovalRound, 1) + 1
 				it.RequiredRoutes, it.ExpiresAt = in.RequiredRoutes, utc(in.ExpiresAt)
+				startRound(&it, s.now)
 			}
 			return it, nil
 		}})
@@ -96,7 +104,7 @@ func (a Actions) BeginExecution(ctx context.Context, in ports.BeginInput) (stagi
 	if err := in.Validate(); err != nil {
 		return staging.Intent{}, err
 	}
-	if err := checkFacts(in.Facts); err != nil {
+	if err := errors.Join(checkFacts(in.Facts), checkVersion(in.NewVersion), checkSlotKeys(in.Slots...)); err != nil {
 		return staging.Intent{}, err
 	}
 	if err := asciiFields("WorkerID", in.WorkerID, "ExecutorID", in.ExecutorID); err != nil {
@@ -105,13 +113,16 @@ func (a Actions) BeginExecution(ctx context.Context, in ports.BeginInput) (stagi
 	if !columns.ValidASCIIID(in.AttemptID) {
 		return staging.Intent{}, invalid("malformed attempt id")
 	}
-	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Rechecking}, now: in.Now, expires: true, slot: true, holds: true,
-		fx: effects{fn: in.Effects, rule: ports.StartsAttempt},
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Rechecking}, now: in.Now, expires: true, holds: true,
+		fx:     effects{fn: in.Effects, rule: ports.StartsAttempt},
+		policy: &decidedBy{in.PolicySeq, in.NewVersion},
+		slots:  func(it staging.Intent) ([]lockedSlot, error) { return slotsToExecute(it, in.Slots) },
 		apply: func(s step) (staging.Intent, error) {
-			if s.holder != s.before.ActionID {
-				return staging.Intent{}, ports.ErrSlotLost
+			if err := s.holdSlots(ctx); err != nil {
+				return staging.Intent{}, err
 			}
 			it := next(s.before, staging.Executing, "", "", s.now)
+			it.PolicyVersion = cmp.Or(in.NewVersion, it.PolicyVersion)
 			record(&it, in.Facts, in.Evaluation)
 			it.ExecutorID, it.ExecutionAttemptID = in.ExecutorID, in.AttemptID
 			it.LeaseOwner, it.LeaseUntil = in.WorkerID, timePtr(s.now.Add(in.Lease))

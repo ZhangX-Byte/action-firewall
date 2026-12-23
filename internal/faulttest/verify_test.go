@@ -24,6 +24,8 @@ func (in *install) verify() {
 		in.verifyChain(it)
 	}
 	in.verifyMessages(intents)
+	in.verifyPolicies(intents)
+	in.verifySlots(intents)
 
 	cmd := exec.Command(program(in.t), "audit", "verify")
 	cmd.Env = append(in.env[:len(in.env):len(in.env)], "ACTION_FIREWALL_MYSQL_DSN="+in.dsn)
@@ -119,6 +121,9 @@ func remark(ev audit.Event, it staging.Intent) bool {
 	case "approval.invalid_token", "approval.rejected", "approval.self_approval_blocked", "quarantine.self_review_blocked",
 		"unknown.self_review_blocked", "action.result_not_stored":
 		return true
+	case "policy.reevaluated":
+		// In a recheck another event of the same change says what became of the action.
+		return ev.Details["from_state"] != string(staging.PendingApproval)
 	case "action.late_result":
 		return ev.State == string(staging.Unknown) || !strings.HasPrefix(it.ManualResolveEvidenceRef, ports.LateResultEvidence)
 	}

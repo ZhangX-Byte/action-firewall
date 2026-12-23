@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { api, ApiError, getStoredToken, setStoredToken } from './api';
+import { api, ApiError, getStoredToken, onTokenRefused, setStoredToken } from './api';
 import { useI18n } from './i18n';
 import type { MetaResponse } from './types';
 
@@ -72,7 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setMeta(info);
     } catch (e) {
       if (id === sequence.current) {
-        setError(e instanceof ApiError ? e.message : tRef.current.login.unreachable);
+        setError(e instanceof ApiError ? (e.status === 401 ? tRef.current.login.refused : e.message) : tRef.current.login.unreachable);
         if (e instanceof ApiError && e.status === 401 && mode === 'login') {
           setToken('');
           setStoredToken('');
@@ -83,6 +83,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       if (id === sequence.current) setLoading(false);
     }
   }, []);
+
+  // The token of an identity provider lives for minutes. Without this every page would
+  // go on showing old data next to errors.
+  useEffect(() => {
+    onTokenRefused((used) => {
+      if (!token || used !== token) return;
+      sequence.current++;
+      setLoading(false);
+      setToken('');
+      setMeta(null);
+      setStoredToken('');
+      setError(tRef.current.errors.unauthorized);
+    });
+    return () => onTokenRefused(() => {});
+  }, [token]);
 
   useEffect(() => {
     void connect('start');

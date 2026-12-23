@@ -235,3 +235,31 @@ func TestLongTextsAreCutBetweenCharacters(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A reminder has to look like one everywhere, and other messages stay as they were.
+func TestReminders(t *testing.T) {
+	since, ends := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC)
+	msg := Message{TenantID: "acme", ActionID: "act_1", Decision: "approve", State: "PENDING_APPROVAL", Tool: "execute_sql", OccurredAt: since}
+	for _, typ := range []string{"generic", "feishu", "slack", "dingtalk", "wecom"} {
+		plain, _, err := FormatPayload(ChannelConfig{Type: typ, URL: "https://hooks.example.test/hook"}, msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		late := msg
+		late.WaitingSince, late.ExpiresAt = &since, &ends
+		reminder, _, err := FormatPayload(ChannelConfig{Type: typ, URL: "https://hooks.example.test/hook"}, late)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mark := "Still waiting"
+		if typ == "generic" {
+			mark = `"reminder":true`
+		}
+		if s := string(reminder); !strings.Contains(s, mark) || !strings.Contains(s, "2026-12-22T13:00:00Z") {
+			t.Errorf("%s: reminder = %s", typ, s)
+		}
+		if s := string(plain); strings.Contains(s, mark) || strings.Contains(s, "waiting_since") {
+			t.Errorf("%s: other message = %s", typ, s)
+		}
+	}
+}

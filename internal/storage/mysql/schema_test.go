@@ -73,7 +73,9 @@ func TestMigrationsAreRepeatable(t *testing.T) {
 	if again := schemaOf(t, db); fmt.Sprint(first) != fmt.Sprint(again) {
 		t.Errorf("the second pass over all migrations changed the schema:\n%v\n%v", first, again)
 	}
-	for _, table := range []string{"execution_attempts", "audit_events", "outbox_events", "usage_ledger"} {
+	for _, table := range []string{"execution_attempts", "audit_events", "outbox_events", "usage_ledger", "policy_releases",
+		"policy_heads", "policy_activations", "policy_versions", "policy_shadow_stats", "approval_reassignments", "approval_delegations",
+		"audit_anchors", "audit_anchor_chains", "audit_jobs"} {
 		if first[table] == "" {
 			t.Errorf("table %s is missing", table)
 		}
@@ -108,8 +110,8 @@ VALUES ('租户甲', ?, 'alice', 'refund', ?, ?, 'p1', ?, ?, '{"n":1}', '["finan
 		exec(t, db, `INSERT INTO approval_grants VALUES ('租户甲', ?, 'finance', ?, 'p1', 'bob', ?, NULL, ?, ?)`, id, hash, "apr_"+string(state), ts, ts)
 	}
 	store := New(db)
-	// The store itself needs 005, so the rows are compared as JSON.
-	columns := strings.Split(intentColumns, ",")
+	// The store itself needs all migrations, so the rows are compared as JSON.
+	columns := strings.Split(before008(intentColumns), ",")
 	columns = slices.DeleteFunc(columns, func(c string) bool {
 		return slices.Contains([]string{"approval_rules", "approval_round", "reservations", "lease_owner", "lease_until", "next_run_at",
 			"claim_count", "reconcile_count"}, strings.TrimSpace(c))
@@ -128,7 +130,9 @@ VALUES ('租户甲', ?, 'alice', 'refund', ?, ?, 'p1', ?, ?, '{"n":1}', '["finan
 	}
 
 	for range 2 {
-		runMigration(t, db, files[upgrade])
+		for _, path := range files[upgrade:] {
+			runMigration(t, db, path)
+		}
 		for state := range states {
 			id := "act_" + string(state)
 			if got := rowOf(id); got != before[state] {
@@ -215,15 +219,19 @@ func TestReadyNeedsTheTablesOfThisVersion(t *testing.T) {
 	if err := store.Ready(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	for _, undo := range []string{"DROP TABLE usage_ledger", "ALTER TABLE action_intents DROP COLUMN reconcile_count"} {
-		if _, err := db.Exec(undo); err != nil {
-			t.Fatal(err)
-		}
+	// Each step takes one table away and gives it back under the name it needs.
+	for _, table := range append(append(slices.Clone(governanceTables), operationTables...), "usage_ledger") {
+		exec(t, db, "RENAME TABLE "+table+" TO gone")
 		if err := store.Ready(t.Context()); err == nil {
-			t.Fatalf("ready after %s", undo)
+			t.Errorf("ready without %s", table)
 		}
-		if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS usage_ledger (settled BIGINT)`); err != nil {
-			t.Fatal(err)
+		exec(t, db, "RENAME TABLE gone TO "+table)
+		if err := store.Ready(t.Context()); err != nil {
+			t.Errorf("not ready with %s: %v", table, err)
 		}
+	}
+	exec(t, db, "ALTER TABLE action_intents DROP COLUMN reconcile_count")
+	if err := store.Ready(t.Context()); err == nil {
+		t.Error("ready without a column")
 	}
 }

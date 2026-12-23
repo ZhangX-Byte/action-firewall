@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"action-firewall/internal/demobackend"
+	"action-firewall/internal/keys"
 	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/mysql"
@@ -90,6 +91,9 @@ type install struct {
 	env     []string
 	config  []string         // the arguments that name the tool
 	most    map[string]int64 // no sum of a limit may exceed it; nil without a bundle
+	secrets []string         // for idempotency keys, all that were ever used
+	present []string         // those of them that new processes get
+	asks    *asks
 }
 
 // newInstall skips the test without a database. settings are NAME=value pairs that
@@ -103,10 +107,16 @@ func newInstall(t *testing.T, r rules, settings ...string) *install {
 	}
 	t.Cleanup(func() { _ = in.db.Close() })
 	in.store = mysql.New(in.db)
+	for _, statement := range observers {
+		if _, err := in.db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
 
 	factToken, credentialSecret, webhookSecret := rand.Text(), rand.Text()+rand.Text(), rand.Text()+rand.Text()
 	in.backend = demobackend.New(factToken, []byte(credentialSecret))
-	downstream := httptest.NewServer(in.backend.Handler())
+	in.asks = &asks{next: in.backend.Handler(), held: map[string]*ask{}}
+	downstream := httptest.NewServer(in.asks)
 	t.Cleanup(downstream.Close)
 	in.url = downstream.URL
 	in.inbox = newInbox(t, []byte(webhookSecret))
@@ -118,9 +128,12 @@ func newInstall(t *testing.T, r rules, settings ...string) *install {
 	for _, a := range []struct{ id, route string }{{"fin_1", "finance"}, {"fin_2", "finance"}, {"sec_1", "security"}} {
 		approvers[approverToken(a.id)] = map[string]any{"approver_id": a.id, "tenant_id": tenant, "allowed_routes": []string{a.route}, "can_manage": true}
 	}
+	for _, id := range []string{"ann", "ben"} {
+		approvers[approverToken(id)] = map[string]any{"approver_id": id, "tenant_id": tenant, "policy_admin": true}
+	}
 	in.env = append(os.Environ(),
 		"ACTION_FIREWALL_DEMO_MODE=false", "ACTION_FIREWALL_AUTO_MIGRATE=false", "ACTION_FIREWALL_NOTIFY_CHANNELS=",
-		"ACTION_FIREWALL_IDEMPOTENCY_SECRET="+rand.Text()+rand.Text(), "ACTION_FIREWALL_APPROVAL_SECRET="+rand.Text()+rand.Text(),
+		"ACTION_FIREWALL_APPROVAL_SECRET="+rand.Text()+rand.Text(),
 		"ACTION_FIREWALL_CREDENTIAL_SECRET="+credentialSecret, "ACTION_FIREWALL_FACT_TOKEN="+factToken,
 		"ACTION_FIREWALL_APPROVAL_WEBHOOK_URL="+in.inbox.url, "ACTION_FIREWALL_RESULT_WEBHOOK_URL="+in.inbox.url,
 		"ACTION_FIREWALL_WEBHOOK_SECRET="+webhookSecret,
@@ -129,6 +142,7 @@ func newInstall(t *testing.T, r rules, settings ...string) *install {
 		"ACTION_FIREWALL_WORKER_POLL=100ms", "ACTION_FIREWALL_SWEEP_INTERVAL=500ms", "ACTION_FIREWALL_SYNC_WAIT=20s",
 	)
 	in.env = append(in.env, settings...)
+	in.useSecrets(rand.Text()+rand.Text(), "")
 	in.deploy(r)
 	return in
 }
@@ -391,10 +405,11 @@ FROM action_intents WHERE state IN ('APPROVED', 'RECHECKING', 'EXECUTING', 'UNKN
 
 // inbox receives approval and result webhooks and counts them by event id.
 type inbox struct {
-	url    string
-	secret []byte
+	url string
 
 	mu     sync.Mutex
+	keys   *keys.Ring
+	sees   func(body []byte) // every acceptable message; may be nil
 	got    map[string]int
 	bad    []string
 	refuse func(eventID string, times int) bool // answers 503; may be nil
@@ -402,7 +417,7 @@ type inbox struct {
 }
 
 func newInbox(t *testing.T, secret []byte) *inbox {
-	b := &inbox{secret: secret, got: map[string]int{}}
+	b := &inbox{keys: ringOf(t, string(secret), ""), got: map[string]int{}}
 	srv := httptest.NewServer(b)
 	t.Cleanup(srv.Close)
 	b.url = srv.URL
@@ -414,10 +429,16 @@ func (b *inbox) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return // the sender died
 	}
-	id, err := webhook.Verify(b.secret, r.Header, body, time.Now(), 0)
 	b.mu.Lock()
+	id, err := webhook.VerifyWith(b.keys, r.Header, body, time.Now(), 0)
 	if err != nil {
 		b.bad = append(b.bad, err.Error())
+		b.mu.Unlock()
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if b.sees != nil {
+		b.sees(body)
 	}
 	b.got[id]++
 	refused := b.refuse != nil && b.refuse(id, b.got[id])
@@ -438,4 +459,47 @@ func (b *inbox) times(eventID string) int {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.got[eventID]
+}
+
+// asks stands before the downstream and lets a test decide when facts are answered.
+type asks struct {
+	next http.Handler
+	mu   sync.Mutex
+	held map[string]*ask // by order
+}
+
+// ask is a question for the facts of one order. It is held once.
+type ask struct{ came, answer chan struct{} }
+
+func (a *asks) hold(order string) *ask {
+	q := &ask{make(chan struct{}), make(chan struct{})}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.held[order] = q
+	return q
+}
+
+func (a *asks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/facts" {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return
+		}
+		r.Body = io.NopCloser(bytes.NewReader(body))
+		var asked struct{ Target struct{ ID string } }
+		_ = json.Unmarshal(body, &asked)
+		a.mu.Lock()
+		q := a.held[asked.Target.ID]
+		delete(a.held, asked.Target.ID)
+		a.mu.Unlock()
+		if q != nil {
+			close(q.came)
+			select {
+			case <-q.answer:
+			case <-r.Context().Done():
+				return
+			}
+		}
+	}
+	a.next.ServeHTTP(w, r)
 }

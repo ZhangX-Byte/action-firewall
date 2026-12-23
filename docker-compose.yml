@@ -26,9 +26,22 @@ x-gateway-environment: &gateway-environment
   ACTION_FIREWALL_IDEMPOTENCY_SECRET: ${ACTION_FIREWALL_IDEMPOTENCY_SECRET:-demo-idempotency-secret-0123456789abcdef}
   ACTION_FIREWALL_APPROVAL_SECRET: ${ACTION_FIREWALL_APPROVAL_SECRET:-demo-approval-secret-0123456789abcdef01}
   ACTION_FIREWALL_CREDENTIAL_SECRET: ${ACTION_FIREWALL_CREDENTIAL_SECRET:-demo-credential-secret-0123456789abcdef}
+  # Only during a rotation, see .env.example
+  ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS: ${ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS:-}
+  ACTION_FIREWALL_APPROVAL_SECRET_PREVIOUS: ${ACTION_FIREWALL_APPROVAL_SECRET_PREVIOUS:-}
+  ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS: ${ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS:-}
+  ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS: ${ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS:-}
+  ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS: ${ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS:-}
   ACTION_FIREWALL_CALLER_TOKENS: ${ACTION_FIREWALL_CALLER_TOKENS:-}
   ACTION_FIREWALL_APPROVER_TOKENS: ${ACTION_FIREWALL_APPROVER_TOKENS:-}
   ACTION_FIREWALL_ALLOWED_ORIGIN: ${ACTION_FIREWALL_ALLOWED_ORIGIN:-}
+  # The next two are a file and a directory of this host; the volumes below bring them in.
+  ACTION_FIREWALL_OIDC_CONFIG: ${ACTION_FIREWALL_OIDC_CONFIG:+/app/oidc.yaml}
+  ACTION_FIREWALL_ANCHOR_DIR: ${ACTION_FIREWALL_ANCHOR_DIR:+/app/anchors}
+  ACTION_FIREWALL_ANCHOR_WEBHOOK_URL: ${ACTION_FIREWALL_ANCHOR_WEBHOOK_URL:-}
+  ACTION_FIREWALL_OUTBOX_RETENTION: ${ACTION_FIREWALL_OUTBOX_RETENTION:-}
+  # For example ":9464". It is reachable inside of the network of this file only: do not publish it.
+  ACTION_FIREWALL_METRICS_ADDR: ${ACTION_FIREWALL_METRICS_ADDR:-}
   # Set it to a directory on this host; the volume below brings it into the containers.
   # Without it the two files are used. A token variable that a bundle names has to be
   # added to this list, and its endpoints are those that a container can reach: the
@@ -54,6 +67,11 @@ x-gateway: &gateway
       source: ${ACTION_FIREWALL_ACTIONS_DIR:-./examples/actions}
       target: /app/actions
       read_only: true
+    - type: bind
+      source: ${ACTION_FIREWALL_OIDC_CONFIG:-./.env.example} # only a placeholder that exists
+      target: /app/oidc.yaml
+      read_only: true
+    - ${ACTION_FIREWALL_ANCHOR_DIR:-anchor_data}:/app/anchors
   healthcheck:
     test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
     interval: 5s
@@ -87,6 +105,7 @@ services:
       DEMO_BACKEND_ADDR: ":8090"
       DEMO_FACT_TOKEN: ${ACTION_FIREWALL_FACT_TOKEN:-demo-fact-token-0123456789}
       ACTION_FIREWALL_CREDENTIAL_SECRET: ${ACTION_FIREWALL_CREDENTIAL_SECRET:-demo-credential-secret-0123456789abcdef}
+      ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS: ${ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS:-}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
       interval: 5s
@@ -125,3 +144,4 @@ services:
 volumes:
   mysql_data:
   audit_data:
+  anchor_data: # unused if ACTION_FIREWALL_ANCHOR_DIR is set, and empty if not

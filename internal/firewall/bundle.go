@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"action-firewall/internal/audit"
@@ -16,6 +15,7 @@ import (
 	"action-firewall/internal/facts"
 	"action-firewall/internal/identity"
 	"action-firewall/internal/inspect"
+	"action-firewall/internal/keys"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
@@ -27,7 +27,10 @@ import (
 // A tool is open to everybody exactly if it was registered with RegisterAction. Only
 // this function sets ActionRegistration.bundle, and the access list of a bundle that
 // names nobody permits nobody, so a forgotten list never opens a tool.
-func (s *Service) RegisterBundle(b bundle.Bundle, provider facts.Provider, exec executor.Executor) error {
+//
+// credentials are the keys of Bundle.Executor.SecretEnv, and nil without it. They must
+// not be those of anything else: every downstream that checks credentials knows them.
+func (s *Service) RegisterBundle(b bundle.Bundle, provider facts.Provider, exec executor.Executor, credentials *keys.Ring) error {
 	if b.Engine == nil {
 		return errors.New("a bundle needs a compiled policy engine")
 	}
@@ -35,13 +38,27 @@ func (s *Service) RegisterBundle(b bundle.Bundle, provider facts.Provider, exec 
 	if exec == nil {
 		return fmt.Errorf("tool %q: a bundle needs an executor", name)
 	}
-	if _, exists := s.actions[name]; exists {
+	if _, exists := s.tools.get(name); exists {
 		return fmt.Errorf("tool %q is registered already", name)
 	}
+	if (credentials != nil) != (b.Executor.SecretEnv != "") {
+		return fmt.Errorf("tool %q: a credential secret of its own belongs to executor.secret_env", name)
+	}
+	for _, global := range []*keys.Ring{s.idempotency, s.approvals, s.credentials, s.webhooks} {
+		if credentials.Shares(global) {
+			return fmt.Errorf("tool %q: %s has the value of a secret of the gateway", name, b.Executor.SecretEnv)
+		}
+	}
 	reg := ActionRegistration{Engine: b.Engine, Facts: provider, Executor: exec, PolicyPath: b.PolicyPath, PolicyYAML: b.PolicyYAML,
-		DistinctApprovers: b.Approval.DistinctApprovers, bundle: &b}
+		DistinctApprovers: b.Approval.DistinctApprovers, bundle: &b, credentials: credentials}
 	if err := CheckTiming(s.timeoutOf(reg), s.credentialTTL, s.executionWindow, 0); err != nil {
 		return fmt.Errorf("tool %q: %w", name, err)
+	}
+	if after := b.Escalation.After; after > 0 && after >= s.approvalTTL(reg) {
+		return fmt.Errorf("tool %q: approval.escalate_after %s must be shorter than the approval TTL of %s", name, after, s.approvalTTL(reg))
+	}
+	if err := s.ValidateNotifyChannels(b.Escalation.Notify); err != nil {
+		return fmt.Errorf("tool %q: approval.escalate_notify: %w", name, err)
 	}
 	return s.RegisterAction(reg)
 }
@@ -92,10 +109,15 @@ func (s *Service) timeoutOf(reg ActionRegistration) time.Duration {
 	return cmp.Or(reg.bundle.Executor.Timeout, s.executionTimeout)
 }
 
+// credentialsOf signs for the downstream of a tool.
+func (s *Service) credentialsOf(reg ActionRegistration) *keys.Ring {
+	return cmp.Or(reg.credentials, s.credentials)
+}
+
 // longestTimeout holds for every tool, also for one that is not registered any more.
 func (s *Service) longestTimeout() time.Duration {
 	longest := s.executionTimeout
-	for _, reg := range s.actions {
+	for _, reg := range s.tools.all() {
 		longest = max(longest, s.timeoutOf(reg))
 	}
 	return longest
@@ -115,7 +137,7 @@ func (s *Service) factMaxAgeOf(reg ActionRegistration) time.Duration {
 // error is ErrUnknownTool, whether the tool exists or not: only the audit log, in the
 // chain of actionID, tells the difference.
 func (s *Service) Authorize(ctx context.Context, b identity.Binding, tool, actionID string) (ActionRegistration, error) {
-	reg, known := s.actions[tool]
+	reg, known := s.tools.get(tool)
 	if known && reg.permits(b.TenantID, b.Agent, b.Actor) {
 		return reg, nil
 	}
@@ -135,17 +157,21 @@ func (s *Service) Authorize(ctx context.Context, b identity.Binding, tool, actio
 // DefinitionsFor returns the tools that a caller may use, in the order of their
 // registration. Somebody without an identity gets those that are open to everybody.
 func (s *Service) DefinitionsFor(b identity.Binding) []envelope.ActionDefinition {
-	return slices.DeleteFunc(s.Definitions(), func(def envelope.ActionDefinition) bool {
-		return !s.actions[def.Tool.Name].permits(b.TenantID, b.Agent, b.Actor)
-	})
+	out := []envelope.ActionDefinition{}
+	for _, reg := range s.tools.all() {
+		if reg.permits(b.TenantID, b.Agent, b.Actor) {
+			out = append(out, reg.Engine.Definition())
+		}
+	}
+	return out
 }
 
 // VisibleTo returns the tools that somebody in the tenant could use. A tenant must
 // not learn about the bundles of another one.
 func (s *Service) VisibleTo(tenantID string) []ActionRegistration {
 	var out []ActionRegistration
-	for _, name := range s.order {
-		if reg := s.actions[name]; reg.bundle == nil || reg.bundle.Access.PermitsTenant(tenantID) {
+	for _, reg := range s.tools.all() {
+		if reg.bundle == nil || reg.bundle.Access.PermitsTenant(tenantID) {
 			out = append(out, reg)
 		}
 	}
@@ -227,7 +253,7 @@ type Explanation struct {
 // answer of the downstream replaces it, and nothing about the limits of an action
 // that was refused.
 func (s *Service) Explain(ctx context.Context, it staging.Intent) (Explanation, error) {
-	reg, known := s.actions[it.ToolName]
+	reg, known := s.tools.get(it.ToolName)
 	if known && len(reg.Engine.Limits()) == 0 && reg.Engine.Inspector() == nil && len(ports.UsageKeysOf(it)) == 0 {
 		return Explanation{}, nil
 	}

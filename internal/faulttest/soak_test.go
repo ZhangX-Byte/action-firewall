@@ -6,6 +6,8 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
+	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -23,16 +25,29 @@ func TestSoak(t *testing.T) {
 	}
 	in := newInstall(t, rules{perActor: 60_000, approvalTTL: 20 * time.Second}, "ACTION_FIREWALL_SYNC_WAIT=5s")
 	in.inbox.refuse = func(string, int) bool { return rand.IntN(5) == 0 }
+	// The same tool with other policies, as files and as texts for releases.
+	files, texts := [][]string{in.config}, []string{}
+	for _, r := range []rules{{perActor: 60_000, free: 10_000}, {perActor: 40_000}, {perActor: 60_000, free: 25_000}} {
+		r.approvalTTL = 20 * time.Second
+		in.deploy(r)
+		files = append(files, in.config)
+	}
+	for _, config := range files {
+		texts = append(texts, in.read(filepath.Join(config[1], "refund", "policy.yaml")))
+	}
+	in.config = files[0]
+	before, after := in.present[0], newSecret()
 
 	type server struct {
-		role string
-		link *proxy
-		mu   sync.Mutex
-		now  *process
+		role    string
+		link    *proxy
+		mu      sync.Mutex
+		now     *process
+		secrets []string
 	}
 	var servers []*server
 	for _, role := range []string{"api", "api", "worker", "worker", "worker"} {
-		s := &server{role: role, link: newProxy(t, in.dsn)}
+		s := &server{role: role, link: newProxy(t, in.dsn), secrets: in.present}
 		s.now = in.serve(role, s.link)
 		servers = append(servers, s)
 	}
@@ -56,12 +71,69 @@ func TestSoak(t *testing.T) {
 		})
 	}
 
+	governed := map[string]int{}
+	clients.Go(func() {
+		for ctx.Err() == nil {
+			in.govern(ctx, api, texts, governed)
+			time.Sleep(rand.N(4 * time.Second))
+		}
+	})
+
 	// Only this goroutine starts and stops processes. No fault lasts, so there is
 	// always somebody who can work.
 	did := map[string]int{}
 	points := []string{"COMMIT", "action.evaluated", "approval.granted", "action.claimed", "recheck.allowed", "action.executed",
-		"action.reconciled", "UPDATE outbox_events", "INSERT INTO usage_ledger", "FROM usage_ledger", "UPDATE usage_ledger", "UPDATE usage_ledger"}
+		"action.reconciled", "UPDATE outbox_events", "INSERT INTO usage_ledger", "FROM usage_ledger", "UPDATE usage_ledger", "UPDATE usage_ledger",
+		"FROM policy_heads", "policy.reevaluated", "INSERT INTO policy_activations", "INSERT INTO idempotency_slots", "SET current_action_id"}
+	restart := func(s *server) {
+		s.now.kill()
+		s.link.clear() // or it might not start
+		next := in.serve(s.role, s.link)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.now, s.secrets = next, in.present
+	}
+	// Whoever is killed comes back with the present secrets. Those that were lucky are
+	// replaced before the next step.
+	rotation, started := 0, time.Now()
+	everybody := func() {
+		for _, s := range servers {
+			if !slices.Equal(s.secrets, in.present) {
+				restart(s)
+				did["replaced "+s.role]++
+			}
+		}
+	}
+	rotate := func() {
+		if time.Since(started) < time.Duration(rotation+1)*length/5 {
+			return
+		}
+		switch rotation++; rotation {
+		case 1:
+			in.useSecrets(after, before)
+		case 2:
+			everybody()
+			link := newProxy(t, in.dsn)
+			f := link.add(fault{at: "COMMIT", skip: 20, freeze: true})
+			died := in.rekey(link)
+			happens(t, "a commit of rekey-slots", f.hit)
+			died.kill()
+			eventually(t, time.Minute, "rekey-slots finishes", func() error { // which may lose its connection as well
+				p := in.rekey(servers[0].link)
+				happens(t, "the end of rekey-slots", p.exited)
+				if code := p.cmd.ProcessState.ExitCode(); code != 0 {
+					return fmt.Errorf("exit code %d: %s", code, p.logs)
+				}
+				t.Logf("rekey-slots: %s", p.logs)
+				return nil
+			})
+			in.useSecrets(after, "")
+		case 3:
+			everybody()
+		}
+	}
 	for ctx.Err() == nil {
+		rotate()
 		s := servers[rand.IntN(len(servers))]
 		switch what := rand.IntN(10); {
 		case what < 6:
@@ -72,12 +144,11 @@ func TestSoak(t *testing.T) {
 			s.link.cutAll()
 			did["all connections cut"]++
 		case what < 9:
-			s.now.kill()
-			s.link.clear() // or it might not start
-			next := in.serve(s.role, s.link)
-			s.mu.Lock()
-			s.now = next
-			s.mu.Unlock()
+			if rand.IntN(3) == 0 {
+				in.config = files[rand.IntN(len(files))]
+				did["other files"]++
+			}
+			restart(s)
 			did["killed "+s.role]++
 		case s.role == "worker":
 			if err := suspend(s.now.cmd.Process.Pid); err != nil {
@@ -95,7 +166,13 @@ func TestSoak(t *testing.T) {
 	for _, s := range servers {
 		s.link.clear()
 	}
-	t.Logf("faults: %v", did)
+	t.Logf("faults: %v; policies: %v", did, governed)
+	if rotation < 3 {
+		t.Errorf("only %d steps of the rotation", rotation)
+	}
+	if length >= time.Minute && governed["activated"]+governed["rolled back"]+governed["back to the files"] == 0 {
+		t.Error("no policy has changed")
+	}
 	in.settle(8 * time.Minute)
 	eventually(t, time.Minute, "nothing waits for an approval any more", func() error {
 		if n := in.number(`SELECT COUNT(*) FROM action_intents WHERE state = 'PENDING_APPROVAL'`); n > 0 {
@@ -108,13 +185,79 @@ func TestSoak(t *testing.T) {
 	states := map[string]int{}
 	for _, it := range in.allIntents() {
 		states[fmt.Sprintf("%s %s %s", it.State, it.FailureClass, it.FailureReason)]++
+		// Whoever has refunded an order holds its slot, so no repetition gets as far as the rules.
+		if it.FailureReason == "ALREADY_REFUNDED" || it.FailureReason == "DUPLICATE_REFUND" {
+			t.Errorf("only the rules have stopped %s: %s", it.ActionID, it.FailureReason)
+		}
 	}
+	t.Logf("%d activations, up to %d approval rounds, %d new evaluations", in.number(`SELECT COUNT(*) FROM policy_activations`),
+		in.number(`SELECT COALESCE(MAX(approval_round), 0) FROM action_intents`), in.number(`SELECT COUNT(*) FROM audit_events WHERE event_type = 'policy.reevaluated'`))
 	journal := in.backend.Journal()
 	t.Logf("%d orders, %d requests received, %d applied; actions: %v", orders.Load(), len(journal.Received), len(journal.Applied), states)
 	if in.number(`SELECT COUNT(*) FROM action_intents WHERE state = 'EXPIRED'`) == 0 {
 		t.Error("nothing has expired")
 	}
 	in.verify()
+}
+
+// govern publishes one of the texts, rolls back or returns to the files. Any step may be
+// lost in a fault, and then the rest is not done.
+func (in *install) govern(ctx context.Context, api func() *process, texts []string, did map[string]int) {
+	post := func(who, path string, body map[string]any) (view map[string]any, ok bool) {
+		callCtx, cancel := context.WithTimeout(ctx, 40*time.Second) // a validation may take 30s
+		defer cancel()
+		a, err := request(callCtx, "POST", api().base+releases+path, approverToken(who), "", toJSON(body))
+		if err != nil || a.status/100 != 2 {
+			did["failed"]++
+			return nil, false
+		}
+		view, ok = a.body["release"].(map[string]any)
+		return view, ok
+	}
+	heads, err := in.store.PolicyHeads(ctx, []string{"refund_order"})
+	if err != nil {
+		return
+	}
+	seq := heads[0].Seq
+	switch rand.IntN(4) {
+	case 0:
+		var id string
+		if in.db.QueryRowContext(ctx, `SELECT release_id FROM policy_releases WHERE state = 'RETIRED' ORDER BY RAND() LIMIT 1`).Scan(&id) != nil {
+			return
+		}
+		if _, ok := post("ann", "/refund_order/"+id+"/rollback", map[string]any{"replaces_seq": seq, "reason": "it was better"}); ok {
+			did["rolled back"]++
+		}
+	case 1:
+		if heads[0].ReleaseID == "" {
+			return
+		}
+		p := launch(in.t, "policy use-file", append(os.Environ(), "ACTION_FIREWALL_MYSQL_DSN="+in.dsn), "policy", "use-file", "refund_order", "-reason", "soak")
+		if <-p.exited; p.cmd.ProcessState.ExitCode() == 0 {
+			did["back to the files"]++
+		}
+	default:
+		view, ok := post("ann", "", map[string]any{"tool": "refund_order", "yaml": texts[rand.IntN(len(texts))]})
+		steps := []string{"validate", "approve"}
+		if rand.IntN(2) == 0 {
+			steps = []string{"validate", "shadow", "approve"}
+		}
+		for _, step := range steps {
+			if !ok {
+				return
+			}
+			who, body := "ann", map[string]any{"expected_revision": view["revision"]}
+			if step == "approve" {
+				who, body["acknowledged_report"], body["reason"] = "ben", view["report_hash"], "soak"
+			}
+			view, ok = post(who, fmt.Sprintf("/refund_order/%v/%s", view["release_id"], step), body)
+		}
+		if ok {
+			if _, ok = post("ben", fmt.Sprintf("/refund_order/%v/activate", view["release_id"]), map[string]any{"replaces_seq": seq}); ok {
+				did["activated"]++
+			}
+		}
+	}
 }
 
 // careless submits a refund, repeats whatever fails, and sometimes does not wait
