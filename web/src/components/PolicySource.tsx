@@ -11,7 +11,7 @@ export function PolicySource({ policy, admin }: { policy: ActivePolicy; admin: b
   const published = policy.source === 'console';
   const Icon = published ? Rocket : FileText;
   return (
-    <section aria-label={R.sourceTitle} className="card space-y-2 px-5 py-4 text-sm">
+    <section aria-label={R.sourceTitle} className="card space-y-2 px-4 py-2.5 text-sm">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <h2 className="card-title">{R.sourceTitle}</h2>
         <span className="inline-flex min-w-0 items-center gap-1.5 text-slate-800">
@@ -21,9 +21,8 @@ export function PolicySource({ policy, admin }: { policy: ActivePolicy; admin: b
         {!policy.unavailable && <CopyHash value={policy.policy_version} />}
         {!!policy.seq && <span className="text-slate-500">{fill(R.activation, { n: policy.seq })}</span>}
       </div>
-      {!published && <p className="text-slate-600">{R.fileHint}</p>}
       {policy.unavailable && (
-        <div role="alert" className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 leading-relaxed text-rose-800">
+        <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 leading-relaxed text-rose-800">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <div className="min-w-0 [overflow-wrap:anywhere]">
             <p>{R.unavailable}</p>

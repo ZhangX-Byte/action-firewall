@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // SubmissionsLimit is the limit_name of rows that hold no sums. A submission with

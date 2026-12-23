@@ -11,10 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/lifecycle"
-	"action-firewall/internal/storage/storetest"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/lifecycle"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/storetest"
 	driver "github.com/go-sql-driver/mysql"
 )
 

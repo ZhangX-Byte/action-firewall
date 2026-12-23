@@ -9,10 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 // Three replicas migrate an empty database at once. In the second round one of them

@@ -6,11 +6,11 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

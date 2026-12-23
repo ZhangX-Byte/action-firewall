@@ -10,11 +10,11 @@ import (
 	"slices"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Base names everything besides the policy text that the engine was compiled with, see

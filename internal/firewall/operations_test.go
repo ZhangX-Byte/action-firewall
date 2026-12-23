@@ -1,19 +1,22 @@
 package firewall
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"testing"
 	"time"
 
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/notify"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/notify"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 // countingMeter remembers everything except durations.
@@ -69,7 +72,7 @@ func escalationRig(t *testing.T, store Store) (*fleet, *rig, *countingMeter) {
 // channelOutbox returns the messages to channels that wait for delivery.
 func (r *rig) channelOutbox(t *testing.T) (out []notify.Message, ids []string) {
 	t.Helper()
-	due, err := r.svc.ClaimMessages(t.Context(), 100)
+	due, err := r.svc.ClaimMessages(t.Context(), MessageChannel, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,9 +80,6 @@ func (r *rig) channelOutbox(t *testing.T) (out []notify.Message, ids []string) {
 		var p struct {
 			ChannelID string         `json:"channel_id"`
 			Message   notify.Message `json:"message"`
-		}
-		if m.Kind != MessageChannel {
-			continue
 		}
 		if err := json.Unmarshal(m.Payload, &p); err != nil {
 			t.Fatal(err)
@@ -161,6 +161,81 @@ func testEscalation(t *testing.T, store Store) {
 	}
 	if meter.seen["submitted run_change approve"] != 2 || meter.seen["reviewed run_change approved"] != 2 {
 		t.Errorf("counted: %v", meter.seen)
+	}
+}
+
+// A recheck that asks again starts a round of its own: it is reminded of once more, after the
+// full time, and the message says since when this one waits.
+func TestTheNextRoundIsEscalatedAgain(t *testing.T) {
+	f, r, _ := escalationRig(t, nil)
+	risky := false
+	reg := r.reg()
+	r.svc.tools.remove("run_change")
+	if err := r.svc.RegisterBundle(*reg.bundle, factFunc(func(ctx context.Context, q facts.Query) (facts.Snapshot, error) {
+		snap, err := rigFacts(func() bool { return risky })(ctx, q)
+		snap.ObservedAt = f.now
+		return snap, err
+	}), reg.Executor, nil); err != nil {
+		t.Fatal(err)
+	}
+	r.submit(t, "db1", "500")
+	f.now = f.now.Add(11 * time.Minute)
+	r.sweep(t)
+	if _, channels := r.channelOutbox(t); len(channels) != 2 {
+		t.Fatalf("the first round: %v", channels)
+	}
+	for _, route := range []string{"ops", "risk"} {
+		if err := r.approve(t, "act_db1", route, "bob"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	risky = true
+	r.work(t)
+	it := r.intent(t, "act_db1")
+	if it.State != staging.PendingApproval || it.ApprovalRound != 2 || it.EscalatedAt != nil || it.RoundStartedAt == nil || !it.RoundStartedAt.After(it.CreatedAt) {
+		t.Fatalf("the second round: %+v", it)
+	}
+	f.now = f.now.Add(9 * time.Minute)
+	r.sweep(t)
+	if n := len(r.events("approval.escalated")); n != 1 {
+		t.Errorf("%d reminders before the second round has waited", n)
+	}
+	f.now = f.now.Add(2 * time.Minute)
+	r.sweep(t)
+	r.sweep(t)
+	events := r.events("approval.escalated")
+	if len(events) != 2 || fmt.Sprint(events[1].Details["round"]) != "2" || events[1].Details["waiting_since"] != it.RoundStartedAt.UTC().Format(time.RFC3339) {
+		t.Fatalf("events = %+v", events)
+	}
+	msgs, _ := r.channelOutbox(t)
+	reminders := 0
+	for _, m := range msgs {
+		// The question of the second round, and the first reminders, which nobody has delivered.
+		if m.WaitingSince == nil || m.WaitingSince.Equal(it.CreatedAt) {
+			continue
+		}
+		reminders++
+		if !m.WaitingSince.Equal(*it.RoundStartedAt) || !slices.Contains(m.ApprovalRoutes, "security") {
+			t.Errorf("message = %+v", m)
+		}
+	}
+	if reminders != 2 {
+		t.Errorf("%d reminders in the second round, want one for each channel", reminders)
+	}
+}
+
+// The store takes no such grant, but the requester may have become a part of one that is there:
+// the recheck counts it only if neither of its people is the requester.
+func TestLentGrantsOfTheRequesterDoNotStand(t *testing.T) {
+	it := staging.Intent{ActorID: "alice", SubjectID: "customer_7"}
+	grants := []staging.ApprovalGrant{{RouteID: "a", ApprovedBy: "carol", OnBehalfOf: "Alice "}, {RouteID: "b", ApprovedBy: "alice", OnBehalfOf: "bob"},
+		{RouteID: "c", ApprovedBy: "carol", OnBehalfOf: "customer_7"}, {RouteID: "d", ApprovedBy: "carol", OnBehalfOf: "bob"}, {RouteID: "e", ApprovedBy: "alice"}}
+	var routes []string
+	for _, g := range (ActionRegistration{}).standing(it, grants) {
+		routes = append(routes, g.RouteID)
+	}
+	if !slices.Equal(routes, []string{"d", "e"}) {
+		t.Errorf("%v count", routes)
 	}
 }
 

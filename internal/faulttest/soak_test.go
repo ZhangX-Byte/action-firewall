@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
 )
 
 // TestSoak breaks everything at random for the time in ACTION_FIREWALL_SOAK, for
@@ -24,7 +24,8 @@ func TestSoak(t *testing.T) {
 		t.Skip("ACTION_FIREWALL_SOAK is not set to a duration such as 3m")
 	}
 	in := newInstall(t, rules{perActor: 60_000, approvalTTL: 20 * time.Second}, "ACTION_FIREWALL_SYNC_WAIT=5s")
-	in.inbox.refuse = func(string, int) bool { return rand.IntN(5) == 0 }
+	// Not more often: the pause after the seventh time is longer than this test waits at the end.
+	in.inbox.refuse = func(_ string, times int) bool { return times <= 3 && rand.IntN(5) == 0 }
 	// The same tool with other policies, as files and as texts for releases.
 	files, texts := [][]string{in.config}, []string{}
 	for _, r := range []rules{{perActor: 60_000, free: 10_000}, {perActor: 40_000}, {perActor: 60_000, free: 25_000}} {

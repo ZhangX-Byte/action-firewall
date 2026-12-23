@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/storage/memory"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 

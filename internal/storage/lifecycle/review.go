@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 func (a Actions) GrantApproval(ctx context.Context, in ports.GrantInput) (ports.ApproveResult, error) {

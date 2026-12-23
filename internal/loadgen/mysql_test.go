@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 
 	driver "github.com/go-sql-driver/mysql"
 )

@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // ListIntentsFilter filters paginated intent queries for the console API.

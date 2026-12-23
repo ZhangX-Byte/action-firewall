@@ -37,12 +37,15 @@ main() {
     return 0
   fi
 
-  [ ! -L "$target" ] && [ -f "$target" ] && [ -x "$target" ] ||
+  if [ -L "$target" ] || [ ! -f "$target" ] || [ ! -x "$target" ]; then
     err "Refusing to remove $target. Expected a regular executable, not a symlink."
+  fi
 
   # Check the Go build info without executing the file or requiring Go.
-  marker="$(printf 'path\taction-firewall/cmd/action-firewall$')"
-  LC_ALL=C grep -aq "$marker" "$target" ||
+  # Releases before v1.0.0 have the module path without the host.
+  old="$(printf 'path\taction-firewall/cmd/action-firewall$')"
+  new="$(printf 'path\tgithub.com/ZhangX-Byte/action-firewall/cmd/action-firewall$')"
+  LC_ALL=C grep -aq -e "$old" -e "$new" "$target" ||
     err "Cannot identify $target as Action Firewall. No files removed."
 
   rm -f "$target" || err "Could not remove $target. Check the directory permissions."

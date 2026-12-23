@@ -41,14 +41,14 @@ function LimitCard({ use }: { use: LimitUse }) {
   const C = t.checks;
   const figures: [string, string][] = [[C.before, amount(use.before)], [C.amount, '+ ' + amount(use.amount)], [C.together, '= ' + together(use)]];
   return (
-    <li className="rounded-md border border-border bg-white p-3 text-sm">
+    <li className="rounded-xl border border-border bg-white p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <code className="font-mono font-semibold text-slate-900 [overflow-wrap:anywhere]">{use.name}</code>
-        <span className={`rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${LIMIT_STATES[use.state] || 'bg-slate-100 text-slate-700 ring-slate-200'}`}>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${LIMIT_STATES[use.state] || 'bg-slate-100 text-slate-700 ring-slate-200'}`}>
           {word(C.states, use.state)}
         </span>
       </div>
-      <dl className="mt-2 grid grid-cols-3 gap-2 rounded-md bg-slate-50 px-3 py-2">
+      <dl className="mt-2 grid grid-cols-3 gap-2 rounded-xl bg-slate-50 px-3 py-2">
         {figures.map(([label, value]) => (
           <div key={label} className="flex min-w-0 flex-col">
             <dt className="text-xs text-slate-500">{label}</dt>
@@ -76,7 +76,7 @@ function InspectionCard({ report }: { report: Inspection }) {
   const C = t.checks;
   const kind = (C.kinds as Record<string, string>)[report.statement];
   return (
-    <div className="rounded-md border border-border bg-white p-3 text-sm">
+    <div className="rounded-xl border border-border bg-white p-3 text-sm">
       <p className="text-slate-900">
         <code className="mr-2 font-mono font-semibold">{report.statement.replaceAll('_', ' ')}</code>{kind}
       </p>
@@ -107,7 +107,7 @@ export function ActionChecks({ detail, className = '' }: { detail: IntentDetailR
   const { limits = [], inspection } = detail;
   if (!limits.length && !inspection) return null;
   return (
-    <div className={`space-y-4 ${className}`}>
+    <div className={`space-y-3 ${className}`}>
       {limits.length > 0 && (
         <section>
           <h3 className={HEADING}>{C.limitsTitle}</h3>

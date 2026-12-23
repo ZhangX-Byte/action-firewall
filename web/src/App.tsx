@@ -1,11 +1,13 @@
-import { ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth } from './AuthContext';
 import { DemoProvider } from './DemoContext';
 import { I18nProvider, LangToggle, useI18n } from './i18n';
 import { isLive } from './live';
+import { Art } from './components/art';
 import { Layout } from './components/Layout';
+import { Note } from './components/ui';
+import { useWords } from './i18n/words';
 import { Audit } from './pages/Audit';
 import { Delegations } from './pages/Delegations';
 import { Inbox } from './pages/Inbox';
@@ -16,67 +18,52 @@ import { Policies } from './pages/Policies';
 function LoginScreen() {
   const { login, loading, error } = useAuth();
   const { t } = useI18n();
+  const { ui } = useWords();
   const [input, setInput] = useState('');
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-canvas px-4">
-      <div className="w-full max-w-sm rounded-xl border border-border bg-white p-6 shadow-sm">
-        <div className="flex items-start justify-between gap-2">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white shrink-0">
-              <ShieldCheck className="h-4 w-4" />
-            </div>
-            <div>
-              <h1 className="text-base font-semibold text-slate-900">{t.common.brand}</h1>
-              <p className="text-sm text-slate-500">{t.common.consoleSubtitle} · v1.0.0</p>
-            </div>
-          </div>
+    <main className="grid min-h-screen lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
+      <div className="relative hidden overflow-hidden bg-canvas lg:block">
+        <Art name="login" className="absolute inset-0 h-full w-full !object-cover object-[50%_72%] !mix-blend-normal" />
+      </div>
+      <div className="flex min-w-0 flex-col bg-white px-6 py-6 sm:px-12 xl:px-20">
+        <div className="flex items-center justify-between gap-3">
+          <span className="flex items-center gap-2.5 text-lg font-extrabold text-slate-900"><Art name="gate" className="h-11 w-11" />{t.common.brand}</span>
           <LangToggle />
         </div>
-
         <form
           onSubmit={(e) => {
             e.preventDefault();
             void login(input).catch(() => {});
           }}
-          className="mt-6 space-y-3"
+          className="my-auto w-full max-w-[34rem] space-y-6 py-10"
         >
           <div>
-            <label htmlFor="bearer" className="block text-sm font-medium text-slate-700">
-              {t.login.tokenLabel}
-            </label>
+            {/* A line may end after a comma, not within a phrase. */}
+            <h1 className="text-3xl font-black text-slate-900 xl:text-4xl">{ui.welcome.split(/(?<=[，、])/).map((part) => <span key={part} className="inline-block">{part}</span>)}</h1>
+          </div>
+          <div>
+            <label htmlFor="bearer" className="label">{t.login.tokenLabel}</label>
             <input
               id="bearer"
               type="password"
+              autoComplete="off"
+              autoFocus
               value={input}
               onChange={(e) => setInput(e.target.value)}
               placeholder={t.login.tokenPlaceholder}
-              className="mt-1 w-full rounded-md border border-border px-3 py-2 font-mono text-sm text-slate-900 focus:border-slate-500 focus:outline-none"
+              className="input !py-3.5 text-base"
             />
           </div>
-
-          {error && (
-            <div className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-sm text-rose-700">
-              {error}
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full rounded-md bg-accent-600 px-3 py-2 text-sm font-medium text-white hover:bg-accent-700 disabled:opacity-50"
-          >
+          {error && <Note kind="err">{error}</Note>}
+          <button type="submit" disabled={loading} className="btn-primary w-full !py-3.5 text-lg">
             {loading ? t.login.verifying : t.login.signIn}
           </button>
+          <p className="text-slate-500">{t.login.tokenNotice}</p>
         </form>
-
-        <div className="mt-4 border-t border-border pt-4">
-          <p className="mt-2 text-center text-xs text-slate-400">
-            {t.login.tokenNotice}
-          </p>
-        </div>
+        <p className="text-xs text-slate-500">{t.common.consoleSubtitle} · v1.0.0</p>
       </div>
-    </div>
+    </main>
   );
 }
 
@@ -86,7 +73,7 @@ function AppRoutes() {
 
   if (loading && !meta) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-canvas text-sm text-slate-500">
+      <div className="flex min-h-screen items-center justify-center text-sm text-slate-600">
         {t.common.connecting}
       </div>
     );

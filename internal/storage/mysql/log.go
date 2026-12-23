@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 // ListAttempts returns the attempts of an action, oldest first.

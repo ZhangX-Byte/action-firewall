@@ -6,23 +6,24 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/memory"
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 func quiet(t *testing.T) {
@@ -56,6 +57,8 @@ type fakeEngine struct {
 	claimErr                              error
 	work                                  func(staging.Intent)
 	actions, messages                     chan struct{}
+	outbox                                []ports.OutboxEvent
+	deliver                               func(ports.OutboxEvent)
 }
 
 func newFake(items int) *fakeEngine {
@@ -101,11 +104,25 @@ func (e *fakeEngine) ClaimReconciliations(context.Context, int) ([]ports.Reconci
 	return nil, nil
 }
 func (e *fakeEngine) Reconcile(context.Context, ports.Reconciliation) error { return nil }
-func (e *fakeEngine) ClaimMessages(context.Context, int) ([]ports.OutboxEvent, error) {
-	return nil, nil
+func (e *fakeEngine) ClaimMessages(_ context.Context, kind string, limit int) (out []ports.OutboxEvent, _ error) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.outbox = slices.DeleteFunc(e.outbox, func(m ports.OutboxEvent) bool {
+		take := m.Kind == kind && len(out) < limit
+		if take {
+			out = append(out, m)
+		}
+		return take
+	})
+	return out, nil
 }
-func (e *fakeEngine) Deliver(context.Context, ports.OutboxEvent) error { return nil }
-func (e *fakeEngine) Sweep(context.Context)                            { e.mu.Lock(); e.sweeps++; e.mu.Unlock() }
+func (e *fakeEngine) Deliver(_ context.Context, m ports.OutboxEvent) error {
+	if e.deliver != nil {
+		e.deliver(m)
+	}
+	return nil
+}
+func (e *fakeEngine) Sweep(context.Context) { e.mu.Lock(); e.sweeps++; e.mu.Unlock() }
 func (e *fakeEngine) Reevaluate(ctx context.Context) {
 	e.mu.Lock()
 	e.rounds++
@@ -235,6 +252,74 @@ func TestReevaluationsDoNotHoldUpSweeps(t *testing.T) {
 			t.Errorf("%d rounds and %d sweeps after a panic", e.rounds, e.sweeps)
 		}
 	})
+}
+
+// People learn that an action waits for them, whatever becomes of the other messages. If a
+// receiver of results, a chat or the store of anchors hangs, the action would expire unseen.
+func TestAHangingReceiverHoldsUpOnlyItsOwnKind(t *testing.T) {
+	kinds := []string{firewall.MessageApproval, firewall.MessageResult, firewall.MessageChannel, "anchor"}
+	for _, hanging := range kinds {
+		t.Run(hanging, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				e := newFake(0)
+				for range 200 {
+					e.outbox = append(e.outbox, ports.OutboxEvent{Kind: hanging})
+				}
+				var mu sync.Mutex
+				arrived := map[string]time.Time{}
+				busy, most := 0, 0
+				e.deliver = func(m ports.OutboxEvent) {
+					mu.Lock()
+					arrived[m.Kind] = time.Now()
+					if m.Kind != hanging {
+						mu.Unlock()
+						return
+					}
+					busy++
+					most = max(most, busy)
+					mu.Unlock()
+					time.Sleep(15 * time.Second) // until the timeout of a delivery
+					mu.Lock()
+					busy--
+					mu.Unlock()
+				}
+				stop := start(t, Config{Engine: e, Deliver: map[string]func(context.Context, ports.OutboxEvent) error{"anchor": e.Deliver}})
+				defer stop()
+				time.Sleep(40 * time.Second)
+				for _, wake := range []bool{false, true} {
+					added := time.Now()
+					e.mu.Lock()
+					for _, kind := range append(kinds, "of a later version") {
+						if kind != hanging {
+							e.outbox = append(e.outbox, ports.OutboxEvent{Kind: kind})
+						}
+					}
+					e.mu.Unlock()
+					longest := defaultPoll
+					if wake {
+						e.messages <- struct{}{}
+						longest = 0
+					}
+					time.Sleep(longest)
+					synctest.Wait()
+					mu.Lock()
+					for _, kind := range kinds {
+						if took := arrived[kind].Sub(added); kind != hanging && (took < 0 || took > longest) {
+							t.Errorf("a message of the kind %s was not delivered within %s (signal: %v)", kind, longest, wake)
+						}
+					}
+					if _, sent := arrived["of a later version"]; sent {
+						t.Error("an unknown message was taken from the process that knows it")
+					}
+					mu.Unlock()
+					time.Sleep(time.Second + time.Millisecond)
+				}
+				if most != deliverConcurrency {
+					t.Errorf("%d deliveries at once, want %d", most, deliverConcurrency)
+				}
+			})
+		})
+	}
 }
 
 func TestConfig(t *testing.T) {

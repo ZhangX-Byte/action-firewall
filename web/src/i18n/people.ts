@@ -22,7 +22,7 @@ const en = {
   },
   picker: { choose: 'Please choose', type: 'Name as the person signs in', hint: 'Not everybody is in the list. Write the name exactly as in the sign-in, with capital and small letters.', none: 'Nobody else can be chosen.' },
   delegations: {
-    nav: 'Delegations', title: 'Delegations', subtitle: 'Let somebody else approve for you while you are away.',
+    nav: 'Delegations', title: 'Delegations',
     given: 'You let others decide', received: 'You decide for others', all: 'Everybody in this tenant', showAll: 'Show those of everybody',
     noneGiven: 'You have not asked anybody to stand in for you.', noneReceived: 'Nobody has asked you to stand in.', noneAll: 'There are no delegations.',
     newTitle: 'Ask somebody to stand in for you', route: 'What they may approve', person: 'Who', until: 'Until', reason: 'Reason', reasonPlaceholder: 'e.g. on holiday',
@@ -73,7 +73,7 @@ const zh: PeopleTexts = {
   },
   picker: { choose: '请选择', type: '对方登录时使用的名字', hint: '列表并不包含所有人。请按对方登录时的名字填写，注意大小写。', none: '没有其他人可选。' },
   delegations: {
-    nav: '代理审批', title: '代理审批', subtitle: '你不在时，可以让别人替你审批。',
+    nav: '代理审批', title: '代理审批',
     given: '别人替我审批', received: '我替别人审批', all: '本租户的全部代理', showAll: '显示所有人的代理',
     noneGiven: '你还没有委托任何人。', noneReceived: '目前没有人委托你。', noneAll: '没有代理记录。',
     newTitle: '委托别人替我审批', route: '可审批的事项', person: '委托给', until: '截止时间', reason: '原因', reasonPlaceholder: '例如：休假',
@@ -122,7 +122,7 @@ const ja: PeopleTexts = {
   },
   picker: { choose: '選んでください', type: '相手がサインインに使う名前', hint: '一覧に全員は含まれていません。サインイン時と同じ名前を、大文字と小文字も含めて正確に入力してください。', none: '選べる人がいません。' },
   delegations: {
-    nav: '代理承認', title: '代理承認', subtitle: '不在の間、他の人に承認を任せられます。',
+    nav: '代理承認', title: '代理承認',
     given: '自分の代理人', received: '自分が代理するもの', all: 'このテナントのすべて', showAll: '全員の分を表示',
     noneGiven: 'まだ誰にも代理を頼んでいません。', noneReceived: '代理を頼まれていません。', noneAll: '代理はありません。',
     newTitle: '代理を頼む', route: '任せる承認', person: '相手', until: '終了日時', reason: '理由', reasonPlaceholder: '例：休暇',
@@ -171,7 +171,7 @@ const ko: PeopleTexts = {
   },
   picker: { choose: '선택하세요', type: '상대가 로그인할 때 쓰는 이름', hint: '목록에 모든 사람이 있지는 않습니다. 로그인할 때의 이름을 대소문자까지 정확히 입력하세요.', none: '선택할 수 있는 사람이 없습니다.' },
   delegations: {
-    nav: '대리 승인', title: '대리 승인', subtitle: '자리를 비운 동안 다른 사람이 대신 승인하게 합니다.',
+    nav: '대리 승인', title: '대리 승인',
     given: '나를 대신하는 사람', received: '내가 대신하는 승인', all: '이 테넌트 전체', showAll: '모든 사람의 대리 표시',
     noneGiven: '아직 아무에게도 대리를 맡기지 않았습니다.', noneReceived: '대리를 부탁받지 않았습니다.', noneAll: '대리가 없습니다.',
     newTitle: '대리 맡기기', route: '맡길 승인', person: '맡길 사람', until: '종료 시각', reason: '사유', reasonPlaceholder: '예: 휴가',

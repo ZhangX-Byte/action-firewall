@@ -16,9 +16,9 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Harness is an empty store under test.
@@ -168,6 +168,21 @@ type fixture struct {
 }
 
 func (f fixture) at(d time.Duration) fixture { f.now = f.now.Add(d); return f }
+
+// messages claims the due messages of all kinds.
+func (f fixture) messages(now time.Time, lease time.Duration, limit int) (all []ports.OutboxEvent) {
+	f.Helper()
+	for _, kind := range []string{"approval", "result", "channel", "anchor", "x"} {
+		got := must(f.s.ClaimOutbox(f.ctx, kind, now, lease, limit))(f.T)
+		for _, m := range got {
+			if m.Kind != kind {
+				f.Errorf("a claim of the kind %q returned %+v", kind, m)
+			}
+		}
+		all = append(all, got...)
+	}
+	return all
+}
 
 // note is the smallest valid effect of a change.
 func note(after staging.Intent) (ports.Effects, error) {
@@ -874,7 +889,7 @@ func testFailedEffectsLeaveNoTrace(f fixture) {
 		}
 		f.drain()
 	}
-	if left := must(f.s.ClaimOutbox(f.ctx, f.now, time.Minute, 100))(f.T); len(left) != 0 {
+	if left := f.messages(f.now, time.Minute, 100); len(left) != 0 {
 		f.Errorf("%d messages of failed changes were kept", len(left))
 	}
 }
@@ -1597,6 +1612,23 @@ func testReconciliationDefers(f fixture) {
 	if !f.slotHeld(it) {
 		f.Error("an exhausted action released its slot")
 	}
+
+	// A claimer that could ask nobody has used up nothing, however often that happens.
+	other := f.unknown()
+	for i := range ports.MaxReconcileQueries + 2 {
+		at := f.at(time.Duration(i+1) * time.Hour)
+		claimed := must(f.s.ClaimReconciliations(f.ctx, ports.ReconcileClaim{Lease: time.Minute, Limit: 10, Now: at.now}))(f.T)
+		if len(claimed) != 1 || claimed[0].Intent.ReconcileCount != 1 {
+			f.Fatalf("claim %d = %+v", i, claimed)
+		}
+		it := must(f.s.DeferReconciliation(f.ctx, ports.DeferInput{Ref: ports.RefOf(claimed[0].Intent), NextRunAt: at.now.Add(time.Hour), Unasked: true, Now: at.now, Effects: note}))(f.T)
+		if it.ReconcileCount != 0 || it.State != staging.Unknown || !sameTime(it.NextRunAt, at.now.Add(time.Hour)) || it.ActionID != other.ActionID {
+			f.Fatalf("deferred without a query = %s", show(it))
+		}
+	}
+	if a := f.attempt(other); a.QueryCount != 0 {
+		f.Errorf("%d queries that nobody made", a.QueryCount)
+	}
 }
 
 func testManualResolution(f fixture) {
@@ -1878,7 +1910,7 @@ func testOutboxDelivery(f fixture) {
 	)
 	claim := func(now time.Time) []ports.OutboxEvent {
 		f.Helper()
-		return must(f.s.ClaimOutbox(f.ctx, now, 30*time.Second, 10))(f.T)
+		return f.messages(now, 30*time.Second, 10)
 	}
 	got := claim(f.now)
 	if len(got) != 1 || got[0].ID == "" || got[0].TenantID != it.TenantID || got[0].ActionID != it.ActionID || got[0].Kind != "approval" ||
@@ -1910,7 +1942,7 @@ func testOutboxFailures(f fixture) {
 	it := f.post(ports.OutboxMessage{ID: "evt_1", Kind: "result", Payload: json.RawMessage(`{}`)})
 	claim := func(now time.Time) []ports.OutboxEvent {
 		f.Helper()
-		return must(f.s.ClaimOutbox(f.ctx, now, 30*time.Second, 10))(f.T)
+		return f.messages(now, 30*time.Second, 10)
 	}
 	claim(f.now)
 	failure := ports.DeliveryFailure{EventID: "evt_1", Attempts: 1, Error: "Bearer abcdefghijkl refused " + strings.Repeat("审", 600)}
@@ -1965,7 +1997,7 @@ func testConcurrentOutboxClaims(f fixture) {
 	claims := map[string]int{}
 	parallel(4, func(int) {
 		for range maxPolls {
-			got, err := f.s.ClaimOutbox(f.ctx, f.now, time.Minute, 3)
+			got, err := f.s.ClaimOutbox(f.ctx, "result", f.now, time.Minute, 3)
 			if err != nil {
 				f.Error(err)
 				return

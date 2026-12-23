@@ -331,7 +331,8 @@ outside of the database: without it, somebody who can write to the whole databas
 - `internal/notify`: physically isolated informational notification dispatcher
   (`generic` + HMAC, `feishu`, `slack`, `dingtalk`, `wecom`) with a 3s
   timeout, redirect blocking, Shadow Mode suppression, and strict
-  redaction (never receives plaintext approval tokens).
+  redaction (never receives plaintext approval tokens). In a chat the texts of a caller
+  are one line without markup; a `generic` receiver gets them as they are.
 
 The customer-service refund demonstration lives under
 `examples/refund-demo/` and `policies/refund.yaml`.
@@ -396,9 +397,11 @@ go test -v -count=1 ./internal/storage/mysql ./examples/refund-demo
 
 `internal/faulttest` starts real processes, kills and suspends them, cuts their
 connections to MySQL and then checks that nothing was sent twice. The soak test does so
-at random for as long as you like:
+at random for as long as you like. Both create triggers and look at the locks of the server,
+so use the root account of a server that is only for tests. On a computer with few cores they
+need more than the 10 minutes that `go test` allows by default:
 
 ```sh
-go test -count=1 ./internal/faulttest
-ACTION_FIREWALL_SOAK=3m go test -count=1 -run TestSoak ./internal/faulttest
+go test -count=1 -timeout 40m ./internal/faulttest
+ACTION_FIREWALL_SOAK=3m go test -count=1 -timeout 40m -run TestSoak ./internal/faulttest
 ```

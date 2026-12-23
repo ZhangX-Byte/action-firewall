@@ -60,7 +60,9 @@ into it then and logs an error, because the old lines are evidence. Give it a ne
 ## Verify
 
 Once a day a worker checks what has changed since the last check, and all anchors. The result is in the
-metrics and in the log. By hand:
+metrics and in the log. It reads each event in the first check after its hour was closed, and after that **about once a
+month**. If somebody changes an event later and leaves its hash as it was, it can take that long until
+it is found. A check by hand reads everything at once. So do it regularly, for example every week:
 
 ```sh
 action-firewall audit verify                                   # all chains and all anchors
@@ -73,7 +75,7 @@ It needs `ACTION_FIREWALL_MYSQL_DSN` and only reads.
 | Exit code | Meaning |
 | --- | --- |
 | 0 | Everything that was checked fits |
-| 1 | Something is missing, cut or changed. Each finding is a line with its hour, tenant and action |
+| 1 | Something is missing, cut or changed. Each finding is a line with the tenant and the action, and with the hour of the anchor or the number of the event |
 | 2 | It could not check. That is no proof of anything |
 
 **Do the comparison with the copy from another machine** and with an account that can only read. Whoever
@@ -82,7 +84,11 @@ controls the gateway host also controls the program that says "ok".
 ## If something is wrong
 
 1. Do not repair anything, and do not restore over it. Make a copy of the database first.
-2. Look at the hour of the first finding. It is the latest time at which everything was still in place.
+2. Narrow down the time. The events of an anchor were there when it was closed, 10 minutes after the end
+   of its hour. So it happened **after** the hour of a finding, and if a chain has several, after the last of them. It
+   happened before the first daily check that found it. A changed event (`edited_payload`) has no hour
+   in the finding: see `occurred_at` of that event, and remember that the daily check reads it only once a
+   month. Once it has found one, it stays there: check the rest by hand.
 3. Ask who could write to the database at that time: accounts, backups, a restore, a manual correction.
    A restore from a backup without a new anchor directory looks exactly like manipulation.
 4. Compare with the JSONL copy of the audit log, if you ship one, and with the records of the

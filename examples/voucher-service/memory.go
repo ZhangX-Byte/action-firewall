@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"sync"
 
-	"action-firewall/sdk"
+	"github.com/ZhangX-Byte/action-firewall/sdk"
 )
 
 // memoryStore is for trying the service and for tests.

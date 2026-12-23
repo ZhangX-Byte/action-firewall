@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const (
@@ -605,5 +605,15 @@ func TestEscalation(t *testing.T) {
 	}
 	if e := bundles[0].Escalation; e.After != 15*time.Minute || !slices.Equal(e.Notify, []string{"ops-room", "managers"}) {
 		t.Errorf("escalation = %+v", e)
+	}
+	// Reminders decide nothing: neither waiting actions nor releases become outdated by them.
+	plain, err := Load(full().write(t), options())
+	if err != nil {
+		t.Fatal(err)
+	}
+	with, without := bundles[0].Engine, plain[0].Engine
+	base, err := with.Base()
+	if other, otherErr := without.Base(); with.Version() != without.Version() || base != other || err != nil || otherErr != nil {
+		t.Errorf("version %s and base %s, without reminders %s and %s, %v, %v", with.Version(), base, without.Version(), other, err, otherErr)
 	}
 }

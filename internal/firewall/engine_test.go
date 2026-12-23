@@ -12,14 +12,14 @@ import (
 	"testing/synctest"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
 )
 
 func queuedMode(c *Config) { c.Queued, c.SyncWait = true, -1 }
@@ -140,8 +140,18 @@ func TestPermitsAreCheckedAgainBeforeExecution(t *testing.T) {
 		}, staging.Expired, ports.ReasonExecutionWindowExpired},
 		"executor removed": {func(t *testing.T, r *rig, _ *bool, _ executor.Executor) { r.usePolicy(t, rigPolicy, nil, nil) },
 			staging.Rejected, "EXECUTOR_UNAVAILABLE"},
-		"shadow mode":  {func(_ *testing.T, r *rig, _ *bool, _ executor.Executor) { r.svc.shadowMode = true }, staging.Rejected, "SHADOW_ALLOW"},
-		"tool removed": {func(_ *testing.T, r *rig, _ *bool, _ executor.Executor) { r.svc.tools.remove("run_change") }, staging.Quarantined, "RECHECK_UNKNOWN_TOOL"},
+		"shadow mode": {func(_ *testing.T, r *rig, _ *bool, _ executor.Executor) { r.svc.shadowMode = true }, staging.Rejected, "SHADOW_ALLOW"},
+		"tool removed": {func(t *testing.T, r *rig, _ *bool, _ executor.Executor) {
+			r.svc.tools.remove("run_change")
+			r.work(t) // others may have it
+			var later time.Duration
+			r.svc.now = func() time.Time { return time.Now().Add(later) }
+			for ; later < deadAfter; later += PolicyPoll {
+				if err := r.svc.refreshPolicies(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, staging.Quarantined, "RECHECK_UNKNOWN_TOOL"},
 		"slot lost": {func(_ *testing.T, r *rig, _ *bool, _ executor.Executor) {
 			r.store.hook = func(method string, _ int, _ bool) error {
 				if method == "BeginExecution" {
@@ -626,9 +636,13 @@ func (f *fakeSender) Send(_ context.Context, eventID string, body []byte) error 
 
 func (r *rig) deliver(t *testing.T) int {
 	t.Helper()
-	due, err := r.svc.ClaimMessages(t.Context(), 10)
-	if err != nil {
-		t.Fatal(err)
+	var due []ports.OutboxEvent
+	for _, kind := range []string{MessageApproval, MessageResult, MessageChannel} {
+		got, err := r.svc.ClaimMessages(t.Context(), kind, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		due = append(due, got...)
 	}
 	for _, m := range due {
 		if strings.Contains(string(m.Payload), "eyJ") {

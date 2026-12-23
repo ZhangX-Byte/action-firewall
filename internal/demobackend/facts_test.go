@@ -6,9 +6,9 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 func (r *rig) facts(protocol string, q facts.Query) (facts.Snapshot, error) {

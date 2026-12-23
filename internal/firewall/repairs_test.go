@@ -12,11 +12,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	"action-firewall/internal/facts"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
 )
 
 // docs/operations/rotate-secrets.md, Going back: the old secret becomes the new one. When
@@ -473,7 +473,7 @@ func TestADeadChannelMessageNamesNoKey(t *testing.T) {
 	r := newRig(t, execFunc(succeed), nil, func(c *Config) { queuedMode(c); c.ResultWebhook, c.WebhookKeys = &fakeSender{}, secret })
 	r.submit(t, "db1", "10")
 	r.work(t)
-	due, err := r.svc.ClaimMessages(t.Context(), 1)
+	due, err := r.svc.ClaimMessages(t.Context(), MessageResult, 1)
 	if err != nil || len(due) != 1 {
 		t.Fatal(len(due), err)
 	}

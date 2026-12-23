@@ -14,8 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
 )
 
 func main() {

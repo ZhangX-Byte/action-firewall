@@ -12,9 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 var credSecret = []byte("01234567890123456789012345678901")

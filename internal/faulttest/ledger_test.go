@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 func (in *install) wantSums(what string, by int, want usageSums) {

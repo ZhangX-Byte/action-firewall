@@ -32,10 +32,12 @@ x-gateway-environment: &gateway-environment
   ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS: ${ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS:-}
   ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS: ${ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS:-}
   ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS: ${ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS:-}
+  # Only after a restore, see docs/operations/backup-restore.md
+  ACTION_FIREWALL_ASK_FIRST: ${ACTION_FIREWALL_ASK_FIRST:-}
   ACTION_FIREWALL_CALLER_TOKENS: ${ACTION_FIREWALL_CALLER_TOKENS:-}
   ACTION_FIREWALL_APPROVER_TOKENS: ${ACTION_FIREWALL_APPROVER_TOKENS:-}
   ACTION_FIREWALL_ALLOWED_ORIGIN: ${ACTION_FIREWALL_ALLOWED_ORIGIN:-}
-  # The next two are a file and a directory of this host; the volumes below bring them in.
+  # The next two are a file and a directory of this host, which have to exist; the volumes below bring them in.
   ACTION_FIREWALL_OIDC_CONFIG: ${ACTION_FIREWALL_OIDC_CONFIG:+/app/oidc.yaml}
   ACTION_FIREWALL_ANCHOR_DIR: ${ACTION_FIREWALL_ANCHOR_DIR:+/app/anchors}
   ACTION_FIREWALL_ANCHOR_WEBHOOK_URL: ${ACTION_FIREWALL_ANCHOR_WEBHOOK_URL:-}
@@ -63,15 +65,23 @@ x-gateway: &gateway
       condition: service_healthy
   volumes:
     - audit_data:/app/data
+    # What is not there is an error. Docker would create an empty directory instead and hide,
+    # for example, that the mount for the anchors is missing.
     - type: bind
       source: ${ACTION_FIREWALL_ACTIONS_DIR:-./examples/actions}
       target: /app/actions
       read_only: true
+      bind: &existing
+        create_host_path: false
     - type: bind
       source: ${ACTION_FIREWALL_OIDC_CONFIG:-./.env.example} # only a placeholder that exists
       target: /app/oidc.yaml
       read_only: true
-    - ${ACTION_FIREWALL_ANCHOR_DIR:-anchor_data}:/app/anchors
+      bind: *existing
+    - type: bind
+      source: ${ACTION_FIREWALL_ANCHOR_DIR:-./.env.example} # the same
+      target: /app/anchors
+      bind: *existing
   healthcheck:
     test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
     interval: 5s
@@ -116,6 +126,8 @@ services:
     build: .
     command: ["migrate"]
     restart: "no"
+    healthcheck:
+      disable: true # the one of the image is for serve
     depends_on:
       mysql:
         condition: service_healthy
@@ -144,4 +156,3 @@ services:
 volumes:
   mysql_data:
   audit_data:
-  anchor_data: # unused if ACTION_FIREWALL_ANCHOR_DIR is set, and empty if not

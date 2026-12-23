@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const (
@@ -20,6 +20,12 @@ const (
 
 	// queryEvidence precedes the attempt id in the evidence of an answered query.
 	queryEvidence = "query:"
+
+	// queryGrace is how long after an execution a process that cannot ask leaves that to
+	// others. While processes are replaced, the older ones do not know a new query endpoint.
+	queryGrace = 10 * time.Minute
+	// maxUnasked is the longest wait of an action about which nobody could be asked.
+	maxUnasked = time.Hour
 )
 
 // ClaimReconciliations takes up to limit actions with an unknown result that are
@@ -36,15 +42,24 @@ func (s *Service) Reconcile(ctx context.Context, r ports.Reconciliation) error {
 	it := r.Intent
 	if it.ReconcileCount > ports.MaxReconcileQueries {
 		// Earlier claimers died before they could say so.
-		return s.postpone(ctx, it, executor.QueryResult{Reason: "QUERY_BUDGET_EXHAUSTED"}, false, true)
+		return s.giveUpQueries(ctx, it, "QUERY_BUDGET_EXHAUSTED")
 	}
+	now := s.clock()
+	age := maxUnasked // nobody knows when v0.3 has sent it
+	if r.Attempt != nil {
+		age = now.Sub(r.Attempt.CreatedAt)
+	}
+	later := now.Add(min(max(age/2, 30*time.Second), maxUnasked))
 	reg, known := s.tools.get(it.ToolName)
 	if !known {
-		return s.postpone(ctx, it, executor.QueryResult{Reason: "UNKNOWN_TOOL"}, false, false)
+		return s.leaveQuery(ctx, it, "UNKNOWN_TOOL", later)
 	}
 	querier, ok := reg.Executor.(executor.Querier)
-	if !ok {
-		return s.postpone(ctx, it, executor.QueryResult{Reason: "QUERY_UNSUPPORTED"}, false, true)
+	switch {
+	case !ok && age < queryGrace:
+		return s.leaveQuery(ctx, it, "QUERY_UNSUPPORTED", later)
+	case !ok:
+		return s.giveUpQueries(ctx, it, "QUERY_UNSUPPORTED")
 	}
 
 	var env envelope.ActionEnvelope
@@ -54,7 +69,7 @@ func (s *Service) Reconcile(ctx context.Context, r ports.Reconciliation) error {
 	scope.Purpose = executor.PurposeQuery
 	cred, keyID, err := executor.IssueCredentialWith(s.credentialsOf(reg), scope)
 	if err != nil {
-		return s.postpone(ctx, it, executor.QueryResult{Reason: "CREDENTIAL_UNAVAILABLE"}, false, false)
+		return s.leaveQuery(ctx, it, "CREDENTIAL_UNAVAILABLE", later)
 	}
 	queryCtx, cancel := detached(ctx, queryTimeout)
 	answer := executor.RunQuery(queryCtx, querier, executor.QueryRequest{
@@ -76,7 +91,22 @@ func (s *Service) Reconcile(ctx context.Context, r ports.Reconciliation) error {
 		}
 		answer.Reason = "REQUEST_MAY_STILL_LAND"
 	}
-	return s.postpone(ctx, it, answer, true, false)
+	in := ports.DeferInput{Ref: ports.RefOf(it)}
+	if delay, left := ports.ReconcileDelay(it.ReconcileCount); left {
+		in.NextRunAt = s.clock().Add(delay)
+	}
+	return s.postpone(ctx, it, in, answer, queried(answer))
+}
+
+// leaveQuery is for an action about which this process can ask nobody. It stays due, and the
+// claim does not count: the bundle may come back, or another process may have it.
+func (s *Service) leaveQuery(ctx context.Context, it staging.Intent, reason string, next time.Time) error {
+	return s.postpone(ctx, it, ports.DeferInput{Ref: ports.RefOf(it), NextRunAt: next, Unasked: true}, executor.QueryResult{Reason: reason}, nil)
+}
+
+// giveUpQueries leaves the action to a person.
+func (s *Service) giveUpQueries(ctx context.Context, it staging.Intent, reason string) error {
+	return s.postpone(ctx, it, ports.DeferInput{Ref: ports.RefOf(it)}, executor.QueryResult{Reason: reason}, nil)
 }
 
 func queried(answer executor.QueryResult) *ports.AttemptChange {
@@ -110,12 +140,9 @@ func (s *Service) reconciled(ctx context.Context, it staging.Intent, answer exec
 }
 
 // postpone leaves the action UNKNOWN until the next query, or to a person.
-func (s *Service) postpone(ctx context.Context, it staging.Intent, answer executor.QueryResult, asked, giveUp bool) error {
+func (s *Service) postpone(ctx context.Context, it staging.Intent, in ports.DeferInput, answer executor.QueryResult, query *ports.AttemptChange) error {
 	now := s.clock()
-	in := ports.DeferInput{Ref: ports.RefOf(it), Now: now}
-	if delay, left := ports.ReconcileDelay(it.ReconcileCount); left && !giveUp {
-		in.NextRunAt = now.Add(delay)
-	}
+	in.Now = now
 	j := s.journal(now)
 	in.Effects = j.effects(func(after staging.Intent) effect {
 		eventType := "action.reconcile_deferred"
@@ -126,11 +153,7 @@ func (s *Service) postpone(ctx context.Context, it staging.Intent, answer execut
 		} else {
 			details["next_query_at"] = after.NextRunAt.Format(time.RFC3339)
 		}
-		fx := effect{events: []audit.Event{s.event(after, eventType, now, details)}}
-		if asked {
-			fx.attempt = queried(answer)
-		}
-		return fx
+		return effect{events: []audit.Event{s.event(after, eventType, now, details)}, attempt: query}
 	})
 	_, err := writeBack(ctx, func(ctx context.Context) (staging.Intent, error) { return s.store.DeferReconciliation(ctx, in) },
 		func(staging.Intent) bool { return true })

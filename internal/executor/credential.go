@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
 )
 
 // Purposes of a credential.

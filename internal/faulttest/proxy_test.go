@@ -25,7 +25,9 @@ type proxy struct {
 	mu     sync.Mutex
 	faults []*fault
 	wrong  []string // breaches of the lock order
+	hung   bool     // whatever comes is lost
 	conns  map[net.Conn]bool
+	inside map[net.Conn]bool // those in a transaction that MySQL knows of
 }
 
 // fault happens once, at the first command that contains at in a transaction that
@@ -62,7 +64,7 @@ func newProxy(t *testing.T, dsn string) *proxy {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &proxy{target: cfg.Addr, ln: ln, closed: make(chan struct{}), conns: map[net.Conn]bool{}}
+	p := &proxy{target: cfg.Addr, ln: ln, closed: make(chan struct{}), conns: map[net.Conn]bool{}, inside: map[net.Conn]bool{}}
 	p.all.Go(func() {
 		for {
 			client, err := ln.Accept()
@@ -134,6 +136,46 @@ func (p *proxy) take(command []byte, tx *transaction) *fault {
 	return nil
 }
 
+// hang loses every command and every new connection until resume is called. Nobody gets an
+// answer to them, also not later.
+func (p *proxy) hang() (resume func()) {
+	set := func(hung bool) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.hung = hung
+	}
+	set(true)
+	return func() { set(false) }
+}
+
+// within says how many transactions are open that MySQL has got a statement of.
+func (p *proxy) within() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.inside)
+}
+
+func (p *proxy) enters(c net.Conn, inside bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if inside {
+		p.inside[c] = true
+	} else {
+		delete(p.inside, c)
+	}
+}
+
+// loses reports whether the network has just lost something of this client.
+func (p *proxy) loses(client net.Conn) bool {
+	p.mu.Lock()
+	hung := p.hung
+	p.mu.Unlock()
+	if hung {
+		_, _ = io.Copy(io.Discard, client) // until it gives up
+	}
+	return hung
+}
+
 // cutAll closes every connection, wherever it is.
 func (p *proxy) cutAll() {
 	p.mu.Lock()
@@ -162,6 +204,9 @@ func (p *proxy) track(c net.Conn) (untrack func()) {
 
 func (p *proxy) serve(client net.Conn) {
 	defer p.track(client)()
+	if p.loses(client) {
+		return
+	}
 	server, err := net.Dial("tcp", p.target)
 	if err != nil {
 		return
@@ -196,6 +241,7 @@ func (p *proxy) serve(client net.Conn) {
 		}
 	}()
 
+	defer p.enters(client, false)
 	var tx transaction
 	for {
 		packet, err := readPacket(client)
@@ -232,6 +278,10 @@ func (p *proxy) serve(client net.Conn) {
 				return
 			}
 		}
+		if p.loses(client) {
+			return
+		}
+		p.enters(client, tx.open && !tx.over && len(tx.statements) > 0)
 		if _, err := server.Write(packet); err != nil {
 			return
 		}

@@ -6,8 +6,8 @@ import (
 	"fmt"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 )
 
 // Checker recomputes audit chains and anchors. It reads page by page, so its memory does
@@ -60,7 +60,7 @@ func (c *Checker) All(ctx context.Context) error {
 	if err != nil || !found {
 		return err
 	}
-	return c.walk(ctx, time.Time{}, latest.Hour, nil)
+	return c.walk(ctx, time.Time{}, latest.Hour, nil, nil)
 }
 
 // latest also notices that anchors are gone that a former verification has seen.
@@ -78,9 +78,9 @@ func (c *Checker) latest(ctx context.Context, last ports.Verification) (ports.An
 	return latest, found, nil
 }
 
-// walk checks the anchors after one hour up to another one. With done it also verifies what
-// is new in their chains, and calls done after each hour.
-func (c *Checker) walk(ctx context.Context, after, to time.Time, done func(hour time.Time)) error {
+// walk checks the anchors after one hour up to another one. For the hours that events names it
+// also verifies what was new in their chains. It calls done after each hour.
+func (c *Checker) walk(ctx context.Context, after, to time.Time, events func(hour time.Time) bool, done func(hour time.Time)) error {
 	var previous ports.Anchor // of after; without a root if it is gone
 	if after.IsZero() {
 		previous.Root = audit.ZeroHash
@@ -113,7 +113,7 @@ func (c *Checker) walk(ctx context.Context, after, to time.Time, done func(hour 
 			case previous.Root != "" && a.PreviousRoot != previous.Root:
 				c.broken("the audit anchor of hour %s does not continue the one before it", stamp(a.Hour))
 			}
-			if err := c.anchor(ctx, a, done != nil); err != nil {
+			if err := c.anchor(ctx, a, events != nil && events(a.Hour)); err != nil {
 				return err
 			}
 			if done != nil {

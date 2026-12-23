@@ -5,7 +5,7 @@ import (
 	"testing"
 	"testing/synctest"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const burstPolicy = `tool: {name: run_change, version: "1"}

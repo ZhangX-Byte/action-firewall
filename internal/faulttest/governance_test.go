@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const releases = "/api/v1/policies/releases"

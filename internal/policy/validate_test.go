@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 var submitted = time.Date(2020, 2, 3, 4, 5, 6, 0, time.UTC)

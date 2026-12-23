@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 var windowStart = time.Date(2026, 1, 1, 16, 0, 0, 0, time.UTC)

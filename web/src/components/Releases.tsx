@@ -18,7 +18,7 @@ const DANGER = 'btn-danger';
 const BADGES: Record<ReleaseState, string> = {
   DRAFT: 'bg-slate-100 text-slate-700 ring-slate-200',
   VALIDATED: 'bg-sky-50 text-sky-800 ring-sky-200',
-  SHADOW: 'bg-accent-50 text-accent-700 ring-accent-200',
+  SHADOW: 'bg-sky-50 text-sky-900 ring-sky-200',
   APPROVED: 'bg-amber-50 text-amber-800 ring-amber-200',
   ACTIVE: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
   RETIRED: 'bg-slate-100 text-slate-600 ring-slate-200',
@@ -28,7 +28,7 @@ const BADGES: Record<ReleaseState, string> = {
 function ReleaseBadge({ state }: { state: ReleaseState }) {
   const { t } = useI18n();
   return (
-    <span className={`inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${BADGES[state] || BADGES.DRAFT}`}>
+    <span className={`inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${BADGES[state] || BADGES.DRAFT}`}>
       {word(t.releases.states, state)}
     </span>
   );
@@ -130,7 +130,7 @@ export function ReleaseSteps({ release, policy, me, waiting, shadowing, busy, no
     <section>
       <h4 className={HEADING}>{R.stepsTitle}</h4>
       {!steps.some(replacesRules) && <p className="mt-1 text-slate-500">{fill(R.waitingUnchanged, { n: total ?? '—' })}</p>}
-      <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-border">
+      <ul className="mt-2 divide-y divide-slate-100 rounded-xl border border-border">
         {steps.map((step, i) => {
           const { button, effect } = R.steps[step];
           const label = step === 'validate' && release.state !== 'DRAFT' ? R.validateAgain : button;
@@ -140,20 +140,29 @@ export function ReleaseSteps({ release, policy, me, waiting, shadowing, busy, no
           const look = step === 'reject' ? DANGER : i === 0 ? PRIMARY : SECONDARY;
           const ready = !busy && !inTheWay && (!mustSay || !!reason.trim()) && (step !== 'approve' || findings.every((f) => accepted.includes(f)));
           return (
-            <li key={step} className="space-y-2.5 px-4 py-3.5 text-sm leading-relaxed text-slate-600">
+            <li key={step} className="space-y-1.5 px-3 py-2.5 text-sm text-slate-600">
+              {open === step && !inTheWay ? <strong className="block font-semibold text-slate-900">{label}</strong> : (
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" disabled={busy || !!inTheWay} aria-describedby={`effect-${step}${inTheWay ? ` obstacle-${step}` : ''}`}
+                    aria-expanded={ASKS.includes(step) ? false : undefined} onClick={() => (ASKS.includes(step) ? show(step) : confirm(step))} className={look}>
+                    {label}
+                  </button>
+                  {inTheWay === 'sameAuthor' && <CopyLink />}
+                </div>
+              )}
               <p id={`effect-${step}`}>
-                <strong className="block text-sm font-semibold text-slate-900">{label}</strong> {fill(effect, { tool: release.tool })}
+                {fill(effect, { tool: release.tool })}
                 {step === 'validate' && release.state === 'APPROVED' && ` ${R.validateTakesBack}`}
               </p>
               {replaces && <Affected release={release} policy={policy} waiting={waiting} />}
               {inTheWay && (
-                <p id={`obstacle-${step}`} className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 text-amber-900">
+                <p id={`obstacle-${step}`} className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-amber-900">
                   <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span className="min-w-0 [overflow-wrap:anywhere]">{fill(R.obstacles[inTheWay], { id: shadowing || '' })}</span>
                 </p>
               )}
               {step === 'approve' && !inTheWay && validationTooOld(release, now) && <p className="font-medium text-amber-900">{R.tooOld}</p>}
-              {open === step && !inTheWay ? (
-                <div role="group" aria-label={label} tabIndex={-1} ref={focusOnMount} className="space-y-3 rounded-lg bg-slate-50 p-4">
+              {open === step && !inTheWay && (
+                <div role="group" aria-label={label} tabIndex={-1} ref={focusOnMount} className="space-y-2 rounded-lg bg-slate-50 p-3">
                   {replaces && <p className="font-semibold text-slate-900">{R.confirmActivate}</p>}
                   {step === 'approve' && findings.map((f) => (
                     <label key={f} className="flex cursor-pointer items-start gap-2 text-slate-900">
@@ -173,14 +182,6 @@ export function ReleaseSteps({ release, policy, me, waiting, shadowing, busy, no
                     <button type="button" disabled={!ready} onClick={() => confirm(step)} className={step === 'reject' ? DANGER : PRIMARY}>{step === 'activate' ? R.confirmBtn : label}</button>
                     <button type="button" disabled={busy} onClick={() => show()} className={SECONDARY}>{t.common.cancel}</button>
                   </div>
-                </div>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  <button type="button" disabled={busy || !!inTheWay} aria-describedby={`effect-${step}${inTheWay ? ` obstacle-${step}` : ''}`}
-                    aria-expanded={ASKS.includes(step) ? false : undefined} onClick={() => (ASKS.includes(step) ? show(step) : confirm(step))} className={look}>
-                    {label}
-                  </button>
-                  {inTheWay === 'sameAuthor' && <CopyLink />}
                 </div>
               )}
             </li>
@@ -214,8 +215,8 @@ export function ActivationHistory({ items, policy, nameOf = (id) => id, onSelect
   const R = t.releases;
   if (!items.length) return null;
   return (
-    <Section title={R.historyTitle} meta={<span className="text-slate-500">{R.historyHint}</span>}>
-      <div className="overflow-x-auto rounded-md border border-border bg-white">
+    <Section title={R.historyTitle}>
+      <div className="overflow-x-auto rounded-xl border border-border bg-white">
         <table className="w-full min-w-[32rem] text-left text-sm">
           <thead className="border-b border-border bg-slate-50 text-xs font-medium text-slate-500">
             <tr>{[R.colSeq, R.colPolicy, R.colTime, R.colPerson, R.colReason].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr>
@@ -355,18 +356,17 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
         <h2 className="card-title">{R.title}</h2>
         <button type="button" onClick={() => onWrite()} className={SECONDARY}>{R.newRelease}</button>
       </div>
-      <div className="space-y-5 p-5">
-        <p className="max-w-4xl text-sm leading-relaxed text-slate-600">{R.intro}</p>
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          <div className="min-w-0 space-y-3 lg:col-span-4 2xl:col-span-3">
+      <div className="border-t border-border px-4 py-3">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-[15rem_minmax(0,1fr)] 2xl:grid-cols-[17rem_minmax(0,1fr)]">
+          <div className="min-w-0 space-y-2">
             {total > 0 && <h3 className={HEADING}>{fill(R.listTitle, { n: total })}</h3>}
             {current && !items.length && <p className="text-sm text-slate-600">{R.empty}</p>}
             {items.length > 0 && (
-              <ul className="divide-y divide-slate-100 overflow-hidden rounded-lg border border-border">
+              <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-border">
                 {items.map((it) => (
                   <li key={it.release_id}>
                     <button type="button" aria-current={it.release_id === selected} onClick={() => select(it.release_id)}
-                      className={`w-full px-4 py-3 text-left transition-colors ${it.release_id === selected ? 'bg-accent-50' : 'hover:bg-slate-50'}`}>
+                      className={`w-full px-3 py-2 text-left transition-colors ${it.release_id === selected ? 'bg-accent-50' : 'hover:bg-slate-50'}`}>
                       <span className="flex items-center justify-between gap-2">
                         <span className="truncate text-sm font-semibold text-slate-900" title={it.release_id}>{nameOf(it.release_id)}</span><ReleaseBadge state={it.state} />
                       </span>
@@ -382,11 +382,11 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
             <ActivationHistory items={current?.list.activations || []} policy={policy} nameOf={nameOf} onSelect={select} />
           </div>
 
-          <div className="min-w-0 space-y-5 text-sm lg:col-span-8 2xl:col-span-9">
+          <div className="min-w-0 space-y-3 text-sm">
             <div ref={result} aria-live="polite" className="scroll-mt-20">
               {busy && <p className="flex items-center gap-2 text-slate-600"><RefreshCw className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />{R.working}</p>}
               {!busy && message && (
-                <p className={`flex items-start gap-2 rounded-md border px-3 py-2 leading-relaxed [overflow-wrap:anywhere] ${
+                <p className={`flex items-start gap-2 rounded-xl border px-3 py-2 leading-relaxed [overflow-wrap:anywhere] ${
                   message.kind === 'ok' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : message.kind === 'info' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-rose-200 bg-rose-50 text-rose-700'}`}>
                   {message.kind === 'ok' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> : <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
                   {message.text}
@@ -397,19 +397,21 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
             {current && !selected && items.length > 0 && <p className="py-8 text-center text-slate-500">{R.select}</p>}
             {release && (
               <>
-                <div className="space-y-2">
+                <div className="space-y-1">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex min-w-0 flex-wrap items-center gap-2">
-                      <h3 ref={heading} tabIndex={-1} className="text-lg font-semibold text-slate-900 focus:outline-none">{nameOf(release.release_id)}</h3>
+                      <h3 ref={heading} tabIndex={-1} className="card-title focus:outline-none">{nameOf(release.release_id)}</h3>
                       <ReleaseBadge state={release.state} />
                     </div>
                     <CopyLink />
                   </div>
-                  <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-500">
-                    <span>{fill(R.by, { person: release.author })}</span><span>{formatTime(release.created_at)}</span>
-                    <CopyHash value={release.release_id} />
-                  </p>
-                  <Path state={release.state} />
+                  <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-0.5">
+                    <Path state={release.state} />
+                    <p className="flex flex-wrap items-center gap-x-2 text-slate-500">
+                      <span>{fill(R.by, { person: release.author })}</span><span>{formatTime(release.created_at)}</span>
+                      <CopyHash value={release.release_id} />
+                    </p>
+                  </div>
                   <p className="leading-relaxed text-slate-800">{fill(word(R.stateHints, release.state), { person: release.reviewer || '—' })}</p>
                   {(release.reviewer || release.review_reason) && (
                     <p className="text-slate-600 [overflow-wrap:anywhere]">
@@ -418,14 +420,19 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
                     </p>
                   )}
                 </div>
-                {release.report && (['VALIDATED', 'SHADOW', 'APPROVED'].includes(release.state)
-                  ? <section><h4 className={`mb-1.5 ${HEADING}`}>{R.report.title}</h4><ReportView key={release.report_hash} report={release.report} tenant={meta?.approver.tenant_id || ''} /></section>
-                  : <Section title={R.report.title}><ReportView report={release.report} tenant={meta?.approver.tenant_id || ''} /></Section>)}
-                {release.shadow_since && <ShadowView stats={detail.shadow_stats || []} since={release.shadow_since} live={release.state === 'SHADOW'} />}
-                <ReleaseSteps key={`${release.release_id} ${release.revision} ${policy.seq}`} release={release} policy={policy} me={meta?.approver.approver_id || ''} waiting={current?.waiting}
+                {/* What was found out, and beside it what one can do about it. */}
+                <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_18rem] 2xl:grid-cols-[minmax(0,1fr)_21rem]">
+                  <div className="min-w-0 space-y-3 empty:hidden">
+                    {release.report && (['VALIDATED', 'SHADOW', 'APPROVED'].includes(release.state)
+                      ? <section><h4 className={`mb-1.5 ${HEADING}`}>{R.report.title}</h4><ReportView key={release.report_hash} report={release.report} tenant={meta?.approver.tenant_id || ''} /></section>
+                      : <Section title={R.report.title}><ReportView report={release.report} tenant={meta?.approver.tenant_id || ''} /></Section>)}
+                    {release.shadow_since && <ShadowView stats={detail.shadow_stats || []} since={release.shadow_since} live={release.state === 'SHADOW'} />}
+                  </div>
+                  <ReleaseSteps key={`${release.release_id} ${release.revision} ${policy.seq}`} release={release} policy={policy} me={meta?.approver.approver_id || ''} waiting={current?.waiting}
                   shadowing={current?.shadowing} busy={!!busy} onStep={(step, input) => void run(step, input)} />
+                </div>
                 <Section title={R.textTitle}>
-                  <pre tabIndex={0} aria-label={R.textTitle} className="max-h-96 overflow-auto rounded-md bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-100">{release.yaml}</pre>
+                  <pre tabIndex={0} aria-label={R.textTitle} className="max-h-96 overflow-auto rounded-xl bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-100">{release.yaml}</pre>
                   <button type="button" onClick={() => onWrite(release.yaml)} className={`mt-2 ${SECONDARY}`}>{R.useText}</button>
                 </Section>
               </>

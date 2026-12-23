@@ -6,8 +6,8 @@ import (
 	"net/http"
 	"time"
 
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/worker"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/worker"
 )
 
 const (

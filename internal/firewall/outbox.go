@@ -8,14 +8,14 @@ import (
 	"log/slog"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/notify"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/notify"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
 )
 
 // Kinds of messages in the outbox.
@@ -78,7 +78,7 @@ type ApprovalRequest struct {
 	Target        envelope.TargetRef `json:"target"`
 	ActorID       string             `json:"actor_id"`
 	SubjectID     string             `json:"subject_id,omitempty"`
-	Action        json.RawMessage    `json:"action"` // arguments and summary, redacted
+	Action        json.RawMessage    `json:"action"` // see ShownAction
 	Reason        string             `json:"reason_code,omitempty"`
 	ActionHash    string             `json:"action_hash"`
 	PolicyVersion string             `json:"policy_version"`
@@ -232,10 +232,10 @@ func (s *Service) deliverNow(ctx context.Context, fx effect) {
 	}
 }
 
-// ClaimMessages takes up to limit due messages. Each has to be passed to Deliver
-// at once.
-func (s *Service) ClaimMessages(ctx context.Context, limit int) ([]ports.OutboxEvent, error) {
-	return s.store.ClaimOutbox(ctx, s.clock(), deliveryLease, limit)
+// ClaimMessages takes up to limit due messages of one kind. Each has to be passed to
+// Deliver at once.
+func (s *Service) ClaimMessages(ctx context.Context, kind string, limit int) ([]ports.OutboxEvent, error) {
+	return s.store.ClaimOutbox(ctx, kind, s.clock(), deliveryLease, limit)
 }
 
 // Deliver sends one claimed message and records what became of it. If that fails
@@ -369,8 +369,8 @@ func (s *Service) sendApproval(ctx context.Context, m ports.OutboxEvent, round u
 	if json.Unmarshal(it.ActionPayload, &env) != nil {
 		return false, &webhook.Error{Reason: "unreadable_payload", Permanent: true}
 	}
-	action, err := json.Marshal(env.Action)
-	if err != nil {
+	action := ShownAction(it)
+	if action == nil {
 		return false, &webhook.Error{Reason: "unreadable_payload", Permanent: true}
 	}
 	tokens, err := s.issueRouteTokens(it)
@@ -380,7 +380,7 @@ func (s *Service) sendApproval(ctx context.Context, m ports.OutboxEvent, round u
 	eval, _ := storedEvaluation(it)
 	body := ApprovalRequest{
 		EventID: m.ID, TenantID: it.TenantID, ActionID: it.ActionID, Round: round, Tool: it.ToolName, Target: env.Action.Target,
-		ActorID: it.ActorID, SubjectID: it.SubjectID, Action: redact.JSON(action), Reason: eval.Reason,
+		ActorID: it.ActorID, SubjectID: it.SubjectID, Action: action, Reason: eval.Reason,
 		ActionHash: it.ActionHash, PolicyVersion: it.PolicyVersion, ExpiresAt: it.ExpiresAt,
 	}
 	for _, route := range it.RequiredRoutes {

@@ -13,7 +13,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 
-	"action-firewall/sdk"
+	"github.com/ZhangX-Byte/action-firewall/sdk"
 )
 
 //go:embed schema.sql

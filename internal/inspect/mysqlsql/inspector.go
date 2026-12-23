@@ -11,8 +11,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 
 	"github.com/pingcap/tidb/pkg/parser"
 	"github.com/pingcap/tidb/pkg/parser/ast"

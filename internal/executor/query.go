@@ -11,7 +11,7 @@ import (
 	"net/http"
 	"runtime/debug"
 
-	"action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 )
 
 // ProtocolV2 adds a read-only query to the execution protocol. The execution

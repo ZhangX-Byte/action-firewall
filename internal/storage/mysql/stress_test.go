@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/storetest"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/storetest"
 )
 
 // stress lets many callers do everything at once to few actions. Time is a
@@ -300,7 +300,7 @@ func (x *stress) sweep() {
 
 func (x *stress) deliver() {
 	ctx, at := x.Context(), x.now()
-	messages, err := x.s.ClaimOutbox(ctx, at, time.Second, 10)
+	messages, err := x.s.ClaimOutbox(ctx, "test", at, time.Second, 10)
 	x.done("claim outbox", staging.Intent{}, err)
 	for _, m := range messages {
 		switch rand.IntN(10) {

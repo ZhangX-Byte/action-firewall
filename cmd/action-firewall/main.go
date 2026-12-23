@@ -12,10 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 type exitError struct {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,10 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/storage/memory"
-	"action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
 )
 
 var midnight = time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
@@ -289,11 +290,11 @@ func TestTheDailyRun(t *testing.T) {
 		t.Error("verified twice within a day")
 	}
 
-	// Only what is new is read, but the event before it is where it starts.
+	// What is new is read, from the event before it, and as this log is short, all the rest again.
 	happen(t, s, at(5), "act_a", "four")
 	closeUntil(t, s, nil, closing(6))
 	now = now.Add(time.Hour)
-	if v := verify(s); v.Breaks != 0 || v.Anchors != 7 || v.Chains != 1 || v.Events != 1 || !v.Through.Equal(at(6)) {
+	if v := verify(s); v.Breaks != 0 || v.Anchors != 7 || v.Chains != 1+4 || v.Events != 1+6 || !v.Through.Equal(at(6)) {
 		t.Fatalf("second run: %+v", v)
 	}
 
@@ -343,12 +344,142 @@ func TestAnInterruptedRunGoesOn(t *testing.T) {
 	if err := (Verifier{Store: s, Owner: "w2", Now: clock}).Run(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if v, _, _ = s.LastVerification(t.Context()); !v.Complete || v.Chains != 1 || !v.Through.Equal(at(4)) {
+	if v, _, _ = s.LastVerification(t.Context()); !v.Complete || v.Chains != 1+3 || !v.Through.Equal(at(4)) {
 		t.Fatalf("continued: %+v", v)
 	}
 	now = now.Add(24 * time.Hour)
-	if err := (Verifier{Store: interrupted{s, func() {}, errors.New("connection lost")}, Owner: "w1", Now: clock}).Run(t.Context()); err != nil {
-		t.Fatalf("nothing new to read, so nothing can fail: %v", err)
+	if err := (Verifier{Store: interrupted{s, func() {}, errors.New("connection lost")}, Owner: "w1", Now: clock}).Run(t.Context()); err == nil {
+		t.Fatal("a chain that could not be read again is no failure")
+	}
+}
+
+// watched counts what is read of each hour, and fails at one of them.
+type watched struct {
+	Store
+	read  map[time.Time]int
+	limit int // of anchors in one run; 0 is none
+}
+
+func (w *watched) AnchoredChains(ctx context.Context, hour time.Time, after audit.ChainHead, limit int) ([]ports.AnchoredChain, error) {
+	if w.limit > 0 && len(w.read) == w.limit {
+		return nil, errors.New("connection lost")
+	}
+	w.read[hour]++
+	return w.Store.AnchoredChains(ctx, hour, after, limit)
+}
+
+// A run over the anchors of years may never get to the end if it always begins at the first.
+func TestAnInterruptedRunOverOldAnchorsGoesOn(t *testing.T) {
+	const hours, perRun = 100, 30
+	s, now := memory.New(), closing(hours-1)
+	happen(t, s, at(0), "act_a", "one")
+	closeUntil(t, s, nil, closing(0))
+	closeUntil(t, s, nil, now)
+	run := func(limit int) (ports.Verification, map[time.Time]int, error) {
+		t.Helper()
+		w := &watched{Store: s, read: map[time.Time]int{}, limit: limit}
+		err := Verifier{Store: w, Owner: "w1", Now: func() time.Time { return now }}.Run(t.Context())
+		v, _, _ := s.LastVerification(t.Context())
+		return v, w.read, err
+	}
+	if v, _, err := run(0); err != nil || !v.Complete || !v.Through.Equal(at(hours-1)) || !v.Rechecked.IsZero() {
+		t.Fatalf("first run: %+v, %v", v, err)
+	}
+	now = now.Add(24 * time.Hour)
+	seen := map[time.Time]int{}
+	for i := 1; ; i++ {
+		v, read, err := run(perRun)
+		for hour, n := range read {
+			seen[hour] += n
+		}
+		if i*perRun < hours {
+			if err == nil || v.Complete || !v.Rechecked.Equal(at(i*perRun-1)) {
+				t.Fatalf("run %d: %+v, %v", i, v, err)
+			}
+			now = now.Add(resumeAfter)
+			continue
+		}
+		if err != nil || !v.Complete || !v.Rechecked.IsZero() {
+			t.Fatalf("last run: %+v, %v", v, err)
+		}
+		break
+	}
+	for i := range hours {
+		if seen[at(i)] != 1 {
+			t.Errorf("hour %d was checked %d times", i, seen[at(i)])
+		}
+	}
+	// The next day it begins at the first one.
+	now = now.Add(24 * time.Hour)
+	if _, read, err := run(0); err != nil || len(read) != hours {
+		t.Errorf("%d anchors on the next day, %v", len(read), err)
+	}
+}
+
+// Somebody changes an event long after it was verified and leaves its hash. That is found
+// within a month, and from then on every day. Nobody has to read the whole log each day for it.
+func TestOldEventsAreReadAgain(t *testing.T) {
+	const days = 40
+	s, now := memory.New(), closing(0)
+	for hour := range 24 * days {
+		if hour%4 == 0 {
+			happen(t, s, at(hour), fmt.Sprintf("act_%d", hour), "one")
+		}
+		closeUntil(t, s, nil, closing(hour))
+	}
+	now = closing(24*days - 1)
+	var store Store = s
+	run := func() ports.Verification {
+		t.Helper()
+		if err := (Verifier{Store: store, Owner: "w1", Now: func() time.Time { return now }}).Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		v, _, err := s.LastVerification(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		now = now.Add(24 * time.Hour)
+		return v
+	}
+	const all = 24 * days / 4
+	if v := run(); v.Events != all || v.Breaks != 0 {
+		t.Fatalf("first run: %+v", v)
+	}
+	for _, edited := range []int{0, 500, 24*days - 4} {
+		f := forge(t, s)
+		var read uint64
+		store = f
+		for range rereadDays + 1 { // no matter where it stands now
+			v := run()
+			if v.Breaks != 0 || !v.Complete {
+				t.Fatalf("a false alarm: %+v", v)
+			}
+			if read += v.Events; v.Events > all/20 {
+				t.Fatalf("%d of %d events in one run", v.Events, all)
+			}
+		}
+		if read < all {
+			t.Errorf("%d of %d events were read in a month", read, all)
+		}
+		action := fmt.Sprintf("act_%d", edited)
+		r := &f.chains[action][0]
+		good := *r
+		r.Payload = []byte(strings.Replace(string(r.Payload), "one", "two", 1))
+		found := 0
+		for range rereadDays + 1 {
+			if v := run(); v.Breaks > 0 {
+				found++
+				if v.Breaks != 1 || !strings.Contains(v.Detail, "acme/"+action) {
+					t.Fatalf("found %+v", v)
+				}
+			} else if found > 0 {
+				t.Fatalf("the change of %s is not reported any more: %+v", action, v)
+			}
+		}
+		if found == 0 {
+			t.Errorf("the change of %s was not found within a month", action)
+		}
+		*r = good
 	}
 }
 
@@ -566,7 +697,7 @@ func TestWebhook(t *testing.T) {
 	var got []Body
 	var results []string
 	var answer error
-	w := Webhook{Outbox: s, Now: func() time.Time { return now }, Told: func(r string) { results = append(results, r) },
+	w := Webhook{Outbox: s, KeyID: "49ca4a37e817f9c8", Now: func() time.Time { return now }, Told: func(r string) { results = append(results, r) },
 		To: sender(func(id string, raw []byte) error {
 			var b Body
 			if err := json.Unmarshal(raw, &b); err != nil || b.EventID != id {
@@ -577,7 +708,7 @@ func TestWebhook(t *testing.T) {
 		})}
 	deliver := func() bool {
 		t.Helper()
-		messages, err := s.ClaimOutbox(t.Context(), now, time.Minute, 10)
+		messages, err := s.ClaimOutbox(t.Context(), Message, now, time.Minute, 10)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -615,15 +746,23 @@ func TestWebhook(t *testing.T) {
 		t.Fatal(err)
 	}
 	answer = &webhook.Error{Reason: "http_status_401", Permanent: true}
-	messages, _ := s.ClaimOutbox(t.Context(), now, time.Minute, 1)
+	var log strings.Builder
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&log, nil)))
+	defer slog.SetDefault(before)
+	messages, _ := s.ClaimOutbox(t.Context(), Message, now, time.Minute, 1)
 	if err := w.Deliver(t.Context(), messages[0]); err != nil {
 		t.Fatal(err)
 	}
 	answer = errors.New("post https://secret.example/token failed")
-	messages, _ = s.ClaimOutbox(t.Context(), now, time.Minute, 1)
+	messages, _ = s.ClaimOutbox(t.Context(), Message, now, time.Minute, 1)
 	messages[0].Attempts = maxAttempts // the store has 1, so this one is a conflict and no failure
 	if err := w.Deliver(t.Context(), messages[0]); err != nil {
 		t.Errorf("an outdated claim: %v", err)
+	}
+	// The runbook has these words. Without the key id nobody sees that a rotation is the reason.
+	if text := log.String(); strings.Count(text, "gives up a message") != 1 || !strings.Contains(text, "reason=http_status_401") || !strings.Contains(text, "key_id=49ca4a37e817f9c8") {
+		t.Errorf("log: %s", text)
 	}
 	if want := []string{"retry", "sent", "dead"}; !slices.Equal(results, want) {
 		t.Errorf("counted %v, want %v", results, want)

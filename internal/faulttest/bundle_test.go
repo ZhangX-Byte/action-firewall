@@ -9,7 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const (
@@ -29,7 +30,8 @@ type rules struct {
 	zone        string   // of the day; default UTC
 	callers     []string // default all
 	approvalTTL time.Duration
-	missing     bool // there is no such tool, only another one
+	escalate    time.Duration // reminds the channel ops-room; default never
+	missing     bool          // there is no such tool, only another one
 }
 
 // deploy makes the bundle that the processes started from now on use.
@@ -52,6 +54,10 @@ func (in *install) deploy(r rules) {
 	}
 	if r.approvalTTL == 0 {
 		r.approvalTTL = 30 * time.Minute
+	}
+	approval := "ttl: " + r.approvalTTL.String()
+	if r.escalate > 0 {
+		approval += ", escalate_after: " + r.escalate.String() + ", escalate_notify: [ops-room]"
 	}
 	callers, err := json.Marshal(r.callers)
 	if err != nil {
@@ -78,8 +84,8 @@ executor: {protocol: exec/v2, endpoint: "%[3]s/execute", query_endpoint: "%[3]s/
 limits:
   - {name: %[4]s, dimension: actor, window: day, sum: arguments.amount, timezone: %[6]s}
   - {name: %[5]s, dimension: tenant, window: day, timezone: %[6]s}
-approval: {ttl: %[7]s}
-`, tenant, callers, in.url, actorLimit, tenantLimit, r.zone, r.approvalTTL),
+approval: {%[7]s}
+`, tenant, callers, in.url, actorLimit, tenantLimit, r.zone, approval),
 	}
 	dir := in.t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, "refund"), 0o700); err != nil {
@@ -94,7 +100,18 @@ approval: {ttl: %[7]s}
 		}
 	}
 	in.config = []string{"-actions-dir", dir}
+	in.files = append(in.files, in.version())
 	in.most[actorLimit], in.most[tenantLimit] = max(in.most[actorLimit], r.perActor), max(in.most[tenantLimit], r.perTenant)
+}
+
+// version is the policy version of the present files, whether a process has it or not.
+func (in *install) version() string {
+	in.t.Helper()
+	b, err := bundle.LoadDir(filepath.Join(in.config[1], "refund"), bundle.Options{})
+	if err != nil {
+		in.t.Fatal(err)
+	}
+	return b.Engine.Version()
 }
 
 // useFiles is an installation as before v0.5: one definition, one policy, no limits.

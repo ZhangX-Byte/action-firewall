@@ -116,20 +116,21 @@ const en = {
   },
   ui: {
     yes: 'Yes', no: 'No', menu: 'Main menu',
-    needsYou: 'Waiting for a decision', needsYouNone: 'Nothing is waiting for a decision.', open: 'Open',
+    needsYou: 'Waiting for a decision', pages: 'Pages', newer: 'Newer', older: 'Older', open: 'Open',
     pendingHint: 'Continues only after somebody approves it',
     heldHint: 'Unusual, so it was stopped for a closer look',
     unknownHint: 'The other system did not answer. Somebody has to check',
     sinceStart: 'All actions', ruleTime: 'Time per rule check', what: 'Action', who: 'Requested by', status: 'Status', why: 'Reason', when: 'Updated',
     requestedAt: 'Requested', deadline: 'Decide before', whyApproval: 'Why approval is needed', whyHeld: 'Why it was stopped', whyResult: 'Reason',
-    request: 'What is requested', verified: 'Verified data', verifiedHint: 'Read from the business system, not supplied by the AI.',
+    request: 'What the AI wants to do', verified: 'What the system verified',
     claim: 'What the AI says', claimHint: 'Not verified. Do not rely on it alone.', evidence: 'Mentioned documents',
     decide: 'Your decision', progress: '{done} of {all} approved', waitsFor: 'waiting', approvedBy: 'approved by {person}',
     approveAs: 'Approve for', technical: 'Technical details', emptyQueue: 'Nothing here.', rawRequest: 'Request (JSON)', rawFacts: 'Verified data (JSON)',
-    stateCode: 'State', toolName: 'Tool', target: 'Target', rules: 'Rules', actionId: 'Action ID', event: 'What happened', result: 'Result',
+    stateCode: 'State', toolName: 'Tool', rules: 'Rules', actionId: 'Action ID', result: 'Result',
     fingerprint: 'Fingerprint', filterAction: 'Action ID', filterPerson: 'Person', filterTool: 'Tool', whoApproves: 'Who approves',
-    notifies: 'Notifies', editTitle: 'Try a change', editHint: 'Edit the rules on the left and compare the results on the right. The rules in use do not change.',
-    before: 'Before', after: 'After', chooseTool: 'Tool',
+    notifies: 'Notifies', editTitle: 'Try a change',
+    chooseTool: 'Tool',
+    welcome: 'What the AI wants to do waits for you',
   },
 };
 
@@ -245,20 +246,21 @@ const zh: Words = {
   },
   ui: {
     yes: '是', no: '否', menu: '主菜单',
-    needsYou: '等待人工处理', needsYouNone: '目前没有需要人工处理的动作。', open: '去处理',
+    needsYou: '等待人工处理', pages: '翻页', newer: '较新', older: '较早', open: '去处理',
     pendingHint: '有人批准后才会继续',
     heldHint: '情况异常，已暂停等人核实',
     unknownHint: '对方系统没有答复，需要人工核实',
     sinceStart: '全部动作', ruleTime: '规则判断耗时', what: '动作', who: '发起人', status: '状态', why: '原因', when: '更新时间',
     requestedAt: '提交时间', deadline: '处理期限', whyApproval: '为什么需要审批', whyHeld: '为什么被隔离', whyResult: '原因',
-    request: '请求内容', verified: '核实到的数据', verifiedHint: '直接从业务系统读取，不是 AI 提供的。',
+    request: 'AI 想做什么', verified: '系统核实到的',
     claim: 'AI 的说明', claimHint: '未经核实，不要只凭这一条做决定。', evidence: '提到的单据',
     decide: '你的决定', progress: '已批准 {done} / {all}', waitsFor: '等待批准', approvedBy: '{person} 已批准',
     approveAs: '审批身份', technical: '技术信息', emptyQueue: '这里没有动作。', rawRequest: '请求内容（JSON）', rawFacts: '核实到的数据（JSON）',
-    stateCode: '状态代码', toolName: '工具', target: '对象', rules: '符合的规则', actionId: '动作编号', event: '发生了什么', result: '结果',
+    stateCode: '状态代码', toolName: '工具', rules: '符合的规则', actionId: '动作编号', result: '结果',
     fingerprint: '事件指纹', filterAction: '动作编号', filterPerson: '操作人', filterTool: '工具名称', whoApproves: '由谁审批',
-    notifies: '通知', editTitle: '试改规则', editHint: '在左侧修改规则，在右侧查看结果有什么不同。正在使用的规则不会改变。',
-    before: '修改前', after: '修改后', chooseTool: '工具',
+    notifies: '通知', editTitle: '试改规则',
+    chooseTool: '工具',
+    welcome: 'AI 想做的事，由你放行',
   },
 };
 
@@ -372,20 +374,21 @@ const ja: Words = {
   },
   ui: {
     yes: 'はい', no: 'いいえ', menu: 'メインメニュー',
-    needsYou: '判断を待っています', needsYouNone: '判断を待っている操作はありません。', open: '開く',
+    needsYou: '判断を待っています', pages: 'ページ', newer: '新しい', older: '古い', open: '開く',
     pendingHint: '承認されるまで先へ進みません',
     heldHint: '通常と異なるため、確認のために止めました',
     unknownHint: '相手のシステムから回答がなく、確認が必要です',
     sinceStart: 'すべての操作', ruleTime: '規則の判定時間', what: '操作', who: '依頼者', status: '状態', why: '理由', when: '更新',
     requestedAt: '依頼日時', deadline: '期限', whyApproval: '承認が必要な理由', whyHeld: '保留の理由', whyResult: '理由',
-    request: '依頼の内容', verified: '確認済みのデータ', verifiedHint: '業務システムから直接読み取ったもので、AI の申告ではありません。',
+    request: 'AI がしたいこと', verified: 'システムが確認したこと',
     claim: 'AI の説明', claimHint: '未確認です。これだけで判断しないでください。', evidence: '挙げられた書類',
     decide: 'あなたの判断', progress: '{all} 件中 {done} 件承認済み', waitsFor: '承認待ち', approvedBy: '{person} が承認',
     approveAs: '承認の区分', technical: '技術情報', emptyQueue: 'ここには操作がありません。', rawRequest: '依頼の内容（JSON）', rawFacts: '確認済みのデータ（JSON）',
-    stateCode: '状態コード', toolName: 'ツール', target: '対象', rules: '該当した規則', actionId: '操作 ID', event: '出来事', result: '結果',
+    stateCode: '状態コード', toolName: 'ツール', rules: '該当した規則', actionId: '操作 ID', result: '結果',
     fingerprint: 'フィンガープリント', filterAction: '操作 ID', filterPerson: '担当者', filterTool: 'ツール名', whoApproves: '承認者',
-    notifies: '通知先', editTitle: '規則の変更を試す', editHint: '左で規則を編集し、右で結果の違いを確認します。使用中の規則は変わりません。',
-    before: '変更前', after: '変更後', chooseTool: 'ツール',
+    notifies: '通知先', editTitle: '規則の変更を試す',
+    chooseTool: 'ツール',
+    welcome: 'AI がすることは、あなたが決めます',
   },
 };
 
@@ -499,20 +502,21 @@ const ko: Words = {
   },
   ui: {
     yes: '예', no: '아니요', menu: '주 메뉴',
-    needsYou: '결정을 기다리는 작업', needsYouNone: '결정을 기다리는 작업이 없습니다.', open: '열기',
+    needsYou: '결정을 기다리는 작업', pages: '페이지', newer: '최신', older: '이전', open: '열기',
     pendingHint: '누군가 승인해야 계속됩니다',
     heldHint: '평소와 달라 확인을 위해 멈췄습니다',
     unknownHint: '상대 시스템의 응답이 없어 확인이 필요합니다',
     sinceStart: '전체 작업', ruleTime: '규칙 판단 시간', what: '작업', who: '요청자', status: '상태', why: '이유', when: '업데이트',
     requestedAt: '요청 시간', deadline: '기한', whyApproval: '승인이 필요한 이유', whyHeld: '보류된 이유', whyResult: '이유',
-    request: '요청 내용', verified: '확인된 데이터', verifiedHint: '업무 시스템에서 직접 읽은 것으로, AI가 제공한 것이 아닙니다.',
+    request: 'AI가 하려는 일', verified: '시스템이 확인한 내용',
     claim: 'AI의 설명', claimHint: '확인되지 않았습니다. 이것만으로 결정하지 마세요.', evidence: '언급된 문서',
     decide: '나의 결정', progress: '{all}건 중 {done}건 승인됨', waitsFor: '승인 대기', approvedBy: '{person} 승인',
     approveAs: '승인 구분', technical: '기술 정보', emptyQueue: '여기에는 작업이 없습니다.', rawRequest: '요청 내용(JSON)', rawFacts: '확인된 데이터(JSON)',
-    stateCode: '상태 코드', toolName: '도구', target: '대상', rules: '해당 규칙', actionId: '작업 ID', event: '발생한 일', result: '결과',
+    stateCode: '상태 코드', toolName: '도구', rules: '해당 규칙', actionId: '작업 ID', result: '결과',
     fingerprint: '지문', filterAction: '작업 ID', filterPerson: '사용자', filterTool: '도구 이름', whoApproves: '승인자',
-    notifies: '알림', editTitle: '규칙 변경 시험', editHint: '왼쪽에서 규칙을 고치고 오른쪽에서 결과의 차이를 확인하세요. 사용 중인 규칙은 바뀌지 않습니다.',
-    before: '변경 전', after: '변경 후', chooseTool: '도구',
+    notifies: '알림', editTitle: '규칙 변경 시험',
+    chooseTool: '도구',
+    welcome: 'AI가 하려는 일은 당신이 결정합니다',
   },
 };
 
@@ -551,6 +555,16 @@ export function speak(lang: Lang) {
         return value.toLocaleString(LOCALES[lang]);
       }
       return typeof value === 'string' ? value : JSON.stringify(value);
+    },
+    // Heads a list: today, yesterday, then the date.
+    day: (iso: string): string => {
+      const at = new Date(iso);
+      if (Number.isNaN(at.getTime())) return '—';
+      const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+      const days = Math.round((midnight(at) - midnight(new Date())) / 86400_000);
+      const text = days === 0 || days === -1 ? new Intl.RelativeTimeFormat(LOCALES[lang], { numeric: 'auto' }).format(days, 'day')
+        : new Intl.DateTimeFormat(LOCALES[lang], { dateStyle: 'long' }).format(at);
+      return text[0].toLocaleUpperCase(LOCALES[lang]) + text.slice(1);
     },
     ago: (iso?: string): string => {
       const at = Date.parse(iso || '');

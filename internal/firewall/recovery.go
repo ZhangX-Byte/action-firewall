@@ -6,9 +6,9 @@ import (
 	"runtime/debug"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const (

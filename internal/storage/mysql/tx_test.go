@@ -8,14 +8,15 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
-	"action-firewall/internal/storage/lifecycle"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/lifecycle"
 	driver "github.com/go-sql-driver/mysql"
 )
 
@@ -137,6 +138,28 @@ func TestInTxRepeatsRolledBackTransactions(t *testing.T) {
 			t.Errorf("%s: %d attempts, %v, want %d", tc.name, n, err, tc.want)
 		}
 	}
+}
+
+// Without an action there is no row that would let one event wait for the other, so all but
+// one lose the race for the next number. None of them may give up for that.
+func TestManyEventsOfOneUnknownAction(t *testing.T) {
+	store := New(NewMigratedDB(t))
+	const writers, each = 16, 4
+	var wg sync.WaitGroup
+	for range writers {
+		wg.Go(func() {
+			for range each {
+				if err := store.AppendAudit(t.Context(), audit.Event{TenantID: "tenant_a", ActionID: "act_unknown", EventType: "noise", OccurredAt: testTime}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if events, err := store.AuditChain(t.Context(), "tenant_a", "act_unknown", 0, 100); err != nil || len(events) != writers*each {
+		t.Errorf("%d events, %v, want %d", len(events), err, writers*each)
+	}
+	t.Logf("repeated transactions: %d", store.repeats.Load())
 }
 
 // The server may have committed before the connection broke, so running the
@@ -312,7 +335,7 @@ func TestBatchesNeverWaitForLockedRows(t *testing.T) {
 			if _, err := lt.Message(ctx, id, true); err != nil {
 				return err
 			}
-			if got, err := store.ClaimOutbox(ctx, testTime.Add(time.Hour), time.Minute, 100); err != nil || len(got) != total-1 {
+			if got, err := store.ClaimOutbox(ctx, "test", testTime.Add(time.Hour), time.Minute, 100); err != nil || len(got) != total-1 {
 				t.Errorf("next to a locked message: %d, %v, want %d", len(got), err, total-1)
 			}
 			return nil
@@ -321,6 +344,47 @@ func TestBatchesNeverWaitForLockedRows(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+// A grant that uses a delegation is stored before its end or not at all (ADR 0001 section 11),
+// so it waits for an end that is about to be committed.
+func TestAGrantWaitsForTheEndOfItsDelegation(t *testing.T) {
+	db := NewMigratedDB(t)
+	store := New(db)
+	if _, err := store.CreateDelegation(t.Context(), ports.CreateDelegationInput{TenantID: "tenant_a", DelegationID: "dlg_1", RouteID: "ops", Delegator: "bob", Delegate: "dave",
+		EndsAt: testTime.Add(time.Hour), Now: testTime, Audit: func(d staging.Delegation) ([]audit.Event, error) {
+			return []audit.Event{{TenantID: d.TenantID, ActionID: ports.DelegationAudit(d.ID), EventType: "delegation.created", OccurredAt: testTime}}, nil
+		}}); err != nil {
+		t.Fatal(err)
+	}
+	it := stageRow(t, store, false)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	end, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer end.Rollback()
+	if _, err := end.ExecContext(ctx, `UPDATE approval_delegations SET ended_at = ?, ended_by = 'bob'`, testTime); err != nil {
+		t.Fatal(err)
+	}
+	granted := make(chan error, 1)
+	go func() {
+		_, err := store.GrantApproval(ctx, ports.GrantInput{Ref: ports.RefOf(it), RouteID: "ops", Round: 1, ApprovedBy: "dave", For: ports.ActingFor{DelegationID: "dlg_1", Person: "bob"},
+			TokenID: "apr_" + randomHex(t, 16), TokenHash: randomHex(t, 32), TokenExpires: testTime.Add(time.Minute), PermitUntil: testTime.Add(time.Minute), Now: testTime, Effects: note})
+		granted <- err
+	}()
+	select {
+	case err := <-granted:
+		t.Fatalf("the grant did not wait: %v", err)
+	case <-time.After(500 * time.Millisecond):
+	}
+	if err := end.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-granted; !errors.Is(err, ports.ErrDelegationEnded) {
+		t.Errorf("a grant after the end: %v", err)
+	}
 }
 
 func TestBatchesLockOnlyWhatTheyReturn(t *testing.T) {
@@ -387,7 +451,7 @@ func TestBatchesLockOnlyWhatTheyReturn(t *testing.T) {
 		}
 	}
 	err := database{store}.InTx(ctx, func(lt lifecycle.Tx) error {
-		if _, err := lt.DueMessages(ctx, testTime, limit); err != nil {
+		if _, err := lt.DueMessages(ctx, "test", testTime, limit); err != nil {
 			return err
 		}
 		var locked int
@@ -462,7 +526,7 @@ func TestQueriesFollowAnIndex(t *testing.T) {
 		{"leases", "range:ix_intents_lease", false, leaseExpiredQuery, []any{"EXECUTING", at, at, 10}},
 		{"overdue", "range:ix_intents_state", false, fmt.Sprintf(overdueQuery, ", ?", "NOT"), []any{"tenant_a", "tenant_b", at, 10}},
 		{"overdue with reservations", "range:ix_intents_state", false, fmt.Sprintf(overdueQuery, ", ?", ""), []any{"tenant_a", "tenant_b", at, 10}},
-		{"outbox", "range:ix_outbox_due", false, dueMessagesQuery, []any{at, 10}},
+		{"outbox", "range:ix_outbox_kind_due", false, dueMessagesQuery, []any{"test", at, 10}},
 		{"lock usage", "const:PRIMARY", false, lockUsageQuery, usageKey},
 		{"change usage", "range:PRIMARY", false, updateUsageQuery, append([]any{1, 0, at}, usageKey...)},
 		{"search", "ref:ix_audit_time", false, searchQuery, searchArgs},

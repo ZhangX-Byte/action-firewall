@@ -1,14 +1,15 @@
-import { ChevronDown, ChevronRight, Download, Search } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { ChevronDown, Download, Search } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
-import { useI18n } from '../i18n';
+import { fill, useI18n } from '../i18n';
 import { usePeople } from '../i18n/people';
-import { useWords } from '../i18n/words';
-import { CopyHash, formatTime, Note, PageHead, StatusBadge } from '../components/ui';
+import { money, useWords } from '../i18n/words';
+import { CopyHash, formatTime, Note, PageHead, Section, StatusBadge, useRows } from '../components/ui';
 import { ActionHistory, LiveState, PersonOf, ReconcileNote, ResolutionNote, RunningNote, Timeline } from '../components/ActionRecord';
+import { Art, ToolTile } from '../components/art';
 import { ActionChecks } from '../components/Checks';
 import { movesByItself, nextRefresh } from '../execution';
 import { explainError, explainFailure } from '../i18n/explain';
@@ -19,7 +20,7 @@ import { usePolling } from '../usePolling';
 function SingleAction({ actionId }: { actionId: string }) {
   const { token } = useAuth();
   const { t } = useI18n();
-  const { tool, reason } = useWords();
+  const { tool, amount, reason } = useWords();
   const [detail, setDetail] = useState<IntentDetailResponse>();
 
   const load = useCallback(async () => setDetail(await api.getIntent(token, actionId)), [token, actionId]);
@@ -37,9 +38,10 @@ function SingleAction({ actionId }: { actionId: string }) {
   if (!detail || !intent) return null;
   const failure = explainFailure(intent, t);
   return (
-    <section className="card space-y-4 p-6 text-slate-700">
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-lg font-semibold text-slate-900">{tool(intent.tool_name)}</h2>
+    <section className="card space-y-3 p-4 text-slate-700">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <ToolTile tool={intent.tool_name} />
+        <h2 className="text-2xl font-extrabold text-slate-900">{tool(intent.tool_name)} {amount(intent.action?.arguments)}</h2>
         <LiveState state={intent.state} />
         {intent.failure_reason && <span title={intent.failure_reason}>{reason(intent.failure_reason)}</span>}
       </div>
@@ -48,7 +50,7 @@ function SingleAction({ actionId }: { actionId: string }) {
       <RunningNote detail={detail} status={status} onRefresh={resume} />
       <ReconcileNote detail={detail} status={status} onRefresh={resume} />
       <ActionChecks detail={detail} />
-      <ActionHistory detail={detail} />
+      <div className="folds"><ActionHistory detail={detail} /></div>
     </section>
   );
 }
@@ -67,8 +69,8 @@ function OtherChain({ id, scope }: { id: string; scope?: 'installation' }) {
 
 export function Audit() {
   const { token, meta } = useAuth();
-  const { t } = useI18n();
-  const { ui, state, tool: toolWord, reason } = useWords();
+  const { t, lang } = useI18n();
+  const { ui, state, tool: toolWord, reason, day } = useWords();
   const A = t.audit;
   const people = usePeople();
   const P = people.audit;
@@ -85,11 +87,18 @@ export function Audit() {
   const [tool, setTool] = useState('');
   const [decision, setDecision] = useState('');
   const [events, setEvents] = useState<AuditEvent[]>([]);
-  const [total, setTotal] = useState(0);
-  const [expanded, setExpanded] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [total, setTotal] = useState<number>(); // undefined until it is known
+  const [expanded, setExpanded] = useState<AuditEvent>();
+  const [loading, setLoading] = useState(true);
+
+  const [card, rows] = useRows(2.46, 6.9, lang + scope);
+  const [page, setPage] = useState(0);
+  const single = actionId.trim();
+  // The events of one action belong together: they are shown at once.
+  const size = single ? 100 : rows;
 
   const load = useCallback(async () => {
+    if (!size) return;
     setLoading(true);
     try {
       const res = await api.audit(token, {
@@ -98,10 +107,11 @@ export function Audit() {
         tool: tool.trim() || undefined,
         decision: decision || undefined,
         scope,
-        limit: 100,
+        limit: size,
+        offset: page * size,
       });
       setError('');
-      setExpanded(null);
+      setExpanded(undefined);
       setEvents(res.events || []);
       if (meta?.demo_mode) inspected(res.events || []);
       setTotal(res.total || 0);
@@ -113,13 +123,22 @@ export function Audit() {
     } finally {
       setLoading(false);
     }
-  }, [token, actionId, actorId, tool, decision, scope, inspected, meta?.demo_mode, t, P]);
+  }, [token, actionId, actorId, tool, decision, scope, size, page, inspected, meta?.demo_mode, t, P]);
 
+  useEffect(() => { setPage(0); }, [actionId, actorId, tool, decision, scope, size]);
   useEffect(() => {
     void load();
   }, [load]);
 
-  const single = actionId.trim();
+  // Newest first, one group for each day.
+  const days: [string, AuditEvent[]][] = [];
+  for (const ev of events) {
+    const name = day(ev.occurred_at);
+    if (days.at(-1)?.[0] !== name) days.push([name, []]);
+    days.at(-1)![1].push(ev);
+  }
+
+  const pages = Math.ceil((total || 0) / size);
   const filters = {
     action_id: actionId.trim() || undefined,
     actor_id: actorId.trim() || undefined,
@@ -129,25 +148,9 @@ export function Audit() {
   };
 
   return (
-    <div className="space-y-5">
-      <PageHead title={A.title} hint={`${A.subtitlePrefix}${total}${A.subtitleSuffix}`}>
-        {(['csv', 'jsonl'] as const).map((format) => (
-          <button key={format} type="button" onClick={() => void api.exportAudit(token, format, filters)} className="btn-quiet">
-            <Download className="h-4 w-4" aria-hidden="true" />{format === 'csv' ? A.exportCSV : A.exportJSONL}
-          </button>
-        ))}
-      </PageHead>
+    <div className="space-y-3">
+      <PageHead title={A.title} />
 
-      {admin && (
-        <div>
-          <label className="label" htmlFor="audit-scope">{P.scope}</label>
-          <select id="audit-scope" value={scope || ''} onChange={(e) => { setWide(e.target.value !== ''); setActionId(''); }} className="input sm:max-w-xs">
-            <option value="">{P.tenant}</option>
-            <option value="installation">{P.installation}</option>
-          </select>
-          {scope && <p className="mt-1 text-slate-500">{P.installationHint}</p>}
-        </div>
-      )}
       {error && <Note kind="err">{error}</Note>}
 
       <form
@@ -155,8 +158,16 @@ export function Audit() {
           e.preventDefault();
           void load();
         }}
-        className="card grid items-end gap-4 p-5 sm:grid-cols-2 lg:grid-cols-[repeat(4,minmax(0,1fr))_auto]"
+        className="card flex flex-wrap items-end gap-x-3 gap-y-2 px-4 py-2.5 [&>label]:min-w-[9rem] [&>label]:flex-1"
       >
+        {admin && (
+          <label className="label">{P.scope}
+            <select value={scope || ''} title={scope && P.installationHint} onChange={(e) => { setWide(e.target.value !== ''); setActionId(''); }} className="input font-normal">
+              <option value="">{P.tenant}</option>
+              <option value="installation">{P.installation}</option>
+            </select>
+          </label>
+        )}
         <label className="label">{ui.filterAction}
           <input value={actionId} onChange={(e) => setActionId(e.target.value)} className="input font-normal" />
         </label>
@@ -173,55 +184,75 @@ export function Audit() {
           </select>
         </label>
         <button type="submit" className="btn-primary"><Search className="h-4 w-4" aria-hidden="true" />{t.common.search}</button>
+        {(['csv', 'jsonl'] as const).map((format) => (
+          <button key={format} type="button" onClick={() => void api.exportAudit(token, format, filters)} className="btn-quiet">
+            <Download className="h-4 w-4" aria-hidden="true" />{format === 'csv' ? A.exportCSV : A.exportJSONL}
+          </button>
+        ))}
       </form>
 
       {single && events[0]?.action_id === single && (scope || single.includes(':')
         ? <OtherChain key={single} id={single} scope={scope} />
         : <SingleAction key={single} actionId={single} />)}
 
-      <section className="card overflow-hidden">
-        {events.length === 0 ? <p className="px-5 py-14 text-center text-slate-500">{loading ? A.searching : A.empty}</p> : (
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[60rem] text-left">
-              <thead className="table-head">
-                <tr>
-                  <th className="w-10 px-4 py-3" />
-                  {[A.colTime, ui.event, ui.what, ui.result, ui.filterPerson, ui.fingerprint].map((name) => <th key={name} className="px-4 py-3 font-medium">{name}</th>)}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {events.map((ev, idx) => {
-                  const open = expanded === idx;
-                  return (
-                    <Fragment key={`${ev.event_hash || idx}-${idx}`}>
-                      <tr onClick={() => setExpanded(open ? null : idx)} className={`cursor-pointer ${open ? 'bg-slate-50' : 'hover:bg-slate-50'}`}>
-                        <td className="px-4 py-3.5">
-                          <button type="button" aria-expanded={open} aria-label={ui.technical} className="block text-slate-400">
-                            {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                          </button>
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3.5 text-slate-600">{formatTime(ev.occurred_at)}</td>
-                        <td className="px-4 py-3.5" title={ev.event_type}>
-                          <span className="font-medium text-slate-900">{eventWords[ev.event_type] || people.events[ev.event_type] || ev.event_type}</span>
-                          {ev.reason_code && <span className="block text-slate-600" title={ev.reason_code}>{reason(ev.reason_code)}</span>}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3.5 text-slate-800" title={ev.action_id}>{ev.tool ? toolWord(ev.tool) : ev.action_id.includes(':') ? ev.action_id.replace(/^(delegation:.{12}).+/, '$1…') : '—'}</td>
-                        <td className="px-4 py-3.5"><StatusBadge value={ev.state || ev.decision} /></td>
-                        <td className="px-4 py-3.5 text-slate-700">{ev.actor_id ? <PersonOf event={ev} /> : '—'}</td>
-                        <td className="px-4 py-3.5"><CopyHash value={ev.event_hash} length={8} /></td>
-                      </tr>
-                      {open && (
-                        <tr className="bg-slate-50">
-                          <td colSpan={7} className="px-5 pb-5">
-                            <pre className="overflow-x-auto rounded-lg border border-border bg-white p-4 font-mono text-xs text-slate-700">{JSON.stringify(ev, null, 2)}</pre>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })}
-              </tbody>
-            </table>
+      <section ref={card} className="card overflow-hidden">
+        {events.length === 0 && <div className="px-4 pb-8 pt-3 text-center text-slate-600"><Art name="tray" className="mx-auto h-24 w-24" />{loading ? A.searching : A.empty}</div>}
+        {days.map(([name, list]) => (
+          <section key={name}>
+            <h2 className="border-b border-border bg-slate-50 px-4 py-1 text-xs font-semibold text-slate-600">{name}</h2>
+            {/* The line on the left says that each step follows from the one before it. */}
+            <ol className="relative divide-y divide-slate-100 before:absolute before:bottom-5 before:left-[1.4375rem] before:top-5 before:w-0.5 before:bg-slate-200">
+              {list.map((ev, i) => {
+                const open = expanded === ev;
+                const amount = ev.demo_summary?.amount_minor;
+                return (
+                  <li key={`${ev.event_hash}-${i}`} className={`relative ${open ? 'bg-accent-50' : ''}`}>
+                    <span className={`absolute left-[1.125rem] top-[0.8rem] z-[1] h-3 w-3 rounded-full border-2 bg-white ${open ? 'border-accent-500' : 'border-slate-300'}`} aria-hidden="true" />
+                    <button type="button" aria-expanded={open} title={ev.event_type} onClick={() => setExpanded(open ? undefined : ev)}
+                      className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-2 pl-11 pr-4 text-left transition-colors hover:bg-slate-50 lg:min-h-[2.4rem] lg:grid-cols-[4.5rem_minmax(0,2.4fr)_minmax(0,1fr)_7.5rem_minmax(0,0.9fr)_1rem] lg:py-1">
+                      <time dateTime={ev.occurred_at} className="min-w-0 truncate tabular-nums text-slate-600">{new Date(ev.occurred_at).toLocaleTimeString(undefined, { hour12: false })}{ev.actor_id && <span className="lg:hidden"> · <PersonOf event={ev} /></span>}</time>
+                      <span className="order-1 col-span-2 min-w-0 lg:order-none lg:col-span-1 lg:truncate">
+                        <span className="font-bold text-slate-900">{eventWords[ev.event_type] || people.events[ev.event_type] || ev.event_type}</span>
+                        {ev.reason_code && <span className="ml-3 text-slate-600">{reason(ev.reason_code)}</span>}
+                      </span>
+                      <span className="order-2 flex min-w-0 items-center gap-2 font-semibold text-slate-900 lg:order-none">
+                        {ev.tool && <ToolTile tool={ev.tool} className="h-7 w-7" />}
+                        <span className="min-w-0 truncate" title={ev.action_id}>{ev.tool ? toolWord(ev.tool) : ev.action_id.includes(':') ? ev.action_id.replace(/^(delegation:.{12}).+/, '$1…') : '—'}{amount !== undefined && ` ${money(amount / 100, 'CNY', lang)}`}</span>
+                      </span>
+                      <span className="order-3 justify-self-end lg:order-none lg:justify-self-start"><StatusBadge value={ev.state || ev.decision} /></span>
+                      <span className="hidden min-w-0 truncate text-slate-700 lg:block">{ev.actor_id ? <PersonOf event={ev} /> : '—'}</span>
+                      <ChevronDown className={`col-start-2 row-start-1 h-4 w-4 justify-self-end text-slate-400 transition-transform lg:col-start-auto lg:row-start-auto ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+                    </button>
+                    {open && (
+                      <div className="space-y-2.5 pb-3 pl-11 pr-4 pt-1">
+                        <dl className="flex flex-wrap gap-x-8 gap-y-1">
+                          {([
+                            [ui.actionId, <CopyHash value={ev.action_id} length={48} />],
+                            [A.colTime, <span className="px-1">{formatTime(ev.occurred_at)}</span>],
+                            [ui.fingerprint, <CopyHash value={ev.event_hash} length={24} />],
+                          ] as [string, React.ReactNode][]).map(([label, value]) => (
+                            <div key={label} className="flex min-w-0 items-baseline gap-1.5"><dt className="shrink-0 text-slate-600">{label}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{value}</dd></div>
+                          ))}
+                        </dl>
+                        <Section title={ui.technical}>
+                          <pre className="max-h-72 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-xs text-slate-800">{JSON.stringify(ev, null, 2)}</pre>
+                        </Section>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        ))}
+        {events.length > 0 && (
+          <div className="flex min-h-[3.25rem] flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2">
+          <span className="text-slate-600">{fill(A.count, { n: total ?? '…' })}</span>
+          {pages > 1 && <nav aria-label={ui.pages} className="flex items-center gap-2">
+            <button type="button" className="btn-quiet" disabled={page === 0 || loading} onClick={() => setPage(page - 1)}>{ui.newer}</button>
+            <span className="px-1 tabular-nums text-slate-600">{page + 1} / {pages}</span>
+            <button type="button" className="btn-quiet" disabled={page + 1 >= pages || loading} onClick={() => setPage(page + 1)}>{ui.older}</button>
+          </nav>}
           </div>
         )}
       </section>

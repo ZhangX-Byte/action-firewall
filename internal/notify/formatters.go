@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 )
 
 // FormatPayload renders one redacted informational notification for the
@@ -21,6 +23,14 @@ func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, e
 
 // formatPayload takes the time for platforms whose signature expires.
 func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, map[string]string, error) {
+	markup := markdownText
+	switch cfg.Type {
+	case "generic":
+		markup = func(s string) string { return s } // JSON, without markup
+	case "slack":
+		markup = slackText
+	}
+	msg = msg.with(markup)
 	title := buildTitle(msg)
 	markdown := buildMarkdownBody(title, msg)
 	headers := map[string]string{}
@@ -115,7 +125,7 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 		blocks := []any{
 			map[string]any{
 				"type": "header",
-				"text": map[string]any{"type": "plain_text", "text": truncate(title, 150)},
+				"text": map[string]any{"type": "plain_text", "text": truncate(slackPlain.Replace(title), 150)},
 			},
 			map[string]any{
 				"type": "section",
@@ -137,18 +147,14 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 		if len(msg.ApprovalRoutes) > 0 {
 			metaLines = append(metaLines, fmt.Sprintf("Routes: `%s`", strings.Join(msg.ApprovalRoutes, ", ")))
 		}
-		if msg.Summary != "" {
-			metaLines = append(metaLines, fmt.Sprintf("Summary: %s", truncate(msg.Summary, 240)))
-		}
 		if msg.AuditRef != "" {
 			metaLines = append(metaLines, fmt.Sprintf("Audit Ref: `%s`", truncate(msg.AuditRef, 24)))
 		}
-		blocks = append(blocks, map[string]any{
-			"type": "context",
-			"elements": []any{
-				map[string]any{"type": "mrkdwn", "text": strings.Join(metaLines, " · ")},
-			},
-		})
+		meta := []any{map[string]any{"type": "mrkdwn", "text": strings.Join(metaLines, " · ")}}
+		if msg.Summary != "" { // Slack makes mentions of words such as @channel in other texts
+			meta = append(meta, map[string]any{"type": "plain_text", "text": "Summary: " + truncate(slackPlain.Replace(msg.Summary), 240)})
+		}
+		blocks = append(blocks, map[string]any{"type": "context", "elements": meta})
 		if msg.ConsoleURL != "" {
 			blocks = append(blocks, map[string]any{
 				"type": "actions",
@@ -193,6 +199,18 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 		return nil, nil, fmt.Errorf("unsupported channel type %q", cfg.Type)
 	}
 }
+
+// Callers choose the summary and parts of the other texts. In a chat they must not look like
+// lines, links or mentions of the gateway.
+var (
+	markdownPlain = strings.NewReplacer("`", "'", "[", "［", "]", "］", "<", "＜", ">", "＞")
+	slackMarkup   = strings.NewReplacer("`", "'", "&", "&amp;", "<", "&lt;", ">", "&gt;")
+	slackPlain    = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">")
+)
+
+func markdownText(s string) string { return markdownPlain.Replace(oneLine(s)) }
+func slackText(s string) string    { return slackMarkup.Replace(oneLine(s)) }
+func oneLine(s string) string      { return strings.Join(strings.Fields(redact.Visible(s)), " ") }
 
 func buildTitle(msg Message) string {
 	prefix := ""

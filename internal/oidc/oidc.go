@@ -21,8 +21,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
 )
 
 const (
@@ -30,6 +30,9 @@ const (
 	maxKeyIDBytes   = 256
 	maxApproverRune = 128 // the column of migration 008
 	logPause        = time.Minute
+
+	// otherIssuer stands in the log for one that only the token names.
+	otherIssuer = "none of those configured"
 )
 
 // ErrKeysUnavailable is part of the error if an issuer has not given any keys for a day.
@@ -178,7 +181,8 @@ func (a approversNextTo) Approvers(tenantID string) ([]identity.ApproverIdentity
 }
 
 // refuse logs why, for a person who cannot sign in, but not more often than a flood of
-// wrong tokens may cause. The issuer and the reasons come from the configuration.
+// wrong tokens may cause. Neither the issuer nor the reason comes from the token. Without an
+// issuer it was no JWT, for example a wrong static token, and is not logged.
 func (p *Provider) refuse(issuer string, reason error) error {
 	if issuer != "" {
 		id := issuer + " " + reason.Error()
@@ -221,7 +225,7 @@ func (p *Provider) verify(ctx context.Context, credential string, use func(Issue
 	name, _ := claims["iss"].(string)
 	is := p.issuers[name]
 	if is == nil {
-		return none("", errors.New("the issuer is not configured"))
+		return none(otherIssuer, errors.New("the issuer is not configured"))
 	}
 	i := -1
 	// More than one audience is refused: the token counts for one use, and none of the

@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 func newSecret() string { return rand.Text() + rand.Text() }
@@ -297,6 +297,9 @@ func (c *clients) repeat(d *deal) {
 		in.t.Errorf("%s is %s, but was accepted again: %+v", d.order, was.State, a)
 	}
 	d.id = a.id()
+	if a.state() == string(staging.PendingApproval) && !d.waits {
+		c.approve(d) // the approval was one of the action that is over
+	}
 }
 
 // stop ends the traffic and says how much there was.
@@ -705,7 +708,8 @@ func (in *install) links() *links {
 
 func (l *links) of(t *testing.T, id string) (token string) {
 	t.Helper()
-	eventually(t, 20*time.Second, "the approval request for "+id+" arrives", func() error {
+	// If the worker that had the message was killed, the next one gets it after a minute.
+	eventually(t, recoveryTime, "the approval request for "+id+" arrives", func() error {
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if token = l.tokens[id]; token == "" {
@@ -741,7 +745,8 @@ func TestRotationOfTheSigningSecrets(t *testing.T) {
 	for _, credential := range []string{credentialSecret, bundleSecret} {
 		t.Run(credential, func(t *testing.T) {
 			t.Parallel()
-			in := newInstall(t, rules{}, "ACTION_FIREWALL_SYNC_WAIT=0")
+			// Without a directory for its anchors a worker warns, and no warning may appear here.
+			in := newInstall(t, rules{}, "ACTION_FIREWALL_SYNC_WAIT=0", "ACTION_FIREWALL_ANCHOR_DIR="+t.TempDir())
 			before, after := map[string]string{}, map[string]string{}
 			names := []string{approvalSecret, credential, webhookSecret}
 			for _, name := range names {
@@ -812,9 +817,12 @@ func TestRotationOfTheSigningSecrets(t *testing.T) {
 // key, so that somebody finds out before the callers do.
 func (in *install) noticed(p *process, id, event, keyID string) {
 	in.t.Helper()
-	if n := in.number(`SELECT COUNT(*) FROM audit_events WHERE action_id = ? AND event_type = ?`, id, event); n == 0 {
-		in.t.Errorf("the audit log of %s has no %s", id, event)
-	}
+	eventually(in.t, 5*time.Second, "an event", func() error { // the claim of a query is stored before its answer
+		if n := in.number(`SELECT COUNT(*) FROM audit_events WHERE action_id = ? AND event_type = ?`, id, event); n == 0 {
+			return fmt.Errorf("the audit log of %s has no %s", id, event)
+		}
+		return nil
+	})
 	eventually(in.t, 5*time.Second, "a warning", func() error {
 		for line := range strings.Lines(p.logs.String()) {
 			if strings.Contains(line, "WARN") && strings.Contains(line, id) && strings.Contains(line, keyID) {

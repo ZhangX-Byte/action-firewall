@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // One worker after another meets a fault at an exact point of an action: it is

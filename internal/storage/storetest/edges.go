@@ -9,9 +9,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // The tests in this file are part of Run. They cover races between two
@@ -394,7 +394,8 @@ func testOutboxRefusesMistakes(f fixture) {
 		}
 	}
 	for name, err := range map[string]error{
-		"no limit": second(f.s.ClaimOutbox(f.ctx, f.now, time.Minute, 0)), "no lease": second(f.s.ClaimOutbox(f.ctx, f.now, 0, 1)), "no time": second(f.s.ClaimOutbox(f.ctx, time.Time{}, time.Minute, 1)),
+		"no limit": second(f.s.ClaimOutbox(f.ctx, "x", f.now, time.Minute, 0)), "no lease": second(f.s.ClaimOutbox(f.ctx, "x", f.now, 0, 1)), "no time": second(f.s.ClaimOutbox(f.ctx, "x", time.Time{}, time.Minute, 1)),
+		"no kind":       second(f.s.ClaimOutbox(f.ctx, "", f.now, time.Minute, 1)),
 		"no next time":  f.s.RescheduleOutbox(f.ctx, ports.DeliveryFailure{EventID: "msg_1"}, time.Time{}),
 		"foreign event": f.s.MarkDead(f.ctx, ports.DeliveryFailure{EventID: "msg_1"}, f.now, f.event(it.TenantID, "act_other", "outbox.dead", f.now)),
 	} {
@@ -402,7 +403,7 @@ func testOutboxRefusesMistakes(f fixture) {
 			f.Errorf("%s = %v, want ErrInvalidInput", name, err)
 		}
 	}
-	got := must(f.s.ClaimOutbox(f.ctx, f.now, time.Minute, 10))(f.T)
+	got := f.messages(f.now, time.Minute, 10)
 	if len(got) != 1 || got[0].Attempts != 1 {
 		f.Fatalf("claim = %+v", got)
 	}

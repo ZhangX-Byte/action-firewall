@@ -7,11 +7,11 @@ import (
 	"fmt"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 // Jobs of audit_jobs. VerificationOf reads the second one.
@@ -124,6 +124,7 @@ func (a Actions) FinishVerification(ctx context.Context, owner string, v ports.V
 		return err
 	}
 	v.StartedAt, v.FinishedAt, v.Through = utc(v.StartedAt), utc(v.FinishedAt), utc(v.Through)
+	v.Rechecked, v.Reread = utc(v.Rechecked), utc(v.Reread)
 	v.Detail = columns.Reason(v.Detail)
 	result, err := json.Marshal(v)
 	if err != nil {

@@ -16,7 +16,7 @@ export function LiveState({ state }: { state?: string }) {
   if (!isRunning(state)) return <StatusBadge value={state} />;
   const Icon = state === 'APPROVED' ? Clock : Loader2;
   return (
-    <span title={`${state} · ${t.execution.runningHint[state]}`} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-md bg-accent-50 px-2 py-0.5 text-xs font-medium text-accent-800 ring-1 ring-inset ring-accent-200">
+    <span title={`${state} · ${t.execution.runningHint[state]}`} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-sky-100 px-3 py-1 text-xs font-semibold text-sky-900">
       <Icon className={`h-3.5 w-3.5 shrink-0 ${state === 'APPROVED' ? '' : 'motion-safe:animate-spin'}`} aria-hidden="true" />
       {t.execution.running[state]}
     </span>
@@ -53,7 +53,7 @@ export function RunningNote({ detail, status, onRefresh }: { detail: IntentDetai
   // A claim that is over without a result: APPROVED again, or claimed once more.
   const interrupted = claims > (intent.state === 'APPROVED' ? 0 : 1);
   return (
-    <div role="status" className="rounded-lg border border-accent-200 bg-accent-50 px-4 py-3 text-sm text-accent-950">
+    <div role="status" className="rounded-xl bg-sky-50 px-4 py-2 text-sm text-sky-950">
       <p>{E.runningHint[intent.state]}</p>
       {intent.state === 'APPROVED'
         ? <p className="mt-1">{fill(E.startBy, { time: formatTime(intent.expires_at) })}</p>
@@ -73,9 +73,8 @@ export function ReconcileNote({ detail, status, onRefresh }: { detail: IntentDet
   const text = r.phase === 'waiting' ? fill(E.reconcileWaiting, { time: formatTime(r.nextAt) })
     : r.phase === 'exhausted' ? E.reconcileExhausted : E.reconcileManual;
   return (
-    <div role="status" className="rounded-lg border border-border bg-white px-4 py-3 text-sm text-slate-700">
-      <strong className="font-semibold text-slate-900">{E.reconcileTitle}</strong>
-      <p className="mt-1">{text}</p>
+    <div role="status" className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm text-slate-700">
+      <p><strong className="mr-3 font-semibold text-slate-900">{E.reconcileTitle}</strong>{text}</p>
       {r.phase !== 'manual' && (
         <>
           <p className="mt-1">{fill(E.reconcileQueries, { n: r.queries })}</p>
@@ -115,7 +114,7 @@ function AttemptCard({ attempt }: { attempt: Attempt }) {
     rows.push([E.attemptQueries, `${queries} · ${attempt.last_query_result || '—'}`], [E.attemptLastQuery, formatTime(attempt.last_query_at)]);
   }
   return (
-    <li className="rounded-md border border-border bg-white p-3 text-sm">
+    <li className="rounded-xl border border-border bg-white p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <CopyHash value={attempt.attempt_id} length={16} />
         {attempt.outcome && <StatusBadge value={attempt.outcome} />}
@@ -135,7 +134,7 @@ function AttemptCard({ attempt }: { attempt: Attempt }) {
       {hasContent(attempt.outcome_detail) && (
         <details className="mt-2">
           <summary className="cursor-pointer text-slate-600">{E.attemptDetail}</summary>
-          <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-md border border-border bg-slate-50 p-2.5 font-mono text-xs text-slate-700">
+          <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-border bg-slate-50 p-2.5 font-mono text-xs text-slate-700">
             {JSON.stringify(attempt.outcome_detail, null, 2)}
           </pre>
         </details>
@@ -187,15 +186,15 @@ export function Timeline({ data }: { data: TimelineResponse }) {
       }
     >
       {broken && (
-        <div role="alert" className="mb-2 flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
+        <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
           <div>{E.chainBrokenHint}{data.chain?.error && <code className="mt-1 block font-mono text-xs">{data.chain.error}</code>}</div>
         </div>
       )}
       {events.length === 0 ? <p className="text-sm text-slate-500">{E.timelineEmpty}</p> : (
-        <ol tabIndex={0} aria-label={E.timelineAria} className="max-h-80 divide-y divide-slate-100 overflow-y-auto rounded-md border border-border bg-white">
+        <ol tabIndex={0} aria-label={E.timelineAria} className="max-h-80 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-border bg-white">
           {events.map((ev, i) => (
-            <li key={ev.event_id || i} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2.5 text-sm">
+            <li key={ev.event_id || i} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-sm">
               <time dateTime={ev.occurred_at} className="shrink-0 text-slate-500">{formatTime(ev.occurred_at)}</time>
               <span className="min-w-0 flex-1 basis-48 text-slate-900" title={ev.event_type}>
                 {labels[ev.event_type] || people.events[ev.event_type] || ev.event_type}
@@ -227,7 +226,7 @@ export function ReevaluationNote({ events, intent }: { events: AuditEvent[]; int
     [V.answer, <span className="inline-flex flex-wrap items-center justify-end gap-1.5"><StatusBadge value={last.decision} /><span title={last.reason}>{reason(last.reason)}</span></span>],
   ];
   return (
-    <section className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-slate-800">
+    <section className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-slate-800">
       <h3 className="flex flex-wrap items-baseline gap-x-2 font-semibold text-amber-900">
         {V.title}<time dateTime={last.at} className="font-mono text-xs font-normal text-slate-600">{formatTime(last.at)}</time>
       </h3>
@@ -276,14 +275,12 @@ export function useTimeline(intent?: IntentSummary | null): TimelineState | unde
 export function ActionRecord({ detail, timeline: current }: { detail: IntentDetailResponse; timeline: TimelineState | undefined }) {
   const { t } = useI18n();
   const E = t.execution;
-  const { intent, attempts = [] } = detail;
-  if (!attempts.length && !current) return null;
+  const { attempts = [] } = detail;
   return (
-    <div className="space-y-2">
+    <>
       {attempts.length > 0 && (
         <Section
           title={E.attemptsTitle}
-          open={intent.state === 'UNKNOWN' || undefined}
           meta={<><span className="text-slate-500">{attempts.length}</span>{attempts.at(-1)?.outcome && <StatusBadge value={attempts.at(-1)?.outcome} />}</>}
         >
           <ol className="space-y-2">{attempts.map(a => <AttemptCard key={a.attempt_id} attempt={a} />)}</ol>
@@ -291,7 +288,7 @@ export function ActionRecord({ detail, timeline: current }: { detail: IntentDeta
       )}
       {current?.data && <Timeline data={current.data} />}
       {current?.failed && <p role="alert" className="text-sm text-rose-700">{E.timelineError}</p>}
-    </div>
+    </>
   );
 }
 

@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"slices"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 )
 
 // Everyone in a list of Access stands for all tenants or all callers.

@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
 )
 
 var errLeak = errors.New(rawLeak)

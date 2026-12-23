@@ -8,6 +8,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -18,7 +19,7 @@ import (
 	"os/signal"
 	"syscall"
 
-	"action-firewall/internal/loadgen"
+	"github.com/ZhangX-Byte/action-firewall/internal/loadgen"
 
 	driver "github.com/go-sql-driver/mysql"
 )
@@ -35,7 +36,7 @@ func main() {
 func run(ctx context.Context, args []string, out io.Writer) (err error) {
 	f := flag.NewFlagSet("rehearse-restore", flag.ContinueOnError)
 	program := f.String("program", "bin/action-firewall", "the action-firewall binary")
-	dsn := f.String("dsn", os.Getenv("ACTION_FIREWALL_MYSQL_DSN"), "an empty database named af_rehearse_...; it is dropped")
+	dsn := f.String("dsn", "", "an empty database named af_rehearse_...; it is dropped (default ACTION_FIREWALL_MYSQL_DSN)")
 	migrations := f.String("migrations", "migrations", "SQL migrations")
 	point := f.Bool("point-in-time", false, "return to a moment after the backup, with the binary log")
 	unguarded := f.Bool("unguarded", false, "skip the protection after the restore and expect that actions are sent twice")
@@ -43,6 +44,8 @@ func run(ctx context.Context, args []string, out io.Writer) (err error) {
 	if err := f.Parse(args); err != nil {
 		return err
 	}
+	// Not the default of the flag: the usage would print the password.
+	*dsn = cmp.Or(*dsn, os.Getenv("ACTION_FIREWALL_MYSQL_DSN"))
 	cfg, err := driver.ParseDSN(*dsn)
 	if *dsn == "" || err != nil {
 		return errors.New("-dsn is missing or cannot be read")

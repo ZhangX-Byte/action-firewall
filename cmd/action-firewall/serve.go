@@ -21,26 +21,26 @@ import (
 	"syscall"
 	"time"
 
-	actionfirewall "action-firewall"
-	"action-firewall/internal/api"
-	"action-firewall/internal/audit"
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/metrics"
-	"action-firewall/internal/notify"
-	"action-firewall/internal/oidc"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/webui"
-	"action-firewall/internal/worker"
+	actionfirewall "github.com/ZhangX-Byte/action-firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/api"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/metrics"
+	"github.com/ZhangX-Byte/action-firewall/internal/notify"
+	"github.com/ZhangX-Byte/action-firewall/internal/oidc"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/webui"
+	"github.com/ZhangX-Byte/action-firewall/internal/worker"
 )
 
 type serverConfig struct {
@@ -71,6 +71,7 @@ type serverConfig struct {
 	CredentialSecret secret
 	WebhookKeys      *keys.Ring // nil without a webhook
 	AllowOrphans     bool       // ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS
+	AskFirst         bool       // ACTION_FIREWALL_ASK_FIRST
 	CallerTokens     map[string]identity.Binding
 	ApproverTokens   map[string]identity.ApproverIdentity
 	SignIn           *oidc.Provider // nil without OIDC
@@ -124,6 +125,11 @@ func runServe(args []string, out io.Writer) error {
 		return err
 	}
 	allowOrphans, err := boolSetting("ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS")
+	if err != nil {
+		return err
+	}
+
+	askFirst, err := boolSetting("ACTION_FIREWALL_ASK_FIRST")
 	if err != nil {
 		return err
 	}
@@ -196,6 +202,7 @@ func runServe(args []string, out io.Writer) error {
 		CredentialSecret: credentialSecret,
 		WebhookKeys:      webhookKeys,
 		AllowOrphans:     allowOrphans,
+		AskFirst:         askFirst,
 		Maintenance:      upkeep,
 	}
 	if cfg.DSN == "" {
@@ -306,6 +313,7 @@ func runServe(args []string, out io.Writer) error {
 		ExecutionTimeout: cfg.Timing.ExecutionTimeout,
 		FactMaxAge:       2 * time.Minute,
 		ShadowMode:       cfg.ShadowMode,
+		AskFirst:         cfg.AskFirst,
 		ApprovalWebhook:  cfg.ApprovalWebhook,
 		ResultWebhook:    cfg.ResultWebhook,
 		ChannelNotifier:  notifyDispatcher,
@@ -375,6 +383,9 @@ func runServe(args []string, out io.Writer) error {
 	if err != nil {
 		_ = ln.Close()
 		return err
+	}
+	if cfg.AskFirst {
+		slog.Warn("action-firewall asks the downstream before every execution, as after a restore; see docs/operations/backup-restore.md")
 	}
 	stopPolicies := inBackground(svc.RunPolicies)
 	defer stopPolicies()

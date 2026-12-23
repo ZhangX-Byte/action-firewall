@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 type fakeExecutor struct {
@@ -119,7 +119,7 @@ func TestHTTPExecutorStructured2xxAnd202Classification(t *testing.T) {
 		{
 			name:        "200 business ok=false",
 			statusCode:  http.StatusOK,
-			body:        `{"status":"SUCCEEDED","ok":false,"message":"declined"}`,
+			body:        `{"ok":false,"message":"declined"}`,
 			wantState:   staging.Failed,
 			wantClass:   staging.FailureDownstreamRejected,
 			wantReason:  "DOWNSTREAM_REJECTED",
@@ -128,7 +128,7 @@ func TestHTTPExecutorStructured2xxAnd202Classification(t *testing.T) {
 		{
 			name:        "200 business non-zero numeric code",
 			statusCode:  http.StatusOK,
-			body:        `{"status":"SUCCEEDED","code":5001,"message":"limit exceeded"}`,
+			body:        `{"code":5001,"message":"limit exceeded"}`,
 			wantState:   staging.Failed,
 			wantClass:   staging.FailureDownstreamRejected,
 			wantReason:  "DOWNSTREAM_REJECTED",
@@ -137,7 +137,56 @@ func TestHTTPExecutorStructured2xxAnd202Classification(t *testing.T) {
 		{
 			name:        "200 business non-empty error_code",
 			statusCode:  http.StatusOK,
-			body:        `{"status":"SUCCEEDED","error_code":"ERR_BALANCE"}`,
+			body:        `{"error_code":"ERR_BALANCE"}`,
+			wantState:   staging.Failed,
+			wantClass:   staging.FailureDownstreamRejected,
+			wantReason:  "DOWNSTREAM_REJECTED",
+			releaseSlot: true,
+		},
+		{
+			name:       "contradiction: SUCCEEDED with the code 200",
+			statusCode: http.StatusOK,
+			body:       `{"status":"SUCCEEDED","code":200,"receipt_id":"r_1"}`,
+			wantState:  staging.Unknown,
+			wantClass:  staging.FailureDownstreamTimeout,
+			wantReason: "DOWNSTREAM_AMBIGUOUS",
+		},
+		{
+			name:       "contradiction: SUCCEEDED with ok=false",
+			statusCode: http.StatusOK,
+			body:       `{"status":"SUCCEEDED","ok":false}`,
+			wantState:  staging.Unknown,
+			wantClass:  staging.FailureDownstreamTimeout,
+			wantReason: "DOWNSTREAM_AMBIGUOUS",
+		},
+		{
+			name:       "contradiction: completed with an error_code",
+			statusCode: http.StatusOK,
+			body:       `{"status":" completed ","error_code":"W_LIMIT_NEAR"}`,
+			wantState:  staging.Unknown,
+			wantClass:  staging.FailureDownstreamTimeout,
+			wantReason: "DOWNSTREAM_AMBIGUOUS",
+		},
+		{
+			name:       "contradiction: PROCESSING with a code",
+			statusCode: http.StatusOK,
+			body:       `{"status":"PROCESSING","code":1001}`,
+			wantState:  staging.Unknown,
+			wantClass:  staging.FailureDownstreamTimeout,
+			wantReason: "DOWNSTREAM_AMBIGUOUS",
+		},
+		{
+			name:       "contradiction: ACCEPTED with an error",
+			statusCode: http.StatusOK,
+			body:       `{"status":"ACCEPTED","error":"slow"}`,
+			wantState:  staging.Unknown,
+			wantClass:  staging.FailureDownstreamTimeout,
+			wantReason: "DOWNSTREAM_AMBIGUOUS",
+		},
+		{
+			name:        "200 status=FAILED with a code",
+			statusCode:  http.StatusOK,
+			body:        `{"status":"FAILED","code":200}`,
 			wantState:   staging.Failed,
 			wantClass:   staging.FailureDownstreamRejected,
 			wantReason:  "DOWNSTREAM_REJECTED",

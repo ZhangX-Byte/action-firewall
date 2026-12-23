@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 )
 
 // Whatever ends a policy change, the pool gets its connection back with the time limits

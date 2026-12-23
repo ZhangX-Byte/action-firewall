@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
 )
 
 // Read the current round-scoped tenant from the isolated downstream, never from
@@ -43,6 +43,23 @@ func (a roundAuth) AuthenticateApprover(ctx context.Context, credential string) 
 		b.TenantID, err = a.demo.resolveTenant(ctx, b.TenantID)
 	}
 	return b, err
+}
+
+// Approvers implements identity.Directory: the people of a round are those of its workspace.
+func (a roundAuth) Approvers(tenant string) ([]identity.ApproverIdentity, bool) {
+	directory, ok := a.approvers.(identity.Directory)
+	if !ok {
+		return nil, false
+	}
+	of := tenant
+	if roundTenant.MatchString(tenant) {
+		of = a.demo.WorkspaceForTenant(tenant)
+	}
+	known, complete := directory.Approvers(of)
+	for i := range known {
+		known[i].TenantID = tenant
+	}
+	return known, complete
 }
 
 func (d *httpDemoHandler) readBackend(ctx context.Context, path string, out any) error {

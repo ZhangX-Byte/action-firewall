@@ -10,12 +10,12 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Reassignment and delegation of approvals (ADR 0001 section 11). The engine does not know
@@ -148,7 +148,7 @@ func (s *Server) handleInbox(w http.ResponseWriter, r *http.Request, approver id
 			return
 		}
 		routes := s.opts.Service.RouteReviews(it, grants, assigned, who)
-		items = append(items, inboxItem{toIntentSummary(it, false), routeViews(routes),
+		items = append(items, inboxItem{listed(r, it), routeViews(routes),
 			manualActions(approver, who, it, routes, s.opts.Service.OpenReviews(it, grants, nil, approver.ApproverID))})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"total": total, "items": items})

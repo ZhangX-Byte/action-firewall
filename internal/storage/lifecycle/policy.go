@@ -9,9 +9,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 // lockHead locks the head of a tool, which is created if it is missing.

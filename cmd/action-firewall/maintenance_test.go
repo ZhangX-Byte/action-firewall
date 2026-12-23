@@ -21,15 +21,15 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/metrics"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/lifecycle"
-	"action-firewall/internal/storage/memory"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/metrics"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/lifecycle"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -352,6 +352,10 @@ func TestAlertRules(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	fired, err := os.ReadFile("../../docs/operations/alerts_test.yml") // for promtool, in CI
+	if err != nil {
+		t.Fatal(err)
+	}
 	m := newGatewayMetrics(metrics.New())
 	source, err := os.ReadFile("metrics.go")
 	if err != nil {
@@ -380,6 +384,9 @@ func TestAlertRules(t *testing.T) {
 		}
 		if !strings.Contains(string(runbook), "\n## "+rule.Alert+"\n") {
 			t.Errorf("the runbook has no section %s", rule.Alert)
+		}
+		if !strings.Contains(string(fired), "- alertname: "+rule.Alert+"\n") {
+			t.Errorf("alerts_test.yml never fires %s", rule.Alert)
 		}
 		if want := "docs/operations/runbook.md#" + strings.ToLower(rule.Alert); rule.Annotations["runbook"] != want || rule.Annotations["summary"] == "" || rule.Labels["severity"] == "" {
 			t.Errorf("%s: %v %v, want %s", rule.Alert, rule.Annotations, rule.Labels, want)

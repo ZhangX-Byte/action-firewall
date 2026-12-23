@@ -1,8 +1,8 @@
--- People, reassignments, delegations, escalation and audit anchors (v0.6 part B).
--- Idempotent and safe to execute repeatedly on MySQL 8.4. Additive: v0.5 and part A of
--- v0.6 keep working on the result. They write ASCII names, ignore reassignments and
--- delegations, and escalate nothing, so nobody may use these before all processes run
--- part B. Does not alter migrations 002 to 007.
+-- People, reassignments, delegations, escalation and audit anchors (v0.6).
+-- Idempotent and safe to execute repeatedly on MySQL 8.4. Additive: v0.5 keeps
+-- working on the result. It writes ASCII names, ignores reassignments and
+-- delegations, and escalates nothing, so nobody may use these before all processes run
+-- v0.6. Does not alter migrations 002 to 007.
 -- Steps 1 and 2 copy action_intents and approval_grants and block writes to them
 -- meanwhile, because MySQL cannot convert a column to another character set in place. Plan
 -- a maintenance window for large tables. The indexes are built online.

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

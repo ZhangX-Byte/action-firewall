@@ -37,18 +37,18 @@ import (
 	"sync/atomic"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/notify"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/notify"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Store is the persistence contract required by the orchestrator.
@@ -110,6 +110,11 @@ type Config struct {
 	ExecutionTimeout time.Duration
 	FactMaxAge       time.Duration
 	ShadowMode       bool
+	// AskFirst asks the downstream about the idempotency key of every action before it is
+	// sent, and sends it only after the answer NOT_APPLIED. It is meant for the time after a
+	// restore, when the database may not know what was executed. Every tool needs an
+	// executor that is an executor.Querier.
+	AskFirst bool
 
 	// Queued leaves execution, reconciliation and messages to a worker, see
 	// package worker. Otherwise calls process the action they permitted themselves.
@@ -154,6 +159,7 @@ type Service struct {
 	executionWindow    time.Duration
 	factMaxAge         time.Duration
 	shadowMode         bool
+	askFirst           bool
 	queued             bool
 	withoutWorker      bool
 	syncWait           time.Duration
@@ -234,6 +240,7 @@ func New(cfg Config) (*Service, error) {
 		executionWindow:    positiveOr(cfg.ExecutionWindow, ports.DefaultExecutionWindow),
 		factMaxAge:         cfg.FactMaxAge,
 		shadowMode:         cfg.ShadowMode,
+		askFirst:           cfg.AskFirst,
 		queued:             cfg.Queued,
 		withoutWorker:      cfg.WithoutWorker,
 		syncWait:           cfg.SyncWait,
@@ -287,6 +294,9 @@ func (s *Service) RegisterAction(reg ActionRegistration) error {
 		return fmt.Errorf("tool %q: %w", def.Tool.Name, err)
 	}
 	name := def.Tool.Name
+	if _, asks := reg.Executor.(executor.Querier); s.askFirst && reg.Executor != nil && !asks {
+		return fmt.Errorf("tool %q has no query endpoint, so nobody can be asked before an execution", name)
+	}
 	if name == StatusToolName {
 		return fmt.Errorf("tool name %q is reserved", name)
 	}

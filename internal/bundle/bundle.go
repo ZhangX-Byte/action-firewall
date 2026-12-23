@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const (

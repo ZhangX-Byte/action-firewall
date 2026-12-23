@@ -13,9 +13,9 @@ function Figures({ items }: { items: { label: string; n: number; tone?: string }
   return (
     <dl className="grid grid-cols-[repeat(auto-fit,minmax(6.5rem,1fr))] gap-2">
       {items.map(({ label, n, tone }) => (
-        <div key={label} className={`flex min-w-0 flex-col rounded-md border px-3 py-2 ${(n > 0 && tone) || 'border-border bg-slate-50 text-slate-900'}`}>
+        <div key={label} className={`flex min-w-0 items-baseline justify-between gap-2 rounded-lg border px-3 py-1 ${(n > 0 && tone) || 'border-border bg-slate-50 text-slate-900'}`}>
           <dt className="text-xs opacity-80">{label}</dt>
-          <dd className="mt-auto font-mono text-lg font-semibold">{number(n)}</dd>
+          <dd className="text-lg font-extrabold">{number(n)}</dd>
         </div>
       ))}
     </dl>
@@ -63,7 +63,7 @@ function Examples({ examples, tenant }: { examples: ReportExample[]; tenant: str
   return (
     <div>
       <h5 className={HEADING}>{P.examples}</h5>
-      <ul className="mt-1.5 divide-y divide-slate-100 rounded-lg border border-border bg-white">
+      <ul className="mt-1.5 divide-y divide-slate-100 rounded-xl border border-border bg-white">
         {(all ? examples : examples.slice(0, SHOWN)).map((ex, i) => (
           <li key={i} className="space-y-1 px-3 py-2">
             {ex.restricted || !ex.action_id ? <p className="text-slate-500">{P.foreignUnnamed}</p> : ex.tenant_id === tenant ? (
@@ -144,9 +144,9 @@ function RuleDifference({ change }: { change: RuleChange }) {
     say('notify', P.notify, P.nobody);
   }
   return (
-    <li className="space-y-1.5 px-4 py-3">
+    <li className="space-y-0.5 px-3 py-2">
       <p className="flex flex-wrap items-center gap-2">
-        <span className={`rounded px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset ${KIND_STYLES[change.kind] || 'bg-slate-100 text-slate-700 ring-slate-200'}`}>{word(P.kinds, change.kind)}</span>
+        <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${KIND_STYLES[change.kind] || 'bg-slate-100 text-slate-700 ring-slate-200'}`}>{word(P.kinds, change.kind)}</span>
         {change.rule_id && <code className="font-mono font-semibold text-slate-900 [overflow-wrap:anywhere]">{change.rule_id}</code>}
         {change.loosens && <span className="inline-flex items-center gap-1 text-xs font-medium text-amber-900"><AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />{P.loosens}</span>}
       </p>
@@ -177,13 +177,13 @@ export function ReportView({ report, tenant }: { report: ReleaseReport; tenant: 
   const former = Object.entries(report.former || {}).sort((a, b) => share(a[1]) - share(b[1]));
   const count = (n: number) => <span className="text-slate-500">{number(n)}</span>;
   return (
-    <div className="space-y-4 text-sm">
+    <div className="space-y-3 text-sm">
       <p className="leading-relaxed text-slate-600">
         {report.replayed > 0 && `${fill(P.range, { n: number(report.replayed), from: formatTime(report.from), to: formatTime(report.to) })} `}
         {fill(P.madeAt, { time: formatTime(report.at) })} {P.caution}
       </p>
       {report.replayed === 0 && (
-        <p className="flex items-start gap-2 rounded-md border border-amber-300 bg-amber-50 px-3 py-2 font-medium text-amber-900">
+        <p className="flex items-start gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 font-medium text-amber-900">
           <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />{P.nothing}
         </p>
       )}
@@ -196,7 +196,7 @@ export function ReportView({ report, tenant }: { report: ReleaseReport; tenant: 
         { label: P.skipped, n: skipped },
       ]} />
       {report.replayed > 0 && (loosened.total > 0 ? (
-        <section className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/60 p-4 text-slate-800">
+        <section className="space-y-1.5 rounded-xl border border-amber-200 bg-amber-50/60 px-3 py-2 text-slate-800">
           <h4 className="flex flex-wrap items-center gap-x-2 text-sm font-semibold text-amber-900">
             <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />{P.loosenedTitle}<span className="font-normal">{P.loosenedHint}</span>
           </h4>
@@ -217,7 +217,7 @@ export function ReportView({ report, tenant }: { report: ReleaseReport; tenant: 
       <section>
         <h4 className={HEADING}>{P.rulesTitle}</h4>
         {report.rules?.length
-          ? <ul className="mt-1.5 divide-y divide-slate-100 rounded-lg border border-border bg-white">{bySeverity(report.rules).map((c, i) => <RuleDifference key={(c.rule_id || '') + i} change={c} />)}</ul>
+          ? <ul className="mt-1.5 divide-y divide-slate-100 rounded-xl border border-border bg-white">{bySeverity(report.rules).map((c, i) => <RuleDifference key={(c.rule_id || '') + i} change={c} />)}</ul>
           : <p className="mt-1 text-slate-800">{P.rulesNone}</p>}
       </section>
       {tightened.total > 0 && <Section title={P.tightenedTitle} meta={count(tightened.total)}><Changes changes={tightened} tenant={tenant} /></Section>}
@@ -253,7 +253,7 @@ export function ShadowView({ stats, since, live }: { stats: ShadowCount[]; since
   const { total, same, weaker, stricter } = shadowSummary(stats);
   const sum = (pairs: Pair[]) => pairs.reduce((n, p) => n + p.count, 0);
   return (
-    <section className="space-y-2 rounded-lg border border-border bg-white p-3 text-sm">
+    <section className="space-y-2 rounded-xl border border-border bg-white p-3 text-sm">
       <h4 className="flex flex-wrap items-baseline gap-x-2 font-semibold text-slate-900">
         {S.title}<span className="font-normal text-slate-500">{fill(S.since, { time: formatTime(since) })} {live && S.auto}</span>
       </h4>

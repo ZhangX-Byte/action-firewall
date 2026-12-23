@@ -46,7 +46,10 @@ Existing package names stay; boundaries are enforced by an architecture test
   operations, so their semantics cannot drift apart.
 - The comments in `internal/ports` are the exact form of sections 3 to 8 for a
   store.
-- `sdk` is the only package for other modules. It imports the standard library only.
+- `sdk` is the only package for other modules. It imports the standard library only. For it the
+  module is called `github.com/ZhangX-Byte/action-firewall` since v1.0; before, it was `action-firewall`,
+  which nobody could import. Strings such as `action-firewall/anchor/v1` in hashes and
+  signatures are formats and not the name of the module, so they stay.
 - `internal/firewall` holds every step an action goes through; `internal/worker`
   only decides when they run. The worker knows the service as an interface.
 
@@ -215,7 +218,7 @@ All processes need the same settings and secrets. Otherwise the same action gets
 different idempotency keys, tokens and credentials of one process are refused by the
 other, and messages are created only for the receivers that the committing process
 knows. Demo mode generates missing secrets only for `all`. `/readyz` is 503 in every
-role unless the database answers and has the tables of this version, so a worker that
+role unless the database answers and has the tables and named indexes of this version, so a worker that
 cannot work is not ready; `/healthz` says only that the process runs.
 
 Settings (Go durations; anything out of range is a startup error):
@@ -254,6 +257,17 @@ supervisor must wait longer than that (`stop_grace_period: 90s` in
 `action-firewall migrate` applies the migrations and exits. A deployment runs it once
 before the new processes start; `ACTION_FIREWALL_AUTO_MIGRATE` is for a single process.
 
+### After a restore
+
+A restored database does not know what was executed after the backup. An action that waits in it,
+or that somebody submits again, looks new. `ACTION_FIREWALL_ASK_FIRST=true` therefore makes a
+worker ask the query endpoint about the idempotency key, after the commit of `EXECUTING` and
+before the request. Only `NOT_APPLIED` lets it send. Every other answer, and none, ends in
+UNKNOWN with the reason `ASKED_FIRST_<answer>`: the slot stays held, and the reconciler or a
+person decides. The question uses up part of the execution timeout. `serve` refuses the setting
+if a tool has no query endpoint. The endpoint has to look for the key, not only for the attempt,
+which is a new one. It is off by default; docs/operations/backup-restore.md has the procedure.
+
 ### Reconciliation
 
 `executor.Querier` is an optional interface:
@@ -269,7 +283,11 @@ values and malformed bodies are `INDETERMINATE`.
   clear `next_run_at` and emit `action.reconcile_exhausted`.
 - An executor without a `Querier` leaves nobody to ask: a new UNKNOWN action gets
   no `next_run_at`, and one that is found due emits `action.reconcile_exhausted` at
-  once.
+  once if it was sent more than 10 minutes ago. Before that another process may be the one
+  that has the query endpoint, because processes are replaced one after the other.
+- A claim that asks nobody is not one of the 10: the process does not have the tool, or no
+  `Querier` in these 10 minutes, or no credential can be issued. The action stays due, after half
+  the time since it was sent, at least 30s and at most 1h, and `reconcile_count` goes back.
 - The evidence of an automatic resolution is stored in
   `manual_resolve_evidence_ref`; `manual_resolved_by` stays NULL, which tells it
   from a manual one.
@@ -289,6 +307,10 @@ counts only with HTTP 200 and exactly the fields above; additions belong into
 with HMAC-SHA256 over `action-firewall/credential/query`, a zero byte and the
 payload, so a downstream that does not know purposes refuses it. Credentials that
 authorize an execution have no `purpose` and are byte-identical to those of v0.3.
+
+An answer to an execution that contradicts itself proves nothing: `SUCCEEDED`, or a status that
+says that it is still going on, next to an error or to a `code` other than 0 is `UNKNOWN`. FAILED would
+free the slot, and the action could happen twice.
 
 A downstream must answer a repeated `Idempotency-Key` with the original receipt. A
 refusal would be read as "nothing happened". If it declares
@@ -357,7 +379,7 @@ builds them online. Additive: v0.5 runs on the result, but uses its policy files
 was activated, so nothing may be activated before all processes run v0.6. Readiness needs the
 tables.
 
-Migration 008 (v0.6 part B):
+Migration 008 (v0.6):
 
 - `action_intents`: `round_started_at` and `escalated_at DATETIME(6) NULL`; index `(state,
   tool_name, escalated_at, round_started_at, created_at)`.
@@ -377,10 +399,15 @@ Migration 008 (v0.6 part B):
 
 MySQL changes the character set of a column only by copying the table, and blocks writes to
 `action_intents` and `approval_grants` meanwhile. Large installations need a maintenance window;
-the indexes are built online. Additive: v0.5 and v0.6 part A run on the result. But they know
-neither reassignments nor delegations and leave `round_started_at` as it was when they begin a
-round. So all processes have to run part B before the first reassignment or delegation and
+the indexes are built online. Additive: v0.5 runs on the result. But it knows
+neither reassignments nor delegations and leaves `round_started_at` as it was when it begins a
+round. So all processes have to run v0.6 before the first reassignment or delegation and
 before a bundle sets `escalate_after`. Readiness needs the tables and columns.
+
+Migration 009 (v1.0): the indexes `outbox_events (kind, delivered_at, dead_at, next_at)`, for the due
+messages of one kind, and `action_intents (tenant_id, created_at, action_id)`, for the newest
+actions of a tenant. MySQL builds both online. v0.6 runs on the result. The queries name both
+indexes, so readiness needs them, and `serve` does not start before the migration.
 
 `approval_rules` holds only routing constraints and is stored without
 redaction: `{"routes":{"finance":{"disallow_self_approval":true}},
@@ -430,7 +457,8 @@ An escalation has an audit event, but does not change the version or `updated_at
 an approval which somebody has on the screen still fits.
 
 The MySQL store repeats a transaction after a deadlock (1213) or a lost race for an
-audit `seq` up to 10 times and after a lock wait timeout (1205) once. This is safe
+audit `seq` up to 10 times, with random pauses that double up to half a second, and
+after a lock wait timeout (1205) once. This is safe
 because all of it was rolled back and callbacks have no side effects. A failed
 COMMIT is never repeated, since its outcome is unknown: the caller has to read the
 action again. An execution whose commit failed is not sent; its lease expires.
@@ -495,7 +523,10 @@ state transaction and delivered at least once with exponential backoff (5s to
 15m, max 12 attempts, then `dead_at` plus an audit event). Claiming a message moves
 `next_at` past the delivery timeout, so a message whose deliverer died is due
 again. `attempts` identifies the claim: an outdated deliverer cannot reschedule
-or bury a message, but it may report success. Approval tokens are
+or bury a message, but it may report success. A worker delivers up to 4 messages of each kind at the
+same time and claims only what it has a free place for. So a receiver of results that hangs does not
+hold up approvals, which expire. All chat channels are one kind. A kind that a process does not know
+is left to the others. Approval tokens are
 never stored: they are issued at delivery time. Webhooks are signed:
 `X-AF-Event-Id`, `X-AF-Timestamp`, `X-AF-Signature: v1=<hex
 HMAC-SHA256(timestamp + "." + body)>`, the timestamp being Unix seconds, and
@@ -509,9 +540,15 @@ permanent: the message is dead at once. Everything else is tried again. Feishu,
 DingTalk and WeCom report failures with HTTP 200 and an error code in the body,
 which counts as a failure to try again. Stored errors never contain the URL.
 
+Callers choose the summary and parts of other texts of a chat message. In a message for a chat
+each of them is one line without markup: it cannot add a line, a link, a mention or code that looks as if the
+gateway had written it. The generic payload has the texts as they are, so a receiver that
+shows them has to escape them.
+
 Messages exist only for receivers that are configured when the state changes.
 Their kinds are `approval` (payload: only the round; everything else is read and
-the tokens are issued at delivery, and an outdated round is dropped), `result` (sent
+the tokens are issued at delivery, and an outdated round is dropped; the `action` in the body is
+that of the detail view, section 9), `result` (sent
 when an action reaches a state that a worker or a person will not leave by itself:
 SUCCEEDED, FAILED, UNKNOWN, EXPIRED, REJECTED, QUARANTINED, unless the submission
 itself was refused or quarantined, which its answer tells; the channels of the rule are
@@ -538,6 +575,7 @@ API and the worker need the same values. No bundle may have this secret as its o
 | `POST /v2/actions/{id}/cancel` | PENDING_APPROVAL / APPROVED -> REJECTED `CALLER_CANCELLED`; otherwise 409. Quarantined actions cannot be cancelled |
 | `/api/v1/policies/releases...` | policy releases, see section 11 |
 | `GET /api/v1/inbox` | what waits for approval, with what the approver may do about each route |
+| `GET /api/v1/intents?include=action`, `GET /api/v1/inbox?include=action` | each item also has its `action`, as in the detail view (below), so that a list can say "Refund ¥680" |
 | `POST /api/v1/intents/{id}/reassign` | one person decides a route in this round, section 11 |
 | `GET, POST /api/v1/delegations`, `POST /api/v1/delegations/{id}/end` | section 11 |
 | `GET /api/v1/approvers` | the names that the gateway knows, and whether these are all |
@@ -585,6 +623,15 @@ required field. Rejecting is not bound to a round: it can only stop an action.
 
 The v1 field `failure_reason` never contains what a reviewer wrote; the rules for
 `reason_code` above apply to it as well.
+
+What people approve is what is executed, so the detail view, the lists and the approval webhook
+show the target and every argument of the `action` in full (`firewall.ShownAction`). Patterns that look for
+secrets in a text are not applied to them: a caller could write a statement whose live
+part matches, and it would be missing from what the approver reads. An argument whose name is that of a
+secret (it contains `password`, `token`, `secret`, ...) is hidden, always and as a whole. The
+summary and the evidence, which nobody executes, are redacted. Characters that a screen
+does not show or that change the direction of the text appear as their number, as in
+`[U+202E]`, in arguments and summary.
 
 The console API gains fields only. The `intent` object has `approval_round`,
 `claim_count`, `reconcile_count`, `next_run_at` and `lease_until`. The detail has
@@ -692,10 +739,15 @@ A tool is open to everybody exactly if it was registered without a bundle
 (`firewall.Service.RegisterAction`). `RegisterBundle` always takes the access list, and a
 list that is missing permits nobody. Neither can replace the other.
 
+If a process is given an action of a tool that it does not have, a newer process may have
+it. So it gives the claim back (`UNKNOWN_TOOL`, section 11) as long as the current version of
+the tool gives a sign of life, and 2 minutes longer. Inline mode has no other process and does not wait.
+
 If a bundle is removed while an action waits, nothing can check the action any more. As
 section 3 says for every recheck that cannot be done, it ends in QUARANTINED
 `RECHECK_UNKNOWN_TOOL`: nothing is sent, and slot and reservations stay held. A person
-closes it, or releases it once the bundle is back. An UNKNOWN action stays UNKNOWN and is
+closes it, or releases it once the bundle is back. If its execution window ends within
+those 2 minutes, it ends in EXPIRED instead. An UNKNOWN action stays UNKNOWN and is
 asked about when the bundle is back.
 
 `executor.timeout` counts for the call and its lease. Everything that has to outlast any
@@ -1146,7 +1198,8 @@ latest one of the tool, whatever its clock says. If somebody keeps the head lock
 starts to decide without the announcement and repeats it every 30s: only waiting actions need it.
 After a deployment the new version is current, after a return to old files the old one. A process whose version is not current goes on answering submissions, as in v0.5,
 but changes no waiting action that has a version it does not accept: a claim of such an action
-is given back for 5s (the action stays APPROVED and its execution window goes on), an approval
+is given back for 5s (the action stays APPROVED, its execution window goes on, and
+`action.claim_returned` has the reason `POLICY_CHANGED`), an approval
 or a release is refused with 409 `policy_changed`. The store checks it, too: a new version is
 written to an action only if it is the current one (`ErrVersionNotCurrent`).
 
@@ -1348,7 +1401,7 @@ Each anchor also goes to an AnchorSink: an append-only JSONL directory
 database can forge both; the log says so once. `audit verify` checks chains and anchors, and
 `-anchors DIR` compares with the external copy. A missing chain, a cut end and a rewritten
 chain are reported with their hour. Once a day a worker verifies what changed since the last
-run and all anchors. It claims the row `verification` with a lease and leaves the result there,
+run, all anchors, and the events of a thirtieth of the older hours once more. It claims the row `verification` with a lease and leaves the result there,
 which only the owner of the lease can do.
 
 The copy in the directory:
@@ -1370,8 +1423,12 @@ others. A message that is given up is in the audit chain `audit:anchors`; one th
 
 The daily run reads only the events that anchors cover, so transactions that are still open cannot
 look like a break. It goes on where the last one ended, but never past an hour with a break: a
-changed event is reported every day, not once. A run that was interrupted or takes more than 5h45m
-stores how far it came and goes on 10 minutes later; its lease is 6 hours. Anchors that are removed
+changed event is reported every day, not once. An event that is changed after a run has read it, without its
+hash, is found when its hour is read again: each run takes the next thirtieth of the older hours, at
+least 24, and begins anew after the last one. It does not go past an hour with a break either, so from then on the
+change is reported every day too, and the rest waits for `audit verify`, which reads everything. A run that was
+interrupted or takes more than 5h45m stores how far it came, with the new events (`through`), the older
+anchors (`rechecked`) and the older events (`reread`), and goes on there 10 minutes later; its lease is 6 hours. Anchors that are removed
 at the end are noticed if a run has already seen them. Otherwise, and if somebody computes
 all anchors anew, only the copy shows it.
 

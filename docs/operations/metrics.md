@@ -50,13 +50,14 @@ Gauges, read from the database:
 | Name | Labels | Shows |
 | --- | --- | --- |
 | `actions` | `state` | Actions that are not finished. 10000 means that many or more |
-| `oldest_action_age_seconds` | `state` | How long the oldest of them has been waiting |
+| `oldest_action_age_seconds` | `state` | How long the oldest of them has been waiting. Where 10000 or more wait, only that many were looked at |
 | `outbox_messages` | `status` | Messages that are `open` or `dead` |
 | `outbox_oldest_open_age_seconds` | | Age of the oldest message that still has to be delivered |
 | `audit_anchored_until_timestamp_seconds` | | End of the last hour with an [anchor](audit-anchors.md) |
 | `audit_verified_timestamp_seconds`, `audit_breaks`, `audit_verification_complete` | | When the audit log was verified last, what was found, and whether everything could be checked |
 | `policy_active_seq`, `policy_loaded_seq` | `tool` | The last activation of rules, and the one that this process uses. They should be equal |
 | `policy_unavailable` | `tool` | 1 if this process refuses the actions of the tool because it cannot use its rules |
+| `policy_files_apart` | `tool` | 1 if this process has no worker and has had other rules for the tool than the workers for a minute. Different files are the usual reason |
 | `policy_release_active` | `tool` | 1 if the rules come from the console, 0 for the file |
 | `metrics_source_up` | `source` | 0 if `actions`, `outbox`, `audit` or `policies` could not be read |
 

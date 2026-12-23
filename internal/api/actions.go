@@ -7,9 +7,9 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
 )
 
 // maxPreferredWait bounds "Prefer: wait=N".

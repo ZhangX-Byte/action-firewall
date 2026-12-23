@@ -5,7 +5,7 @@ package mysqlsql
 import (
 	"strings"
 
-	"action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
 
 	"github.com/pingcap/tidb/pkg/parser/ast"
 )

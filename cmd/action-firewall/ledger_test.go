@@ -13,9 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 type scenarioReport struct {
@@ -268,5 +269,28 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || !bytes.Contains(data, []byte(id)) {
 		t.Fatal("previous audit lost")
+	}
+}
+
+// The names of a demo round are known, though its tenant is new in every round.
+func TestApproversOfADemoRound(t *testing.T) {
+	static, err := identity.NewStaticApproverTokens(map[string]identity.ApproverIdentity{
+		"token-of-the-finance-lead": {ApproverID: "lead", TenantID: demobackend.WorkspaceCommerce, AllowedRoutes: []string{"finance"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := roundAuth{approvers: static, demo: &httpDemoHandler{}}
+	const round = "demo_0123456789abcdef01234567_r2_"
+	for _, tenant := range []string{demobackend.WorkspaceCommerce, round + "com"} {
+		known, complete := auth.Approvers(tenant)
+		if !complete || len(known) != 1 || known[0].ApproverID != "lead" || known[0].TenantID != tenant {
+			t.Errorf("%s: %+v, %v", tenant, known, complete)
+		}
+	}
+	for _, tenant := range []string{round + "eng", "acme", "acme_com"} {
+		if known, _ := auth.Approvers(tenant); len(known) != 0 {
+			t.Errorf("%s: %+v", tenant, known)
+		}
 	}
 }

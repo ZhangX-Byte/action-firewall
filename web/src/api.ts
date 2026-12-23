@@ -40,7 +40,13 @@ export class ApiError extends Error {
   }
 }
 
-const transport = isLive ? liveRequest : (path: string, init: RequestInit) => fetch(path, init);
+// No answer at all. Every browser has its own English words for this.
+export class UnreachableError extends Error {}
+
+const transport = isLive ? liveRequest : (path: string, init: RequestInit) => fetch(path, init).catch((e: unknown) => {
+  if (e instanceof Error && e.name === 'AbortError') throw e;
+  throw new UnreachableError(e instanceof Error ? e.message : String(e));
+});
 let tabToken = '';
 
 const TOKEN_STORAGE_KEY = 'af_console_bearer_token';
@@ -75,6 +81,9 @@ let refused: (token: string) => void = () => {};
 export function onTokenRefused(fn: (token: string) => void): void {
   refused = fn;
 }
+
+// A late answer to the token of an earlier sign-in must not end the present one.
+export const endsSession = (current: string, used: string): boolean => current !== '' && used === current;
 
 async function request<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
@@ -122,11 +131,12 @@ export const api = {
     if (params.actor_id) q.set('actor_id', params.actor_id);
     if (params.limit) q.set('limit', String(params.limit));
     if (params.offset) q.set('offset', String(params.offset));
+    if (params.limit !== 1) q.set('include', 'action'); // one item: only the total matters
     const qs = q.toString();
     return request<{ total: number; items: IntentSummary[] }>(`/api/v1/intents${qs ? `?${qs}` : ''}`, token);
   },
   // The actions that wait for approval, with what the signed-in person can do about each.
-  inbox: (token: string, limit = 50) => request<{ total: number; items: IntentSummary[] }>(`/api/v1/inbox?limit=${limit}`, token),
+  inbox: (token: string, limit = 50) => request<{ total: number; items: IntentSummary[] }>(`/api/v1/inbox?limit=${limit}&include=action`, token),
   getIntent: (token: string, actionId: string, signal?: AbortSignal) =>
     request<IntentDetailResponse>(`/api/v1/intents/${encodeURIComponent(actionId)}`, token, { signal }),
   timeline: (token: string, actionId: string, signal?: AbortSignal) =>

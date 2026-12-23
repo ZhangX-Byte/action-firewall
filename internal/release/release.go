@@ -10,7 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 type State string

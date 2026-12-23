@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // slotKeys returns the idempotency keys that the secrets of the process give for an

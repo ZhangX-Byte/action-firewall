@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"slices"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 func replays(holder staging.Intent, actionHash, actorID string) bool {

@@ -21,7 +21,6 @@ function useDemoSession() {
   const workspace = meta?.demo_workspace || 'tenant_engineering';
   const { pathname } = useLocation();
   const [guide, setGuide] = useState(emptyGuide);
-  const [collapsed, setCollapsed] = useState(false);
   const [ledger, setLedger] = useState<Ledger>();
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [run, setRun] = useState<DemoRun>();
@@ -48,7 +47,6 @@ function useDemoSession() {
     setGuide(emptyGuide);
     setLedger(undefined);
     setEvents([]);
-    setCollapsed(false);
     setSelfApprovalBlockedMsg('');
     setError('');
     summaries.current = {};
@@ -264,7 +262,7 @@ function useDemoSession() {
   }, []);
 
   return {
-    run, detail, ledger, events, guide, collapsed, setCollapsed, trigger, reset, refresh,
+    run, detail, ledger, events, guide, trigger, reset, refresh,
     canQuickApprove, quickApproveLabel, approve, selfApprovalBlockedMsg, setSelfApprovalBlockedMsg,
     inspected, error, active, busy: !!active || loading,
   };

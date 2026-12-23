@@ -67,6 +67,12 @@ facts, err := sdk.FactProvider{
 ## Executions
 
 ```go
+// The second one is empty, except while the secret is being replaced.
+keys, err := sdk.NewKeys(os.Getenv("VOUCHER_CREDENTIAL_SECRET"), os.Getenv("VOUCHER_CREDENTIAL_SECRET_PREVIOUS"))
+if err != nil {
+	return err
+}
+// func sendVoucher(ctx context.Context, e sdk.Execution) (any, error)
 execute, query, err := sdk.Executor{Keys: keys, Ledger: ledger, Execute: sendVoucher}.Handlers()
 ```
 
@@ -122,7 +128,7 @@ results, err := sdk.WebhookReceiver{Keys: keys, Receive: func(ctx context.Contex
 }}.Handler()
 ```
 
-An error makes the gateway send the message again. A wrong signature is answered with 401, and
+`keys` are made from `ACTION_FIREWALL_WEBHOOK_SECRET` here. An error makes the gateway send the message again. A wrong signature is answered with 401, and
 the gateway gives such a message up at once. An `sdk.ApprovalMessage` contains tokens: whoever
 has one can decide.
 

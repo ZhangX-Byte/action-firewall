@@ -39,8 +39,9 @@ func NewPreviewDispatcher(channelIDs []string) (*Dispatcher, error) {
 // supported platforms using the exact production FormatPayload formatters.
 func BuildPreviews(msg Message, consoleBase string) []Preview {
 	sanitized := sanitizeMessage(msg, consoleBase)
-	title := buildTitle(sanitized)
-	markdown := buildMarkdownBody(title, sanitized)
+	shown := sanitized.with(markdownText)
+	title := buildTitle(shown)
+	markdown := buildMarkdownBody(title, shown)
 	platforms := []string{"feishu", "slack", "wecom", "dingtalk", "generic"}
 	out := make([]Preview, 0, len(platforms))
 	for _, p := range platforms {

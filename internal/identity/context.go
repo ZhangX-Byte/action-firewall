@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 )
 
 var ErrUnauthenticated = errors.New("unauthenticated request")

@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"

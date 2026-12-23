@@ -21,7 +21,7 @@ Every variable has a second one with the ending `_PREVIOUS`. It is set only duri
 
    ```sh
    curl -s http://127.0.0.1:8080/readyz
-   # {"status":"ready","version":"0.6.0"}
+   # {"status":"ready","version":"1.0.0"}
    ```
 
 2. **Know which secrets are in use.** Every process logs their key ids when it starts, the

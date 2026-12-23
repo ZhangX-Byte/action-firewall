@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // A process without a worker executes nothing and evaluates nothing again. If its version

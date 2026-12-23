@@ -1,13 +1,13 @@
 #!/bin/bash
 # Load test and rehearsal of a restore against a MySQL 8.4 of their own, in containers.
 #
-#   scripts/ops-check.sh load [flags of scripts/loadtest]
-#   scripts/ops-check.sh restore     # by a dump, to a point in time, and without protection
-#   scripts/ops-check.sh all
+#   bash scripts/ops-check.sh load [flags of scripts/loadtest]
+#   bash scripts/ops-check.sh restore     # by a dump, to a point in time, and without protection
+#   bash scripts/ops-check.sh all
 #
-# Needs a Linux host with Docker and nothing else. It publishes no port, uses no existing
-# database and removes what it has created. If something fails, the logs stay in the
-# directory that the last line names.
+# Needs a Linux host with Docker, and access to the Go modules and to repo.mysql.com.
+# It publishes no port, uses no existing database and removes what it has created. If
+# something fails, the logs stay in the directory that the last line names.
 # AF_GOMOD_VOLUME and AF_GOPROXY help where the Go modules cannot be downloaded,
 # AF_MYSQL_MEMORY, AF_MYSQL_CPUS and AF_MYSQL_FLAGS change the database.
 set -euo pipefail
@@ -32,9 +32,15 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 echo "building"
-docker run --rm --name "$id-build" -v "$src:/src:ro" -v "$work/bin:/out" -v "${AF_GOMOD_VOLUME:-af-ops-gomod}:/go/pkg/mod" -w /src \
+docker run --rm --name "$id-build" --memory 3g -v "$src:/src:ro" -v "$work/bin:/out" -v "${AF_GOMOD_VOLUME:-af-ops-gomod}:/go/pkg/mod" -w /src \
   -e CGO_ENABLED=0 -e GOTOOLCHAIN=local ${AF_GOPROXY:+-e "GOPROXY=$AF_GOPROXY"} golang:1.25-alpine \
   sh -c 'set -e; for p in ./cmd/action-firewall ./scripts/loadtest ./scripts/rehearse-restore; do go build -buildvcs=false -trimpath -o /out/ $p; done'
+if [ "$what" != load ]; then
+  # The image of MySQL has everything but mysqlbinlog. Take it from the package of the same version.
+  docker run --rm --name "$id-build" --memory 1g -v "$work/bin:/out" --entrypoint sh mysql:8.4 -c 'set -e; cd /tmp
+    curl -fsSL --retry 3 -o client.rpm "https://repo.mysql.com/yum/mysql-8.4-community/el/9/$(uname -m)/mysql-community-client-$MYSQL_VERSION.$(uname -m).rpm"
+    rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-mysql; rpm -K client.rpm; rpm -i --nodeps --replacefiles client.rpm; cp /usr/bin/mysqlbinlog /out/'
+fi
 
 echo "MYSQL_ROOT_PASSWORD=$password" > "$work/mysql.env"
 docker network create "$id" >/dev/null
@@ -50,11 +56,11 @@ for i in $(seq 120); do
   sleep 1
 done
 
-# The image of MySQL has mysqldump, mysql and mysqlbinlog, and our programs need nothing.
+# The image of MySQL has mysqldump and mysql, and our programs need nothing.
 tool() { # database program flags...
   local database="$1" program="$2"; shift 2
   echo "ACTION_FIREWALL_MYSQL_DSN=root:$password@tcp(mysql:3306)/$database" > "$work/run.env"
-  docker run --rm --name "$id-run" --network "$id" --env-file "$work/run.env" -v "$work/bin:/out:ro" -v "$work/tmp:/tmp" \
+  docker run --rm --name "$id-run" --memory 2g --network "$id" -e PATH=/usr/local/bin:/usr/bin:/bin:/out --env-file "$work/run.env" -v "$work/bin:/out:ro" -v "$work/tmp:/tmp" \
     -v "$src/migrations:/migrations:ro" -w / --entrypoint "/out/$program" mysql:8.4 -allow-remote -migrations /migrations "$@"
 }
 

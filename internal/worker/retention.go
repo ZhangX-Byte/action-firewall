@@ -7,7 +7,7 @@ import (
 	"log/slog"
 	"time"
 
-	"action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 )
 
 const (

@@ -14,14 +14,14 @@ import (
 	"syscall"
 	"time"
 
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/notify"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/notify"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
 )
 
 // Commands for operators of an installation (ADR 0001 section 11). They work on the

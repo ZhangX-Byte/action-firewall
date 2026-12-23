@@ -24,13 +24,13 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/storage/mysqltest"
-	"action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
 )
 
 const (
@@ -93,7 +93,8 @@ type install struct {
 	most    map[string]int64 // no sum of a limit may exceed it; nil without a bundle
 	secrets []string         // for idempotency keys, all that were ever used
 	present []string         // those of them that new processes get
-	asks    *asks
+	files   []string         // policy versions of all files that were deployed
+	queries *queries
 }
 
 // newInstall skips the test without a database. settings are NAME=value pairs that
@@ -115,8 +116,8 @@ func newInstall(t *testing.T, r rules, settings ...string) *install {
 
 	factToken, credentialSecret, webhookSecret := rand.Text(), rand.Text()+rand.Text(), rand.Text()+rand.Text()
 	in.backend = demobackend.New(factToken, []byte(credentialSecret))
-	in.asks = &asks{next: in.backend.Handler(), held: map[string]*ask{}}
-	downstream := httptest.NewServer(in.asks)
+	in.queries = &queries{next: in.backend.Handler()}
+	downstream := httptest.NewServer(in.queries)
 	t.Cleanup(downstream.Close)
 	in.url = downstream.URL
 	in.inbox = newInbox(t, []byte(webhookSecret))
@@ -214,31 +215,39 @@ func launch(t *testing.T, name string, env []string, args ...string) *process {
 // between it and MySQL.
 func (in *install) serve(role string, through *proxy, settings ...string) *process {
 	in.t.Helper()
+	p := in.begin(role, through, settings...)
+	eventually(in.t, 20*time.Second, role+" is ready", p.ready)
+	return p
+}
+
+// begin starts a server and does not wait for it.
+func (in *install) begin(role string, through *proxy, settings ...string) *process {
+	in.t.Helper()
 	dsn := in.dsn
 	if through != nil {
 		dsn = through.dsn(in.t, dsn)
 	}
 	env := append(append(in.env[:len(in.env):len(in.env)], "ACTION_FIREWALL_MYSQL_DSN="+dsn), settings...)
 	args := append([]string{"serve", "-role", role, "-addr", "127.0.0.1:0", "-audit", "off"}, in.config...)
-	p := launch(in.t, role, env, args...)
-	eventually(in.t, 20*time.Second, role+" is ready", func() error {
-		_, rest, ok := strings.Cut(p.logs.String(), "listening on ")
-		address, _, complete := strings.Cut(rest, " ")
-		if !ok || !complete {
-			return errors.New(p.logs.String())
-		}
-		p.base = "http://" + address
-		res, err := http.Get(p.base + "/readyz")
-		if err != nil {
-			return err
-		}
-		_ = res.Body.Close()
-		if res.StatusCode != http.StatusOK {
-			return errors.New(res.Status)
-		}
-		return nil
-	})
-	return p
+	return launch(in.t, role, env, args...)
+}
+
+func (p *process) ready() error {
+	_, rest, ok := strings.Cut(p.logs.String(), "listening on ")
+	address, _, complete := strings.Cut(rest, " ")
+	if !ok || !complete {
+		return errors.New(p.logs.String())
+	}
+	p.base = "http://" + address
+	res, err := http.Get(p.base + "/readyz")
+	if err != nil {
+		return err
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return errors.New(res.Status)
+	}
+	return nil
 }
 
 // kill ends the process without giving it a chance to do anything.
@@ -264,9 +273,14 @@ func eventually(t *testing.T, limit time.Duration, what string, check func() err
 
 func happens(t *testing.T, what string, c <-chan struct{}) {
 	t.Helper()
+	happensWithin(t, 20*time.Second, what, c)
+}
+
+func happensWithin(t *testing.T, limit time.Duration, what string, c <-chan struct{}) {
+	t.Helper()
 	select {
 	case <-c:
-	case <-time.After(20 * time.Second):
+	case <-time.After(limit):
 		t.Fatalf("%s did not happen", what)
 	}
 }
@@ -461,45 +475,39 @@ func (b *inbox) times(eventID string) int {
 	return b.got[eventID]
 }
 
-// asks stands before the downstream and lets a test decide when facts are answered.
-type asks struct {
+// queries stands before the downstream and lets a test decide about each question what
+// became of an execution.
+type queries struct {
 	next http.Handler
 	mu   sync.Mutex
-	held map[string]*ask // by order
+	// sees gets the action of a question. If it returns false the connection breaks. It may
+	// be nil.
+	sees func(action string) bool
 }
 
-// ask is a question for the facts of one order. It is held once.
-type ask struct{ came, answer chan struct{} }
-
-func (a *asks) hold(order string) *ask {
-	q := &ask{make(chan struct{}), make(chan struct{})}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	a.held[order] = q
-	return q
+func (q *queries) watch(sees func(action string) bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.sees = sees
 }
 
-func (a *asks) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/facts" {
+func (q *queries) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/query" {
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			return
 		}
 		r.Body = io.NopCloser(bytes.NewReader(body))
-		var asked struct{ Target struct{ ID string } }
+		var asked struct {
+			ActionID string `json:"action_id"`
+		}
 		_ = json.Unmarshal(body, &asked)
-		a.mu.Lock()
-		q := a.held[asked.Target.ID]
-		delete(a.held, asked.Target.ID)
-		a.mu.Unlock()
-		if q != nil {
-			close(q.came)
-			select {
-			case <-q.answer:
-			case <-r.Context().Done():
-				return
-			}
+		q.mu.Lock()
+		sees := q.sees
+		q.mu.Unlock()
+		if sees != nil && !sees(asked.ActionID) {
+			panic(http.ErrAbortHandler)
 		}
 	}
-	a.next.ServeHTTP(w, r)
+	q.next.ServeHTTP(w, r)
 }

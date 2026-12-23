@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // ListGrants returns every recorded approval grant for an intent.

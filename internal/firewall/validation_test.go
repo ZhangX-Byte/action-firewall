@@ -9,9 +9,9 @@ import (
 	"testing/synctest"
 	"time"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // drafted is a release to validate.

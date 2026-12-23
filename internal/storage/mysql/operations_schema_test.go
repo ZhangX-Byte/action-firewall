@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 )
 
 var operationTables = []string{"approval_reassignments", "approval_delegations", "audit_anchors", "audit_anchor_chains", "audit_jobs"}

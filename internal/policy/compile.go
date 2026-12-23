@@ -12,15 +12,15 @@ import (
 	"slices"
 	"strings"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/staging"
 	"cel.dev/cel-go/cel"
 	celast "cel.dev/cel-go/common/ast"
 	celenv "cel.dev/cel-go/common/env"
 	"cel.dev/cel-go/common/operators"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 	"go.yaml.in/yaml/v3"
 )
 

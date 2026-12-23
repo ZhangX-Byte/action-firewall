@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 )
 
 // KindMySQL is the only Config.Kind so far.

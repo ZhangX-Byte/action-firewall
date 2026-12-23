@@ -315,6 +315,10 @@ links, must stay inside the bundle directory. A mounted Kubernetes ConfigMap wor
 | `counters` | list, empty | Submissions of this tool before this one: `actor_tool_10m`, `actor_tool_1h`, `actor_tool_24h` and the same with `subject_`. The window ends now. Refused submissions count too |
 | `approval_ttl` | duration | Same as `approval.ttl`, also `1s` to 7 days. If both are given they have to be equal |
 
+**Do not pass secrets as arguments.** Approvers see the arguments in full, in the console and in the
+approval webhook, because that is what they approve. Only an argument whose name says that it is a
+secret, such as `api_key`, is hidden, and then nobody can check its value. Let your service look the secret up.
+
 Think twice about `idempotency`. Without the amount among the key arguments, a second refund
 of 20 for the same order is a conflict with the first one of 10. With a changing argument
 such as a comment among them, a repeated request is a new action and runs again.
@@ -385,6 +389,8 @@ tenant. If a bundle is for several tenants, they see how many callers it lists, 
 
 ## The fact endpoint: facts/v2
 
+If your service is written in Go, the [SDK](sdk.md) does all of this and of the next section.
+
 Facts are what the model must not decide: who owns an order, whether goods came back. The
 gateway asks at the submission and again right before the execution.
 
@@ -454,10 +460,10 @@ Content-Type: application/json
 | Answer, a JSON object of at most 64 KiB | Meaning |
 | --- | --- |
 | 200 or 201 with `"status": "SUCCEEDED"` or `"COMPLETED"` | `SUCCEEDED` |
-| 200 or 201 with `"status": "FAILED"` or `"REJECTED"`, `"ok": false`, a non-empty `error` or `error_code`, or a `code` other than 0 | `FAILED`, nothing happened |
+| 200 or 201 with `"status": "FAILED"` or `"REJECTED"`, or without a `status` and with an error: `"ok": false`, a non-empty `error` or `error_code`, or a `code` other than 0 | `FAILED`, nothing happened |
 | 409 | `FAILED`, `DOWNSTREAM_VERSION_CONFLICT` |
 | another 4xx, except 408 | `FAILED`, nothing happened |
-| everything else: 202, 3xx, 408, 5xx, no answer in time, no or another `status` | `UNKNOWN` |
+| everything else: 202, 3xx, 408, 5xx, no answer in time, no or another `status`, or `SUCCEEDED` together with an error, also with `"code": 200` | `UNKNOWN` |
 
 After `FAILED` the same action may be submitted again. So
 
@@ -468,7 +474,8 @@ After `FAILED` the same action may be submitted again. So
 ### The query
 
 If the result is `UNKNOWN`, a worker asks after about 30 seconds, then less and less often,
-up to 10 times. The request must not change anything.
+up to 10 times. A worker that does not have the bundle yet cannot ask, which does not count. The request
+must not change anything.
 
 ```http
 POST /query HTTP/1.1
@@ -700,7 +707,8 @@ Two admins can also change the rules without a deployment, with a check against 
 a way back: [Policy releases](policy-releases.md).
 
 If you remove a bundle, its actions cannot be checked any more. One that is approved then ends
-in quarantine with `RECHECK_UNKNOWN_TOOL`. Nothing is sent, and it keeps holding its
+in quarantine with `RECHECK_UNKNOWN_TOOL`, about 2 minutes after the last process that had the bundle
+is gone. Nothing is sent, and it keeps holding its
 idempotency slot and its amount. Reject it under *Approvals*, or bring the bundle back and
 release it.
 
@@ -729,6 +737,7 @@ Service
 - [ ] Effect and receipt are stored in one transaction.
 - [ ] An error means that nothing happened. Everything unclear is a 5xx or a timeout.
 - [ ] The query endpoint only reads and accepts only query credentials.
+- [ ] `action-firewall conformance` passes on a test system. It really applies the action.
 - [ ] `verifies_credential` is set only if `exp` is checked when the action is applied, and
       clocks are synchronized.
 

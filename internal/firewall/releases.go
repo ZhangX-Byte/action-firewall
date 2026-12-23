@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
 )
 
 // What people do with policy releases (ADR 0001 section 11). The caller checks that they

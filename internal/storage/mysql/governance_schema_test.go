@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 )
 
 var governanceTables = []string{"policy_releases", "policy_heads", "policy_activations", "policy_versions", "policy_shadow_stats"}

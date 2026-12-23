@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // ---------------------------------------------------------------------------
@@ -85,7 +85,8 @@ func cuts(n int, sent ...string) (out []fault) {
 	return out
 }
 
-func (f fault) String() string { return fmt.Sprintf("statement %d, after=%v", f.nth, f.after) }
+// A pointer, because the proxy may write to the rest of the fault meanwhile.
+func (f *fault) String() string { return fmt.Sprintf("statement %d, after=%v", f.nth, f.after) }
 
 // ---------------------------------------------------------------------------
 
@@ -96,7 +97,8 @@ func TestCutsInAnActivation(t *testing.T) {
 	t.Parallel()
 	in := newInstall(t, rules{}, "ACTION_FIREWALL_SYNC_WAIT=0s")
 	link := newProxy(t, in.dsn)
-	api, other := in.serve("api", link), in.serve("api", nil)
+	// Only a process with a worker announces a version.
+	api, other := in.serve("all", link), in.serve("all", nil)
 	in.serve("worker", nil)
 	waiting := in.order("order_waiting", 600, 0).mustSubmit(t, other, 0, 202).id()
 	texts := [2]string{in.policyText(rules{above: 50}), in.policyText(rules{above: 40})}
@@ -190,12 +192,7 @@ func TestCutsInAnActivation(t *testing.T) {
 	}
 
 	// An evaluation that has met the next activation is repeated after 30s.
-	eventually(t, 60*time.Second, "the last version is that of the waiting action", func() error {
-		if it := in.intent(waiting); it.PolicyVersion != in.current() {
-			return fmt.Errorf("%s, but %s is current", it.PolicyVersion, in.current())
-		}
-		return nil
-	})
+	eventually(t, 60*time.Second, "the version of the files is that of the waiting action", func() error { return in.isAt(waiting, in.version()) })
 	t.Logf("%d activations, the waiting action was evaluated again %d times", seq, in.reevaluations(waiting))
 	in.settle(recoveryTime)
 	in.verify()
@@ -285,20 +282,26 @@ func TestCutsInATakeover(t *testing.T) {
 	}
 	in := newInstall(t, rules{}, "ACTION_FIREWALL_SYNC_WAIT=0s")
 	link, newLink := newProxy(t, in.dsn), newProxy(t, in.dsn)
-	api := in.serve("api", link) // which can take over as well
+	api := in.serve("api", nil)
 	in.serve("worker", link)
 	kept := in.order("order_kept", 600, 0).mustSubmit(t, api, 0, 202).id()
 	old := in.current()
 
 	in.deploy(rules{above: 50})
-	announced := newLink.record("INSERT INTO policy_versions")
-	next := in.serve("api", newLink)
+	// The new worker dies at the end of its start, before it has touched a waiting action.
+	announced := newLink.add(fault{sent: []string{"INSERT INTO policy_versions"}, at: "COMMIT", after: true, freeze: true})
+	first := in.begin("worker", newLink)
 	happens(t, "the announcement", announced.hit)
-	given := in.current()
+	first.kill()
+	since := time.Now()
+	given := in.version()
+	if current := in.current(); current != given || given == old {
+		t.Fatalf("%s is current, the files have %s and had %s", current, given, old)
+	}
+	next := in.serve("api", nil)
 	pending := in.order("order_pending", 600, 1).mustSubmit(t, next, 0, 202).id()
 	permitted := in.order("order_permitted", 45, 2).mustSubmit(t, next, 0, 202).id()
 	next.kill()
-	since := time.Now()
 	var hit []*fault
 	for _, c := range cuts(len(announced.statements), headForChange) {
 		hit = append(hit, link.add(c))

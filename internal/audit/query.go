@@ -2,15 +2,12 @@ package audit
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/csv"
 	"encoding/json"
-	"errors"
 	"io"
-	"os"
 	"strings"
 
-	"action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 )
 
 // Query selects the audit events of a search or an export.
@@ -24,90 +21,6 @@ type Query struct {
 	Decision  string
 	Limit     int
 	Offset    int
-}
-
-// ReadFileEvents reads and filters audit events from a JSONL file (newest-first).
-func ReadFileEvents(path string, q Query) ([]Event, int, error) {
-	if path == "" {
-		return []Event{}, 0, nil
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return []Event{}, 0, nil
-		}
-		return nil, 0, err
-	}
-	defer f.Close()
-	return ReadEvents(f, q)
-}
-
-// ReadEvents reads and filters audit events from r, returning newest-first slice
-// plus total match count.
-func ReadEvents(r io.Reader, q Query) ([]Event, int, error) {
-	var matched []Event
-	scanner := bufio.NewScanner(r)
-	scanner.Buffer(make([]byte, 64<<10), 2<<20)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var ev Event
-		if err := json.Unmarshal(line, &ev); err != nil {
-			continue
-		}
-		if !matches(ev, q) {
-			continue
-		}
-		matched = append(matched, ev)
-	}
-	if err := scanner.Err(); err != nil {
-		return nil, 0, err
-	}
-	// Reverse to newest-first.
-	for i, j := 0, len(matched)-1; i < j; i, j = i+1, j-1 {
-		matched[i], matched[j] = matched[j], matched[i]
-	}
-	total := len(matched)
-	offset := max(q.Offset, 0)
-	if offset >= total {
-		return []Event{}, total, nil
-	}
-	limit := q.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
-	end := min(offset+limit, total)
-	return matched[offset:end], total, nil
-}
-
-func matches(ev Event, q Query) bool {
-	if q.TenantID != "" && ev.TenantID != q.TenantID {
-		return false
-	}
-	if q.ActionID != "" && ev.ActionID != q.ActionID {
-		return false
-	}
-	if q.EventType != "" && ev.EventType != q.EventType {
-		return false
-	}
-	if q.ActorID != "" && ev.ActorID != q.ActorID {
-		return false
-	}
-	if q.Tool != "" && ev.Tool != q.Tool {
-		return false
-	}
-	if q.State != "" && ev.State != q.State {
-		return false
-	}
-	if q.Decision != "" && ev.Decision != q.Decision {
-		return false
-	}
-	return true
 }
 
 func sanitizeEventForExport(ev Event) Event {

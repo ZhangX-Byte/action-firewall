@@ -17,18 +17,19 @@ import (
 	"testing"
 	"time"
 
-	refunddemo "action-firewall/examples/refund-demo"
-	"action-firewall/internal/audit"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	afmcp "action-firewall/internal/mcp"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
+	refunddemo "github.com/ZhangX-Byte/action-firewall/examples/refund-demo"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	afmcp "github.com/ZhangX-Byte/action-firewall/internal/mcp"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -51,16 +52,10 @@ type demoHarness struct {
 
 func newDemoHarness(t *testing.T) *demoHarness {
 	t.Helper()
-	if os.Getenv("ACTION_FIREWALL_MYSQL_DSN") == "" {
-		if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
-			t.Fatal("REQUIRE_MYSQL_TESTS=1 but ACTION_FIREWALL_MYSQL_DSN is not set")
-		}
-		t.Skip("ACTION_FIREWALL_MYSQL_DSN is not set; skipping MySQL 8.4 integration suite")
-	}
 	ctx := context.Background()
-	db, err := mysql.OpenFromEnv(ctx)
+	db, err := mysql.Open(ctx, mysqltest.Database(t, "../../migrations"))
 	if err != nil {
-		t.Fatalf("connect MySQL 8.4: %v", err)
+		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -85,11 +80,6 @@ func newDemoHarness(t *testing.T) *demoHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		for _, table := range []string{"approval_grants", "idempotency_slots", "execution_attempts", "audit_events", "outbox_events", "action_intents"} {
-			_, _ = db.ExecContext(context.Background(), "DELETE FROM "+table+" WHERE tenant_id = ?", tenantID)
-		}
-	})
 
 	const factToken = "short-lived-fact-provider-token"
 	idemSecret := []byte("0123456789abcdef0123456789abcdef")

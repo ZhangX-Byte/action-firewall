@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 var (

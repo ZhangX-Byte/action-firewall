@@ -9,14 +9,15 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"runtime/debug"
 	"sync"
 	"time"
 
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const (
@@ -26,7 +27,7 @@ const (
 
 	reconcileConcurrency = 2
 	reconcilePoll        = 5 * time.Second // the first query is due after 30s
-	deliverConcurrency   = 4
+	deliverConcurrency   = 4               // of each kind of message
 
 	// claimTimeout is well below every lease that a claim starts.
 	claimTimeout   = 10 * time.Second
@@ -39,7 +40,7 @@ type Engine interface {
 	Process(context.Context, staging.Intent) (firewall.Submission, error)
 	ClaimReconciliations(ctx context.Context, limit int) ([]ports.Reconciliation, error)
 	Reconcile(context.Context, ports.Reconciliation) error
-	ClaimMessages(ctx context.Context, limit int) ([]ports.OutboxEvent, error)
+	ClaimMessages(ctx context.Context, kind string, limit int) ([]ports.OutboxEvent, error)
 	Deliver(context.Context, ports.OutboxEvent) error
 	Sweep(context.Context)
 	Reevaluate(context.Context)
@@ -58,7 +59,8 @@ type Job struct {
 type Config struct {
 	Engine Engine
 	Jobs   []Job
-	// Deliver has the messages, by kind, that Engine does not know.
+	// Deliver has the messages, by kind, that Engine does not know. Those of other kinds are
+	// left to the processes that know them.
 	Deliver map[string]func(context.Context, ports.OutboxEvent) error
 	// Concurrency is how many actions are processed at the same time. Default 8.
 	Concurrency int
@@ -126,18 +128,40 @@ func (w *Worker) Run(ctx context.Context) {
 			name: "reconciliation", size: reconcileConcurrency, poll: max(w.cfg.Poll, reconcilePoll), claim: e.ClaimReconciliations, work: e.Reconcile,
 		}.run(ctx)
 	})
-	all.Go(func() {
-		pool[ports.OutboxEvent]{
-			name: "delivery", size: deliverConcurrency, poll: w.cfg.Poll, wake: messages, claim: e.ClaimMessages, work: w.deliver,
-		}.run(ctx)
-	})
-}
-
-func (w *Worker) deliver(ctx context.Context, m ports.OutboxEvent) error {
-	if deliver := w.cfg.Deliver[m.Kind]; deliver != nil {
-		return deliver(ctx, m)
+	// Every kind has its own places. A receiver of results that hangs must not keep people from
+	// learning that an action waits for them, because it expires meanwhile.
+	deliver := map[string]func(context.Context, ports.OutboxEvent) error{
+		firewall.MessageApproval: e.Deliver, firewall.MessageResult: e.Deliver, firewall.MessageChannel: e.Deliver,
 	}
-	return w.cfg.Engine.Deliver(ctx, m)
+	maps.Copy(deliver, w.cfg.Deliver)
+	var wakes []chan struct{}
+	for kind, work := range deliver {
+		wake := make(chan struct{}, 1)
+		wakes = append(wakes, wake)
+		all.Go(func() {
+			pool[ports.OutboxEvent]{
+				name: "delivery of " + kind, size: deliverConcurrency, poll: w.cfg.Poll, wake: wake, work: work,
+				claim: func(ctx context.Context, limit int) ([]ports.OutboxEvent, error) {
+					return e.ClaimMessages(ctx, kind, limit)
+				},
+			}.run(ctx)
+		})
+	}
+	all.Go(func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-messages:
+			}
+			for _, wake := range wakes {
+				select {
+				case wake <- struct{}{}:
+				default: // it has not noticed the last one yet
+				}
+			}
+		}
+	})
 }
 
 func (j Job) round(ctx context.Context) {

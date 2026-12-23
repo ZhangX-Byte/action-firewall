@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 // What these commands do is tested with real processes in internal/faulttest.

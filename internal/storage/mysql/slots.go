@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/lifecycle"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/lifecycle"
 )
 
 func (t tx) CreateSlot(ctx context.Context, tenantID, key string, now time.Time) error {

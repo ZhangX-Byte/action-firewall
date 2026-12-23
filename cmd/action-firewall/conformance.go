@@ -20,13 +20,13 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const conformanceUsage = `Usage: action-firewall conformance -bundle DIR -target ID -arguments JSON -this-is-a-test-system [flags]
@@ -609,7 +609,7 @@ func (c *conformance) testExecution(ctx context.Context) bool {
 		c.wrong("execution: %s. The gateway takes it for %s. If the service is right, choose a -target and -arguments that can be applied%s", p.answered(c.timeout), concluded(first), c.hint(p))
 		return false
 	default:
-		c.wrong("execution: %s. The gateway takes it for %s. A finished execution has to be answered with 200 and \"status\":\"SUCCEEDED\"", p.answered(c.timeout), concluded(first))
+		c.wrong("execution: %s. The gateway takes it for %s. A finished execution has to be answered with 200 and \"status\":\"SUCCEEDED\", without an error and without a code other than 0", p.answered(c.timeout), concluded(first))
 		return false
 	}
 	p = &probe{}

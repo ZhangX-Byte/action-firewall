@@ -19,9 +19,9 @@ import (
 	"sync"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
 )
 
 const (
@@ -434,31 +434,7 @@ func (d *Dispatcher) recordAudit(msg Message, eventType, reason string, details 
 }
 
 func sanitizeMessage(m Message, consoleBase string) Message {
-	m.TenantID = redact.Text(m.TenantID)
-	m.ActionID = redact.Text(m.ActionID)
-	m.Decision = redact.Text(m.Decision)
-	m.State = redact.Text(m.State)
-	m.Reason = redact.Text(m.Reason)
-	m.ActorID = redact.Text(m.ActorID)
-	m.Tool = redact.Text(m.Tool)
-	m.TargetType = redact.Text(m.TargetType)
-	m.TargetID = redact.Text(m.TargetID)
-	m.Summary = redact.Text(m.Summary)
-	m.AuditRef = redact.Text(m.AuditRef)
-	if len(m.MatchedRules) > 0 {
-		rules := make([]string, len(m.MatchedRules))
-		for i, r := range m.MatchedRules {
-			rules[i] = redact.Text(r)
-		}
-		m.MatchedRules = rules
-	}
-	if len(m.ApprovalRoutes) > 0 {
-		routes := make([]string, len(m.ApprovalRoutes))
-		for i, r := range m.ApprovalRoutes {
-			routes[i] = redact.Text(r)
-		}
-		m.ApprovalRoutes = routes
-	}
+	m = m.with(redact.Text)
 	if m.ConsoleURL == "" && consoleBase != "" && m.ActionID != "" {
 		path := "/audit"
 		if m.State == "PENDING_APPROVAL" || m.State == "QUARANTINED" || m.State == "UNKNOWN" {
@@ -468,6 +444,20 @@ func sanitizeMessage(m Message, consoleBase string) Message {
 	}
 	if m.OccurredAt.IsZero() {
 		m.OccurredAt = time.Now().UTC()
+	}
+	return m
+}
+
+// with returns a copy of the message with edited texts. The address of the console is ours.
+func (m Message) with(edit func(string) string) Message {
+	for _, text := range []*string{&m.TenantID, &m.ActionID, &m.Decision, &m.State, &m.Reason, &m.ActorID, &m.Tool, &m.TargetType, &m.TargetID, &m.Summary, &m.AuditRef} {
+		*text = edit(*text)
+	}
+	for _, list := range []*[]string{&m.MatchedRules, &m.ApprovalRoutes} {
+		*list = slices.Clone(*list)
+		for i, text := range *list {
+			(*list)[i] = edit(text)
+		}
 	}
 	return m
 }

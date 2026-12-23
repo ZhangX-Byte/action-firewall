@@ -17,14 +17,14 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/webhook"
-	"action-firewall/sdk"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/sdk"
 )
 
 // The tests here let the real code of the gateway talk to the handlers of this package.
@@ -378,6 +378,10 @@ func TestRefusalsAndUnknownResults(t *testing.T) {
 	s.want("the same again", s.execute(r, at("3")), staging.Unknown, "DOWNSTREAM_PENDING", 3)
 	s.want("another attempt", s.execute(r, at("4")), staging.Unknown, "DOWNSTREAM_PENDING", 3)
 	s.wantQuery("another attempt", s.query(r, at("4")), executor.QueryIndeterminate)
+	// This one was not applied, whatever became of the other one.
+	late := at("4")
+	late.expires = time.Now().Add(-time.Second)
+	s.want("another attempt after its expiry", s.execute(r, late), staging.Failed, "DOWNSTREAM_REJECTED", 3)
 
 	panics := at("5")
 	panics.key = "key_5"
@@ -388,7 +392,11 @@ func TestRefusalsAndUnknownResults(t *testing.T) {
 	huge := at("6")
 	huge.key = "key_6"
 	s.do = func(context.Context, sdk.Execution) (any, error) { return strings.Repeat("<", 60<<10), nil }
-	s.want("a result that is too large", s.execute(r, huge), staging.Succeeded, "", 5)
+	out := s.execute(r, huge)
+	s.want("a result that is too large", out, staging.Succeeded, "", 5)
+	if q := s.query(r, huge); len(out.Result) > 200 || q.Status != executor.QueryApplied || len(q.Detail) > 200 {
+		t.Errorf("a result that is too large was kept: %d bytes, then %d", len(out.Result), len(q.Detail))
+	}
 }
 
 func TestAFailingLedger(t *testing.T) {
@@ -428,6 +436,16 @@ func TestCredentialsOfTheGateway(t *testing.T) {
 		edit(&q)
 		s.want(name, executor.Run(t.Context(), s.to, q), staging.Failed, "DOWNSTREAM_REJECTED", 0)
 	}
+	// The header is what a proxy or a framework may look at, so it has to say the same.
+	for name, header := range map[string][]string{"no header": nil, "another header": {"key_9"}} {
+		to := s.to
+		to.Client = &http.Client{Transport: roundTripper(func(q *http.Request) (*http.Response, error) {
+			q = q.Clone(q.Context())
+			q.Header["Idempotency-Key"] = header
+			return http.DefaultTransport.RoundTrip(q)
+		})}
+		s.want(name, executor.Run(t.Context(), to, s.request(r, at("1"), executor.PurposeExecute)), staging.Failed, "DOWNSTREAM_REJECTED", 0)
+	}
 	s.wantQuery("query with another secret", s.query(ring(t, "another-"+newSecret, ""), at("1")), executor.QueryIndeterminate)
 	s.wantQuery("nothing was recorded", s.query(r, at("1")), executor.QueryNotApplied)
 
@@ -439,6 +457,10 @@ func TestCredentialsOfTheGateway(t *testing.T) {
 	q.CredentialKeyID = ""
 	s.want("no key id", executor.Run(t.Context(), s.to, q), staging.Succeeded, "", 2)
 }
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestNothingIsAppliedAfterTheExpiry(t *testing.T) {
 	r := ring(t, newSecret, "")

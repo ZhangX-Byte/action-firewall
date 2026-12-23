@@ -5,9 +5,9 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // The versions of v0.4 and v0.5 for the same files. Both are stored with actions

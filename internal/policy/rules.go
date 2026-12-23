@@ -6,10 +6,10 @@ import (
 	"strconv"
 	"strings"
 
-	"action-firewall/internal/release"
 	celast "cel.dev/cel-go/common/ast"
 	"cel.dev/cel-go/common/types"
 	"cel.dev/cel-go/common/types/ref"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
 )
 
 // RuleChanges describes how the rules of two policies for the same tool differ (ADR

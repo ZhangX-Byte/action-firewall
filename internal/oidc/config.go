@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 	"go.yaml.in/yaml/v3"
 )
 

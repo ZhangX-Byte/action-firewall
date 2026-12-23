@@ -1,17 +1,19 @@
 package mysql
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 const intentColumns = `tenant_id, action_id, actor_id, subject_id, tool_name, idempotency_key, nonce_hash,
@@ -223,9 +225,7 @@ func (s *Store) ListIntents(ctx context.Context, f ports.ListIntentsFilter) ([]s
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM action_intents WHERE `+clause, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count intents: %w", err)
 	}
-	queryArgs := append(append([]any(nil), args...), columns.ListLimit(f.Limit), max(f.Offset, 0))
-	rows, err := s.db.QueryContext(ctx, `SELECT `+intentColumns+` FROM action_intents WHERE `+clause+
-		` ORDER BY created_at DESC, action_id DESC LIMIT ? OFFSET ?`, queryArgs...)
+	rows, err := s.db.QueryContext(ctx, listQuery(clause, len(where) == 1), append(args, columns.ListLimit(f.Limit), max(f.Offset, 0))...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list intents: %w", err)
 	}
@@ -241,7 +241,21 @@ func (s *Store) ListIntents(ctx context.Context, f ports.ListIntentsFilter) ([]s
 	if err := rows.Err(); err != nil {
 		return nil, 0, err
 	}
+	slices.SortFunc(out, func(a, b staging.Intent) int { // a join has no order
+		return cmp.Or(b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ActionID, a.ActionID))
+	})
 	return out, total, nil
+}
+
+// listQuery finds the page first and reads the wide columns only of its rows. Without a filter
+// the index has the order, so that no other action is read either.
+func listQuery(where string, unfiltered bool) string {
+	index := ""
+	if unfiltered {
+		index = " FORCE INDEX (ix_intents_created)"
+	}
+	return `SELECT ` + intentColumns + ` FROM (SELECT tenant_id AS t, action_id AS a FROM action_intents` + index + ` WHERE ` + where + `
+  ORDER BY created_at DESC, action_id DESC LIMIT ? OFFSET ?) page JOIN action_intents ON tenant_id = t AND action_id = a`
 }
 
 // CountByState returns the number of intents per state for a tenant.

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/pingcap/tidb/pkg/parser/ast"

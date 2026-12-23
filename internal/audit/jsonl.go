@@ -1,6 +1,5 @@
-// Package audit writes append-only, token-safe JSONL audit events. Each event
-// carries a SHA-256 hash of its own canonical JSON (hash chains are a later
-// hardening step).
+// Package audit has the events of the audit log, the hash chain of each action, and a
+// token-safe copy as JSONL.
 package audit
 
 import (
@@ -14,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 )
 
 const approvalTokenHashDomain = "action-firewall/approval-token/v1\x00"

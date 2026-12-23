@@ -9,6 +9,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -27,8 +28,8 @@ import (
 	"syscall"
 	"time"
 
-	"action-firewall/internal/loadgen"
-	"action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/loadgen"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
 
 	driver "github.com/go-sql-driver/mysql"
 )
@@ -56,6 +57,7 @@ type options struct {
 	dsn                                 string
 	apis, workers, concurrency, callers int
 	limit                               int64
+	poll                                time.Duration
 	remote, asJSON                      bool
 }
 
@@ -68,11 +70,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	f.StringVar(&o.gateways, "gateway", "http://127.0.0.1:8080", "addresses of the gateway, separated by commas")
 	f.StringVar(&o.backendAddr, "backend-addr", "127.0.0.1:8090", "where the downstream listens, which is part of this program")
 	f.StringVar(&o.backendURL, "backend-url", "http://127.0.0.1:8090", "with -write-setup: how the gateway reaches the downstream")
-	f.StringVar(&o.dsn, "dsn", os.Getenv("ACTION_FIREWALL_MYSQL_DSN"), "database of the gateway, for its counters; with -start an empty one named af_load_...")
+	f.StringVar(&o.dsn, "dsn", "", "database of the gateway, for its counters; with -start an empty one named af_load_... (default ACTION_FIREWALL_MYSQL_DSN)")
 	f.StringVar(&o.migrations, "migrations", "migrations", "SQL migrations, for -start")
 	f.IntVar(&o.apis, "apis", 2, "API processes, for -start")
 	f.IntVar(&o.workers, "workers", 2, "worker processes, for -start")
 	f.IntVar(&o.concurrency, "worker-concurrency", 8, "ACTION_FIREWALL_WORKER_CONCURRENCY, for -start")
+	f.DurationVar(&o.poll, "worker-poll", time.Second, "ACTION_FIREWALL_WORKER_POLL, for -start")
 	f.IntVar(&o.callers, "callers", 50, "different callers, with their own limits")
 	f.Int64Var(&o.limit, "limit", 0, "what a caller may refund in a day; 0 is so little that some actions are refused")
 	f.IntVar(&o.load.Clients, "clients", 16, "clients that work at the same time")
@@ -92,6 +95,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	if f.NArg() > 0 {
 		return errors.New("there are only flags")
 	}
+	// Not the default of the flag: the usage would print the password.
+	o.dsn = cmp.Or(o.dsn, os.Getenv("ACTION_FIREWALL_MYSQL_DSN"))
 	modes := 0
 	for _, mode := range []string{o.program, o.write, o.dir} {
 		if mode != "" {
@@ -165,16 +170,16 @@ func (o *options) test(ctx context.Context, out io.Writer) (err error) {
 		if o.dsn == "" || o.apis < 1 || o.workers < 1 {
 			return errors.New("-start needs -dsn, an API and a worker")
 		}
-		_, port, err := net.SplitHostPort(o.backendAddr)
-		if err != nil {
+		// err has to be that of the function: the deferred call below looks at it.
+		var port, dir string
+		if _, port, err = net.SplitHostPort(o.backendAddr); err != nil {
 			return err
 		}
 		if setup, err = loadgen.NewSetup("http://127.0.0.1:"+port, o.callers, o.limit); err != nil {
 			return err
 		}
-		setup.Settings = map[string]string{"ACTION_FIREWALL_WORKER_CONCURRENCY": strconv.Itoa(o.concurrency)}
-		dir, err := os.MkdirTemp("", "af-load-")
-		if err != nil {
+		setup.Settings = map[string]string{"ACTION_FIREWALL_WORKER_CONCURRENCY": strconv.Itoa(o.concurrency), "ACTION_FIREWALL_WORKER_POLL": o.poll.String()}
+		if dir, err = os.MkdirTemp("", "af-load-"); err != nil {
 			return err
 		}
 		if err := setup.Write(dir); err != nil {
@@ -265,7 +270,7 @@ func (o *options) test(ctx context.Context, out io.Writer) (err error) {
 
 func (o *options) print(out io.Writer, r loadgen.Report) {
 	fmt.Fprintf(out, "%d clients, %d actions in %s: %.1f actions/s\n", o.load.Clients, r.Actions, r.Duration.Round(time.Millisecond), r.PerSecond)
-	fmt.Fprintf(out, "succeeded %d, refused or rejected %d (submissions over the limit: %d), undecided %d\n", r.Succeeded, r.Rejected, r.Limited, r.Undecided)
+	fmt.Fprintf(out, "succeeded %d, refused or rejected %d (submissions over the limit: %d), failed or expired %d, undecided %d\n", r.Succeeded, r.Rejected, r.Limited, r.Failed, r.Undecided)
 	fmt.Fprintf(out, "submit           %s\napprove          %s\npermit to result %s\n", r.Submit, r.Approve, r.Execute)
 	fmt.Fprintf(out, "replays %d, calls tried again %d\n", r.Replays, r.Retries)
 	for _, kind := range slices.Sorted(maps.Keys(r.Errors)) {

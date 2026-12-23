@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
 )
 
 var (

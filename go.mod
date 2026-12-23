@@ -1,4 +1,4 @@
-module action-firewall
+module github.com/ZhangX-Byte/action-firewall
 
 go 1.25.0
 

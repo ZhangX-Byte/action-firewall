@@ -75,11 +75,17 @@ jobs:
       - name: Check the example bundles
         run: go run ./cmd/action-firewall bundle check examples/actions
 
+      - name: Test the alert rules
+        run: |
+          docker run --rm -v "$PWD/docs/operations:/w:ro" --entrypoint promtool prom/prometheus:v3.5.0 \
+            test rules /w/alerts_test.yml
+
       - name: Run full race tests against MySQL 8.4
         env:
           ACTION_FIREWALL_MYSQL_DSN: "root:ci-root-password@tcp(127.0.0.1:3306)/action_firewall?parseTime=true&loc=UTC"
           REQUIRE_MYSQL_TESTS: '1'
-        run: go test -count=1 -race ./...
+        # internal/faulttest starts real processes and waits for real deadlines.
+        run: go test -count=1 -race -timeout 40m ./...
 
   install-script:
     name: Install and uninstall script syntax
@@ -88,10 +94,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Validate POSIX sh syntax
+      - name: Validate the syntax
         run: |
           sh -n scripts/install.sh
           sh -n scripts/uninstall.sh
+          bash -n scripts/ops-check.sh
 
   docker-build:
     name: Docker Build

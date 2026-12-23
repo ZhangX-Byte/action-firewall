@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
-	"action-firewall/internal/storage/lifecycle"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/lifecycle"
 )
 
 // tx implements lifecycle.Tx. The caller holds the mutex, so locks are nothing to
@@ -328,10 +328,10 @@ func (t *tx) Message(_ context.Context, eventID string, _ bool) (lifecycle.Messa
 	return cloneMessage(m), nil
 }
 
-func (t *tx) DueMessages(_ context.Context, now time.Time, limit int) ([]lifecycle.Message, error) {
+func (t *tx) DueMessages(_ context.Context, kind string, now time.Time, limit int) ([]lifecycle.Message, error) {
 	var out []lifecycle.Message
 	for _, m := range t.messages {
-		if m.DeliveredAt == nil && m.DeadAt == nil && !m.NextAt.After(now) {
+		if m.Kind == kind && m.DeliveredAt == nil && m.DeadAt == nil && !m.NextAt.After(now) {
 			out = append(out, m)
 		}
 	}

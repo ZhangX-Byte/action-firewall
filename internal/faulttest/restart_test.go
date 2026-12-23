@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // left is one action of every kind that waits while the processes are stopped. Each
@@ -139,6 +139,7 @@ func TestRestartWithoutTheBundle(t *testing.T) {
 	api, worker := in.serve("api", nil), in.serve("worker", nil)
 
 	const reason = "RECHECK_UNKNOWN_TOOL"
+	in.reaches(l.permitted, 3*time.Minute, staging.Quarantined) // until then another process may have the bundle
 	in.wantEnd(l.permitted, staging.Quarantined, reason, byPermitted, usageSums{reserved: 100})
 	in.decided("approve", http.StatusBadGateway)(approve(t.Context(), api, l.pending, "fin_1", "finance"))
 	in.wantEnd(l.pending, staging.Quarantined, reason, byPending, usageSums{reserved: 600})

@@ -9,10 +9,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 // checkEvent checks what audit.Seal does not know: the columns.
@@ -99,15 +99,15 @@ func post(ctx context.Context, tx Tx, it staging.Intent, m ports.OutboxMessage, 
 		Kind: m.Kind, Payload: m.Payload, NextAt: at, CreatedAt: now}})
 }
 
-func (a Actions) ClaimOutbox(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]ports.OutboxEvent, error) {
-	if now.IsZero() || lease <= 0 || limit <= 0 || limit > ports.MaxBatch {
-		return nil, invalid("a claim needs a time, a lease and a limit up to %d", ports.MaxBatch)
+func (a Actions) ClaimOutbox(ctx context.Context, kind string, now time.Time, lease time.Duration, limit int) ([]ports.OutboxEvent, error) {
+	if kind == "" || now.IsZero() || lease <= 0 || limit <= 0 || limit > ports.MaxBatch {
+		return nil, invalid("a claim needs a kind, a time, a lease and a limit up to %d", ports.MaxBatch)
 	}
 	now = utc(now)
 	var out []ports.OutboxEvent
 	err := a.DB.InTx(ctx, func(tx Tx) error {
 		out = nil
-		due, err := tx.DueMessages(ctx, now, limit)
+		due, err := tx.DueMessages(ctx, kind, now, limit)
 		if err != nil {
 			return err
 		}

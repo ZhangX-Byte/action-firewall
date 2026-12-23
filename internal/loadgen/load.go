@@ -8,8 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Load says what the clients do. Every client waits for the end of an action before it
@@ -50,16 +50,17 @@ type order struct {
 	states map[string]staging.State // by action id
 }
 
-// Report is the result of a load. Limited counts the submissions that the daily limit refused.
+// Report is the result of a load. Limited counts the submissions that the daily limit
+// refused, Failed the actions that the gateway permitted and then could not send in time.
 type Report struct {
-	Actions, Succeeded, Limited, Rejected, Undecided int
-	Replays, Retries                                 int
-	Duration                                         time.Duration
-	PerSecond                                        float64 // finished actions
-	Submit, Approve, Execute                         Latency
-	Database                                         *DatabaseReport `json:",omitempty"`
-	Errors                                           map[string]int  `json:",omitempty"` // that a client saw and tried again
-	Problems                                         []string        // broken promises; empty is good
+	Actions, Succeeded, Limited, Rejected, Failed, Undecided int
+	Replays, Retries                                         int
+	Duration                                                 time.Duration
+	PerSecond                                                float64 // finished actions
+	Submit, Approve, Execute                                 Latency
+	Database                                                 *DatabaseReport `json:",omitempty"`
+	Errors                                                   map[string]int  `json:",omitempty"` // that a client saw and tried again
+	Problems                                                 []string        // broken promises; empty is good
 }
 
 type run struct {
@@ -118,6 +119,8 @@ func Run(ctx context.Context, s Setup, l Load, backend *demobackend.Backend) (Re
 			rep.Succeeded++
 		case o.undecided():
 			rep.Undecided++
+		case o.has(staging.Failed), o.has(staging.Expired):
+			rep.Failed++
 		default:
 			rep.Rejected++
 		}
@@ -224,7 +227,7 @@ func (r *run) live(ctx context.Context, o *order) {
 		both.Go(func() { twin, twinOK = r.submitted(ctx, o) })
 		first, ok = r.submitted(ctx, o)
 		both.Wait()
-		if ok && twinOK && first.ActionID != twin.ActionID && first.State != staging.Rejected && twin.State != staging.Rejected {
+		if ok && twinOK && first.ActionID != twin.ActionID && !r.freed(ctx, o, first) && !r.freed(ctx, o, twin) {
 			r.problem("%s was accepted as two actions, %s and %s", o.order, first.ActionID, twin.ActionID)
 		}
 		if ok && twinOK && first.State == staging.Rejected {
@@ -242,12 +245,23 @@ func (r *run) live(ctx context.Context, o *order) {
 		if !ok || again.Replayed {
 			return
 		}
-		// Only an action that was refused or rejected may be submitted again.
-		if first.State != staging.Rejected && !o.reject {
+		if !r.freed(ctx, o, first) {
 			r.problem("%s was accepted again as %s", o.order, again.ActionID)
 		}
 		r.finish(ctx, o, again)
 	}
+}
+
+// freed says whether the action has ended without an effect. Then it may be submitted
+// again: it was refused or rejected, or the gateway was too late to send it.
+func (r *run) freed(ctx context.Context, o *order, a answer) bool {
+	if a.State == staging.Rejected {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(ctx, r.Settle)
+	defer cancel()
+	now, err := r.client.follow(ctx, r.gateway(), o.caller, a.ActionID, settled)
+	return err == nil && final(now.State) && now.State != staging.Succeeded
 }
 
 // finish decides about the action if that is needed and waits until it was executed.

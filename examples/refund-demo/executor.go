@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
 )
 
 type RefundReceipt struct {

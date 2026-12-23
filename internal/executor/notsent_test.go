@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const succeededBody = `{"status":"SUCCEEDED"}`

@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 var (

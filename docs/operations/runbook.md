@@ -101,7 +101,11 @@ about 70 minutes.
 1. Is a worker running?
 2. `last_error` in `outbox_events` has the reason, for example `timeout` or `http_status_503`. It never
    contains the address.
-3. `no_receiver_configured` or `unknown_kind`: the processes have different settings or versions.
+3. `no_receiver_configured`: the processes have different settings.
+4. No `last_error` and `attempts` is 0: no running worker knows the `kind`. It comes from a newer version, or
+   it is `anchor` and `ACTION_FIREWALL_ANCHOR_WEBHOOK_URL` is not set any more.
+5. Each worker delivers 4 messages of a kind at the same time, and one that hangs takes a place for up to 15
+   seconds. Many messages of one kind wait then, but not those of the others.
 
 Approvals are possible in the console meanwhile.
 
@@ -167,7 +171,8 @@ you know better.**
    | the audit anchor(s) ... gone, does not continue, does not fit | somebody changed the anchors, too |
    | only the copy has it, the copy has another one | the anchors in the database were replaced |
 
-3. The hour of the anchor narrows down when it happened: before the anchor was made the events were there.
+3. When the anchor was made, 10 minutes after the end of its hour, the events were still there, so it happened
+   later. [Audit anchors](audit-anchors.md#if-something-is-wrong) says how to narrow it down.
    Compare with the binary log of MySQL and with who had write access.
 4. After a **restore** the anchors after the moment of the backup are only in the copy. That is
    expected; see [backup-restore.md](backup-restore.md). Give the gateway a new, empty directory then.

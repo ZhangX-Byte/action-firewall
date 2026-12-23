@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
 
 	driver "github.com/pingcap/tidb/pkg/parser/test_driver"
 )

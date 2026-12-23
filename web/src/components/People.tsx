@@ -19,7 +19,7 @@ export function AccountFacts({ who }: { who: ApproverIdentity }) {
     <>
       <p className="text-slate-500">{A.title}</p>
       <p className="font-semibold text-slate-900 [overflow-wrap:anywhere]">{who.approver_id}</p>
-      {who.policy_admin && <p className="mt-1 inline-block rounded-md bg-accent-50 px-2 py-0.5 text-xs font-medium text-accent-800 ring-1 ring-inset ring-accent-200">{A.admin}</p>}
+      {who.policy_admin && <p className="mt-1 inline-block rounded-full bg-sky-100 px-3 py-1 text-xs font-semibold text-sky-900">{A.admin}</p>}
       <dl className="mt-3 space-y-2">
         {[[A.tenant, who.tenant_id], [A.routes, routes], [A.by, who.issuer || A.token]].map(([name, value]) => (
           <div key={name}><dt className="text-slate-500">{name}</dt><dd className="text-slate-900 [overflow-wrap:anywhere]">{value}</dd></div>
@@ -54,12 +54,12 @@ export function Account({ who }: { who: ApproverIdentity }) {
         box.current.querySelector('summary')?.focus();
       }}
     >
-      <summary title={`${A.title}: ${who.approver_id}`} className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-slate-800 hover:bg-slate-100 [&::-webkit-details-marker]:hidden">
+      <summary title={`${A.title}: ${who.approver_id}`} className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-100 [&::-webkit-details-marker]:hidden">
         <UserRound className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
         <span className="max-w-[9rem] truncate sm:max-w-[16rem]">{who.approver_id}</span>
         <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
       </summary>
-      <div className="absolute right-0 top-full z-40 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-lg border border-border bg-white p-4 text-sm shadow-lg">
+      <div className="absolute right-0 top-full z-40 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-white p-4 text-sm shadow-panel">
         <AccountFacts who={who} />
       </div>
     </details>
@@ -122,7 +122,7 @@ export function HandOver({ intent, routes, disabled, onSend }: {
   return (
     <Section title={H.title} onToggle={setOpen}>
       <form
-        className="space-y-4"
+        className="space-y-3"
         onSubmit={(e) => {
           e.preventDefault();
           onSend({ route_id: route.route_id, assign_to: person.trim(), reason: reason.trim() });
@@ -152,8 +152,8 @@ export function HandOver({ intent, routes, disabled, onSend }: {
 }
 
 const MARK: Record<Mark['kind'], string> = {
-  overdue: 'bg-rose-50 text-rose-800 ring-rose-200', toMe: 'bg-accent-50 text-accent-800 ring-accent-200',
-  to: 'bg-slate-100 text-slate-700 ring-slate-200', for: 'bg-accent-50 text-accent-800 ring-accent-200',
+  overdue: 'bg-rose-50 text-rose-800 ring-rose-200', toMe: 'bg-sky-50 text-sky-900 ring-sky-200',
+  to: 'bg-slate-100 text-slate-700 ring-slate-200', for: 'bg-sky-50 text-sky-900 ring-sky-200',
 };
 
 export function Marks({ marks }: { marks: Mark[] }) {
@@ -162,7 +162,7 @@ export function Marks({ marks }: { marks: Mark[] }) {
   return (
     <span className="mt-2 flex flex-wrap gap-1.5">
       {marks.map((m, i) => (
-        <span key={i} className={`max-w-full truncate rounded-md px-2 py-0.5 text-xs font-medium ring-1 ring-inset ${MARK[m.kind]}`}>
+        <span key={i} className={`max-w-full truncate rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${MARK[m.kind]}`}>
           {m.kind === 'overdue' ? I.overdue : m.kind === 'toMe' ? I.handedToYou : fill(m.kind === 'to' ? I.handedTo : I.forPerson, { person: m.person })}
         </span>
       ))}

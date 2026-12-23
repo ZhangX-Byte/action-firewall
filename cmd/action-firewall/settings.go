@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
 )
 
 // processRole says which part of the gateway a process runs. All processes of an

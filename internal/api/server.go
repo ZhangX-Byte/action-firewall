@@ -21,19 +21,19 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	afmcp "action-firewall/internal/mcp"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	afmcp "github.com/ZhangX-Byte/action-firewall/internal/mcp"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
-const Version = "0.6.0"
+const Version = "1.0.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -552,19 +552,23 @@ func toIntentSummary(it staging.Intent, includePayload bool) intentSummary {
 		out.RequiredRoutes = []string{}
 	}
 	if includePayload {
-		// Expose only the redacted untrusted action payload (never raw nonces or secrets).
-		var env envelope.ActionEnvelope
-		if err := json.Unmarshal(it.ActionPayload, &env); err == nil {
-			env.Action.IntentSummary = redact.Text(env.Action.IntentSummary)
-			sanitized, _ := json.Marshal(env.Action)
-			out.Action = redact.JSON(sanitized)
-		}
+		out.Action = firewall.ShownAction(it)
 		out.Result = redact.JSON(it.ResultPayload)
 		out.FactSnapshot = redact.JSON(it.FactSnapshot)
 	}
 	out.FailureReason = redact.Text(out.FailureReason)
 	out.ManualResolveEvidenceRef = redact.Text(out.ManualResolveEvidenceRef)
 	out.QuarantineReviewReason = redact.Text(out.QuarantineReviewReason)
+	return out
+}
+
+// listed is an action as the lists show it: with ?include=action also what the
+// agent asked for, so that one can tell two refunds apart.
+func listed(r *http.Request, it staging.Intent) intentSummary {
+	out := toIntentSummary(it, false)
+	if r.URL.Query().Get("include") == "action" {
+		out.Action = firewall.ShownAction(it)
+	}
 	return out
 }
 
@@ -586,7 +590,7 @@ func (s *Server) handleListIntents(w http.ResponseWriter, r *http.Request, appro
 	}
 	views := make([]intentSummary, 0, len(items))
 	for _, it := range items {
-		views = append(views, toIntentSummary(it, false))
+		views = append(views, listed(r, it))
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"total": total, "items": views})
 }

@@ -8,7 +8,7 @@ import (
 	"hash"
 	"time"
 
-	"action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
 )
 
 const (
@@ -114,13 +114,18 @@ type Verification struct {
 	FinishedAt time.Time `json:"finished_at"`
 	// Through is the hour of the latest anchor whose chains were checked. The next
 	// verification can go on after it.
-	Through  time.Time `json:"through"`
-	Anchors  uint64    `json:"anchors"`
-	Chains   uint64    `json:"chains"`
-	Events   uint64    `json:"events"`
-	Breaks   uint64    `json:"breaks"`
-	Complete bool      `json:"complete"`         // false: it could not check everything
-	Detail   string    `json:"detail,omitempty"` // redacted, at most 512 characters
+	Through time.Time `json:"through"`
+	// Rechecked is how far a run that was interrupted got with the older anchors, and Reread
+	// the last hour whose events were read once more. Zero means from the start.
+	Rechecked time.Time `json:"rechecked,omitzero"`
+	Reread    time.Time `json:"reread,omitzero"`
+
+	Anchors  uint64 `json:"anchors"`
+	Chains   uint64 `json:"chains"`
+	Events   uint64 `json:"events"`
+	Breaks   uint64 `json:"breaks"`
+	Complete bool   `json:"complete"`         // false: it could not check everything
+	Detail   string `json:"detail,omitempty"` // redacted, at most 512 characters
 }
 
 type VerificationClaim struct {

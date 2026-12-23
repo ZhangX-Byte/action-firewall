@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/executor"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 var newSecret = []byte("abcdefghijabcdefghijabcdefghijab")

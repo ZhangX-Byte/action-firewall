@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
 )
 
 // AuditLog is the append-only record of every action. Appends of one action are
@@ -58,11 +58,11 @@ type OutboxEvent struct {
 
 // Outbox hands out messages that Effects committed. Delivery is at least once.
 type Outbox interface {
-	// ClaimOutbox returns up to limit messages that are neither delivered nor dead
-	// and whose next_at is not after now, oldest next_at first, skipping locked
+	// ClaimOutbox returns up to limit messages of one kind that are neither delivered
+	// nor dead and whose next_at is not after now, oldest next_at first, skipping locked
 	// rows. The limit is 1 to MaxBatch. It sets attempts + 1 and next_at = now +
 	// lease: a message whose deliverer dies is due again.
-	ClaimOutbox(ctx context.Context, now time.Time, lease time.Duration, limit int) ([]OutboxEvent, error)
+	ClaimOutbox(ctx context.Context, kind string, now time.Time, lease time.Duration, limit int) ([]OutboxEvent, error)
 
 	// MarkDelivered is final and may be repeated. It succeeds even if another
 	// deliverer has claimed the message meanwhile, because it did arrive. A dead

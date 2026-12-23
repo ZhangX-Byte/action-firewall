@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 // opsRig has more people. Tokens are the name and "-0123456789abcdef".
@@ -25,6 +25,9 @@ type opsRig struct {
 	now    time.Time
 	// partial is what an installation with OIDC says: there may be others.
 	partial bool
+	// tokens say something else about a person than the files.
+	tokens map[string]identity.ApproverIdentity
+	srv    *Server
 }
 
 func (r *opsRig) Approvers(tenantID string) (out []identity.ApproverIdentity, complete bool) {
@@ -38,6 +41,9 @@ func (r *opsRig) Approvers(tenantID string) (out []identity.ApproverIdentity, co
 
 func (r *opsRig) AuthenticateApprover(_ context.Context, token string) (identity.ApproverIdentity, error) {
 	name, ok := strings.CutSuffix(strings.TrimPrefix(token, "Bearer "), "-0123456789abcdef")
+	if a, known := r.tokens[name]; ok && known {
+		return a, nil
+	}
 	if a, known := r.people[name]; ok && known {
 		return a, nil
 	}
@@ -51,6 +57,7 @@ func newOpsRig(t *testing.T) *opsRig {
 	}
 	r.people["ann"] = identity.ApproverIdentity{ApproverID: "ann", TenantID: "t1", PolicyAdmin: true}
 	r.people["other"] = identity.ApproverIdentity{ApproverID: "other", TenantID: "t2", AllowedRoutes: []string{"*"}, CanManage: true, PolicyAdmin: true}
+	r.people["max"] = identity.ApproverIdentity{ApproverID: "max", TenantID: "t1", AllowedRoutes: []string{"finance"}, CanManage: true} // no policy admin
 	r.errorRig = newErrorRig(t, nil, func(cfg *firewall.Config, _ *firewall.ActionRegistration) {
 		cfg.Queued, cfg.SyncWait = true, -1
 		cfg.Now = func() time.Time { return r.now }
@@ -63,7 +70,7 @@ func newOpsRig(t *testing.T) *opsRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.handler = srv.Handler()
+	r.srv, r.handler = srv, srv.Handler()
 	return r
 }
 
@@ -130,6 +137,7 @@ func testReassign(t *testing.T, r *opsRig) {
 	r.as("bob", "POST", path+"/reassign", `{"route_id":"finance","assign_to":"carol","reason":"`+strings.Repeat("x", 513)+`"}`, 400, "reason_too_long")
 	r.as("bob", "POST", path+"/reassign", to("finance", "carol"), 200, `"verified":true`)
 	r.as("bob", "POST", path+"/reassign", to("finance", "chief"), 409, "route_reassigned")
+	r.as("max", "POST", path+"/reassign", to("finance", "chief"), 409, "route_reassigned") // can_manage is not enough
 	r.as("bob", "POST", path+"/approve", `{"route_id":"finance"}`, 409, "route_reassigned")
 	r.as("chief", "GET", path, "", 200, `"assigned_to":"carol","may_approve":false`)
 
@@ -171,6 +179,9 @@ func testDelegate(t *testing.T, r *opsRig) {
 	path := r.waiting("a1", "900")
 	r.as("erin", "POST", path+"/reassign", `{"route_id":"finance","assign_to":"carol"}`, 403, "forbidden")
 	r.as("erin", "GET", "/api/v1/inbox", "", 200, `"delegator":"bob"`)
+	for _, path := range []string{"/api/v1/inbox?include=action", "/api/v1/intents?state=PENDING_APPROVAL&include=action"} {
+		r.as("erin", "GET", path, "", 200, `"action":{`)
+	}
 	r.as("erin", "GET", path, "", 200, `"may_approve":true,"own_right":false`)
 	r.as("erin", "POST", path+"/approve", `{"route_id":"finance"}`, 403, "forbidden") // it has to be named
 	with := `{"route_id":"finance","delegation_id":"` + id + `"}`
@@ -195,6 +206,7 @@ func testDelegate(t *testing.T, r *opsRig) {
 	r.as("erin", "POST", path+"/approve", `{"route_id":"finance","delegation_id":"`+short+`"}`, 409, "delegation_ended")
 	r.as("dave", "POST", list+"/"+id+"/end", `{}`, 404, "not_found")
 	r.as("other", "POST", list+"/"+id+"/end", `{}`, 404, "not_found")
+	r.as("max", "POST", list+"/"+id+"/end", `{}`, 404, "not_found")
 	stopped := r.lend("bob", "finance", "erin", time.Hour)
 	r.as("erin", "POST", list+"/"+stopped+"/end", `{}`, 200, `"ended_by":"erin"`)
 	r.as("bob", "POST", list+"/"+stopped+"/end", `{}`, 409, "delegation_ended")
@@ -238,6 +250,33 @@ func TestTheRequesterAndDelegations(t *testing.T) {
 		r.as(name, "POST", path+"/approve", `{"route_id":"finance","token":"`+token+`","delegation_id":"`+id+`"}`, 403, "SELF_APPROVAL_FORBIDDEN")
 		r.as(name, "GET", path, "", 200, `"delegations":[]`)
 	}
+}
+
+// The store would refuse another route as well, but only after this answer was used for an
+// audit event about somebody who has nothing to do with it.
+func TestADelegationIsForOneRoute(t *testing.T) {
+	r := newOpsRig(t)
+	id := r.lend("carol", "finance", "erin", time.Hour)
+	for route, ok := range map[string]bool{"finance": true, "": true, "security": false} {
+		f, err := r.srv.actingFor(t.Context(), r.people["erin"], id, route)
+		if ok != (err == nil) || ok && f.Person != "carol" || !ok && f.Person != "" {
+			t.Errorf("route %q: %+v, %v", route, f, err)
+		}
+	}
+}
+
+// Of a person in the files the files decide, whatever an issuer says as well: nobody could use
+// what this one lends.
+func TestOnlyARouteFromTheFilesCanBeLent(t *testing.T) {
+	r := newOpsRig(t)
+	r.partial = true
+	r.tokens = map[string]identity.ApproverIdentity{
+		"dave": {ApproverID: "dave", TenantID: "t1", AllowedRoutes: []string{"finance"}, Issuer: "https://login.example.com"},
+		"kim":  {ApproverID: "kim", TenantID: "t1", AllowedRoutes: []string{"finance"}, Issuer: "https://login.example.com"},
+	}
+	body := fmt.Sprintf(`{"route_id":"finance","delegate":"erin","ends_at":%q}`, r.now.Add(time.Hour).Format(time.RFC3339))
+	r.as("dave", "POST", "/api/v1/delegations", body, 403, "forbidden")
+	r.as("kim", "POST", "/api/v1/delegations", body, 201, `"active":true`) // who is in no file
 }
 
 func TestInstallationAudit(t *testing.T) {

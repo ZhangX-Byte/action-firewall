@@ -4,8 +4,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
 )
 
 func TestSnapshotAndRoundControl(t *testing.T) {

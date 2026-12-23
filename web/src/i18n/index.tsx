@@ -176,7 +176,7 @@ export function useI18n(): I18nContextValue {
 export function LangToggle() {
   const { lang, setLang, t } = useI18n();
   return (
-    <label title={t.common.languageToggleAria} className="relative inline-flex shrink-0 items-center rounded-lg text-slate-700 hover:bg-slate-100">
+    <label title={t.common.languageToggleAria} className="relative inline-flex shrink-0 items-center rounded-xl text-slate-700 hover:bg-slate-100">
       <Globe className="pointer-events-none absolute left-2.5 h-4 w-4 text-slate-500" aria-hidden="true" />
       <select
         aria-label={t.common.languageToggleAria}
@@ -185,7 +185,7 @@ export function LangToggle() {
           const parsed = parseLangValue(e.target.value);
           if (parsed) setLang(parsed);
         }}
-        className="cursor-pointer appearance-none rounded-lg bg-transparent py-2 pl-8 pr-3 text-sm font-medium"
+        className="cursor-pointer appearance-none rounded-xl bg-transparent py-2.5 pl-8 pr-3 text-sm font-semibold [field-sizing:content]"
       >
         {LANG_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>

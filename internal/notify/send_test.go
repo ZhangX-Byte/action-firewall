@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)

@@ -6,9 +6,9 @@ import (
 	"errors"
 	"testing"
 
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/lifecycle"
-	"action-firewall/internal/storage/storetest"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/lifecycle"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/storetest"
 )
 
 func TestStoreContract(t *testing.T) { storetest.Run(t, openContract) }

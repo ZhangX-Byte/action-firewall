@@ -4,7 +4,7 @@ import (
 	"errors"
 	"fmt"
 
-	"action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
 )
 
 // PreviousSuffix makes the variable of the secret that is being replaced out of the one

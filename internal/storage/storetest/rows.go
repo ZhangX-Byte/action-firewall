@@ -6,8 +6,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // The tests in this file are part of Run. They cover what a column holds of a long

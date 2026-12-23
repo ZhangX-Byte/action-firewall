@@ -2,18 +2,33 @@ package faulttest
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
-func (in *install) sleeps(p *process) {
+// sleeps suspends a process. link is what stands between it and MySQL, or nil. A process
+// that is suspended within a transaction keeps its locks, and nobody could activate a
+// policy (TestHostLostDuringADecision has that). So it gets a bit further then.
+func (in *install) sleeps(p *process, link *proxy) {
 	in.t.Helper()
-	if err := suspend(p.cmd.Process.Pid); err != nil {
-		in.t.Fatal(err)
-	}
+	eventually(in.t, 20*time.Second, "the process is between two transactions", func() error {
+		if err := suspend(p.cmd.Process.Pid); err != nil {
+			in.t.Fatal(err)
+		}
+		if link == nil {
+			return nil
+		}
+		time.Sleep(50 * time.Millisecond) // the proxy sees what was sent before
+		if n := link.within(); n > 0 {
+			in.wakes(p)
+			return fmt.Errorf("%d are open", n)
+		}
+		return nil
+	})
 }
 
 func (in *install) wakes(p *process) {
@@ -27,6 +42,34 @@ func (in *install) wakes(p *process) {
 // the channel is closed. The messages about the action have to be delivered before.
 func (p *proxy) stopsAt(id string, until <-chan struct{}) *fault {
 	return p.add(fault{sent: []string{id, "FROM action_intents"}, nth: 1, wait: until})
+}
+
+// claimTime is enough for the one worker that may decide about an action. Any other claims it
+// as often, and then it is given back for 5s.
+const claimTime = 90 * time.Second
+
+// signs watches the current version. What it returns ends that and says when a process with
+// this version gave the last sign of life.
+func (in *install) signs() (last func() time.Time) {
+	ctx, end := context.WithCancel(in.t.Context())
+	in.t.Cleanup(end)
+	seen := make(chan time.Time, 1)
+	go func() {
+		was, at := "", time.Now()
+		for ctx.Err() == nil {
+			var now string
+			err := in.db.QueryRowContext(ctx, `SELECT CONCAT(policy_version, ' ', beats) FROM policy_versions ORDER BY current_since DESC LIMIT 1`).Scan(&now)
+			if err == nil && now != was {
+				was, at = now, time.Now()
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		seen <- at
+	}()
+	return func() time.Time {
+		end()
+		return <-seen
+	}
 }
 
 func approveRound(ctx context.Context, api *process, id string, round string) (answer, error) {
@@ -72,8 +115,8 @@ func TestWakingUpWithAnOldPolicy(t *testing.T) {
 	for _, f := range stopped {
 		happens(t, "a decision", f.hit)
 	}
-	in.sleeps(api)
-	in.sleeps(worker)
+	in.sleeps(api, apiLink)
+	in.sleeps(worker, workerLink)
 	release.becomes(awake, "activate", 0)
 	go func() { // the page of this person is from before
 		a, err := approveRound(t.Context(), api, pending, "1")
@@ -105,7 +148,7 @@ func TestWakingUpWithAnOldPolicy(t *testing.T) {
 	f := workerLink.stopsAt(pending, second)
 	in.publish(awake, in.policyText(rules{above: 40})).becomes(awake, "activate", 1)
 	happens(t, "a new evaluation", f.hit)
-	in.sleeps(worker)
+	in.sleeps(worker, workerLink)
 	in.publish(awake, in.policyText(rules{above: 30})).becomes(awake, "activate", 2)
 	in.serve("worker", nil)
 	close(second)
@@ -156,13 +199,13 @@ func TestWakingUpAfterADeployment(t *testing.T) {
 	for _, f := range stopped {
 		happens(t, "a decision", f.hit)
 	}
-	in.sleeps(sleeper)
+	in.sleeps(sleeper, link)
 	in.deploy(rules{above: 150})
 	in.serve("worker", nil)
 	current := in.current()
 	close(wait)
 	in.wakes(sleeper)
-	in.reaches(permitted, 30*time.Second, staging.Succeeded)
+	in.reaches(permitted, claimTime, staging.Succeeded)
 	if it := in.intent(permitted); it.PolicyVersion != current {
 		t.Errorf("sent under %s", it.PolicyVersion)
 	}
@@ -208,14 +251,13 @@ func TestSleepingThroughATakeover(t *testing.T) {
 	in.reachesRoundAnd(shown, 3, slept)
 	added := in.order("order_added", 600, 1).mustSubmit(t, sleepers[0], 0, 202).id()
 	in.settle(20 * time.Second)
-	wake := make(chan struct{})
+	lastSign, wake := in.signs(), make(chan struct{})
 	recheck := link.stopsAt("WHERE tenant_id = ? AND action_id = ?", wake) // of any action
 	claimed := in.order("order_running", 100, 2).mustSubmit(t, sleepers[0], 0, 202).id()
-	happens(t, "the recheck", recheck.hit)
-	for _, p := range sleepers {
-		in.sleeps(p)
-	}
-	since := time.Now()
+	happensWithin(t, claimTime, "the recheck", recheck.hit)
+	in.sleeps(sleepers[0], nil)
+	in.sleeps(sleepers[1], link)
+	since := lastSign()
 	left := []staging.Intent{in.intent(shown), in.intent(added)}
 
 	// A try is given up after 10s and the next one comes with the next poll.
@@ -231,7 +273,7 @@ func TestSleepingThroughATakeover(t *testing.T) {
 		case <-time.After(150 * time.Second):
 			t.Fatal("nobody takes over")
 		}
-		if took := time.Since(since); took < 110*time.Second || took > 145*time.Second {
+		if took := time.Since(since); took < 119*time.Second || took > 145*time.Second {
 			t.Errorf("a try after %s", took)
 		}
 	}
@@ -266,7 +308,7 @@ func TestSleepingThroughATakeover(t *testing.T) {
 	}
 	in.reachesRoundAnd(shown, 4, own)
 	in.reachesRoundAnd(added, 2, own)
-	in.reaches(claimed, 30*time.Second, staging.Succeeded)
+	in.reaches(claimed, claimTime, staging.Succeeded)
 	if err := in.isAt(claimed, own); err != nil {
 		t.Error(err)
 	}
@@ -286,7 +328,7 @@ func TestSleepingThroughATakeover(t *testing.T) {
 	}
 	in.decided("approve in a process that has slept", http.StatusConflict)(approve(t.Context(), sleepers[0], shown, "fin_1", "finance"))
 	in.decided("approve", http.StatusOK)(approve(t.Context(), api, shown, "fin_1", "finance"))
-	in.reaches(shown, 20*time.Second, staging.Succeeded)
+	in.reaches(shown, claimTime, staging.Succeeded)
 	in.settle(recoveryTime)
 	in.verify()
 }

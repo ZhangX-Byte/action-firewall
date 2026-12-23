@@ -3,8 +3,8 @@
 package main
 
 import (
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/inspect/mysqlsql"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect/mysqlsql"
 )
 
 // inspectors are the parsers that a bundle can use. The browser demo has none, which

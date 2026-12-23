@@ -8,7 +8,7 @@ import (
 	"slices"
 	"strings"
 
-	"action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
 
 	driver "github.com/go-sql-driver/mysql"
 )

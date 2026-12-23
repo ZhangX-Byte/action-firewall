@@ -10,9 +10,9 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 func rule(id, condition string, decision Decision) string {

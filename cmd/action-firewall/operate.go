@@ -12,10 +12,10 @@ import (
 	"os/signal"
 	"syscall"
 
-	"action-firewall/internal/anchor"
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/anchor"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
 )
 
 func openDatabase(ctx context.Context) (*sql.DB, error) {

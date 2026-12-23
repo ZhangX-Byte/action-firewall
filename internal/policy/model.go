@@ -6,8 +6,8 @@ package policy
 import (
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
 )
 
 const (

@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 )
 
 // offlineCase is one line of an -input file for a tool of the example bundles.

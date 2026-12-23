@@ -1,8 +1,8 @@
-import { CheckCircle2, Hourglass, RefreshCw, XCircle } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Hourglass, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api, ApiError } from '../api';
-import { firstWay, keepWay, marksOf, rejectWith, routesOf, waysOf, type Way } from '../approvals';
+import { approvalBy, firstWay, keepWay, marksOf, rejectWith, routesOf, waysOf, type Way } from '../approvals';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { credentialLiveUntil, currentGrants, GIVE_UP_AFTER, isFinal, isRunning, movesByItself, nextRefresh, RUNNING_STATES } from '../execution';
@@ -12,9 +12,10 @@ import { useWords } from '../i18n/words';
 import { explainError, explainFailure } from '../i18n/explain';
 import { ActionRecord, LiveState, PollNote, ReconcileNote, ReevaluationNote, ResolutionNote, RunningNote, useTimeline } from '../components/ActionRecord';
 import { ActionChecks } from '../components/Checks';
+import { Art, Hero, stateArt, ToolTile } from '../components/art';
 import { HandOver, Marks, RouteState } from '../components/People';
 import { samePerson } from '../releases';
-import { CopyHash, formatTime, Note, PageHead, Section, StatusBadge, Values } from '../components/ui';
+import { CopyHash, formatTime, Note, PageHead, Section, StatusBadge, Tabs, Values } from '../components/ui';
 import type { IntentDetailResponse, IntentSummary, ManualAction, PolicyResult, ResolveOutcome, StatsResponse } from '../types';
 import { usePolling } from '../usePolling';
 
@@ -59,12 +60,14 @@ export function Inbox() {
   const [tab, setTab] = useState<TabState>(
     tabs.some((item) => item.state === initialTab) ? initialTab : 'PENDING_APPROVAL',
   );
-  const [counts, setCounts] = useState<Record<string, number>>({});
+  // Not known until the first answer: nobody should read "0" or "nothing here" before that.
+  const [counts, setCounts] = useState<Record<string, number>>();
+  const [listed, setListed] = useState<TabState>();
   const [items, setItems] = useState<IntentSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string>(searchParams.get('action_id') || '');
   const [detail, setDetail] = useState<IntentDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<Notice | null>(null);
   // An action opened by a link or being followed stays open although it is not in the list.
@@ -104,6 +107,7 @@ export function Inbox() {
     if (lists.length > 1) found.sort((a, b) => b.created_at.localeCompare(a.created_at));
     setCounts(statsRes.by_state || {});
     setItems(found);
+    setListed(tab);
     // In the running tab every action leaves the list sooner or later; its result matters.
     const id = selected.current;
     if (!id || (id !== pinned.current && !byId.has(id) && tab !== 'RUNNING')) select(found[0]?.action_id || '');
@@ -114,7 +118,7 @@ export function Inbox() {
     try {
       await readList();
     } catch (e) {
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : B.loadListErr });
+      setNotice({ kind: 'err', text: explainError(e, t, B.loadListErr) });
     } finally {
       setLoading(false);
     }
@@ -146,7 +150,7 @@ export function Inbox() {
       setWayKey(firstWay(lastWays.current));
     } catch (e) {
       if (ctrl.signal.aborted || seq !== detailSeqRef.current) return;
-      setNotice({ kind: 'err', text: e instanceof Error ? e.message : B.loadDetailErr });
+      setNotice({ kind: 'err', text: explainError(e, t, B.loadDetailErr) });
     } finally {
       if (seq === detailSeqRef.current) {
         setDetailLoading(false);
@@ -318,55 +322,42 @@ export function Inbox() {
   const nextRole = meta?.demo_mode && missing
     ? meta.demo_roles?.find(r => (elsewhere[0] ? r.id === elsewhere[0].assigned_to : r.allowed_routes?.includes(missing)))
     : undefined;
-  const reasonCode = evalResult?.reason_code || intent?.failure_reason;
+  // Before the decision the rule matters, after it what went wrong.
+  const reasonCode = pending || review ? evalResult?.reason_code || intent?.failure_reason : intent?.failure_reason || evalResult?.reason_code;
   const total = intent ? amount(intent.action?.arguments) : '';
   const claims = intent?.action?.intent_summary || intent?.action?.evidence_refs?.length;
 
+  const nothing = listed === tab && items.length === 0 && !intent;
+
   return (
-    <div className="space-y-6">
-      <PageHead title={B.title} hint={B.subtitle}>
+    <div className="space-y-3">
+      <PageHead title={B.title}>
+        <Tabs label={ui.status} value={tab} disabled={busy || changingRole} onChange={switchTab}
+          items={tabs.map((item) => {
+            const count = (item.state === 'RUNNING' ? RUNNING_STATES : [item.state]).reduce((sum, state) => sum + (counts?.[state] || 0), 0);
+            return { key: item.state, label: item.label, badge: counts && count, urgent: count > 0 };
+          })} />
         <button type="button" disabled={busy || changingRole} onClick={() => { void loadList(); void loadDetail(selectedId); }} className="btn-quiet">
           <RefreshCw className={`h-4 w-4 ${loading ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />{t.common.refresh}
         </button>
       </PageHead>
 
-      <div className="no-scrollbar flex items-center gap-1 overflow-x-auto overflow-y-hidden border-b border-border">
-        {tabs.map((item) => {
-          const count = item.state === 'RUNNING'
-            ? RUNNING_STATES.reduce((sum, state) => sum + (counts[state] || 0), 0)
-            : counts[item.state] || 0;
-          const active = tab === item.state;
-          return (
-            <button
-              key={item.state}
-              type="button"
-              disabled={busy || changingRole}
-              aria-pressed={active}
-              onClick={() => switchTab(item.state)}
-              className={`-mb-px inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-4 py-3 font-medium transition-colors ${
-                active ? 'border-accent-600 text-accent-800' : 'border-transparent text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {item.label}
-              <span className={`min-w-[1.5rem] rounded-full px-1.5 py-0.5 text-center text-xs ${count > 0 ? 'bg-accent-600 text-white' : 'bg-slate-200 text-slate-600'}`}>{count}</span>
-            </button>
-          );
-        })}
-      </div>
-
       {notice && (
         <Note kind={notice.kind}>
           {notice.text}
-          {notice.actionId && meta?.demo_mode && <Link className="btn-link ml-3 inline-block" to="/playground">{B.backToLedger}</Link>}
-          {notice.actionId && <Link className="btn-link ml-3 inline-block" to={'/audit?action_id=' + encodeURIComponent(notice.actionId)}>{B.viewAuditTrail}</Link>}
+          {notice.actionId && meta?.demo_mode && <Link className="btn-link ml-3" to="/playground">{B.backToLedger}</Link>}
+          {notice.actionId && <Link className="btn-link ml-3" to={'/audit?action_id=' + encodeURIComponent(notice.actionId)}>{B.viewAuditTrail}</Link>}
         </Note>
       )}
 
-      <div className="grid items-start gap-5 lg:grid-cols-[19rem_minmax(0,1fr)] 2xl:grid-cols-[22rem_minmax(0,1fr)]">
-        <section aria-label={B.queue} className="card overflow-hidden">
-          <div className="max-h-[calc(100vh-15rem)] divide-y divide-slate-100 overflow-y-auto">
-            {items.length === 0 ? (
-              <p className="px-5 py-14 text-center text-slate-500">{ui.emptyQueue}</p>
+      {/* Nothing to choose from: one card says so, not two. */}
+      <div className={nothing ? '' : 'grid items-start gap-3 lg:grid-cols-[17rem_minmax(0,1fr)] 2xl:grid-cols-[19rem_minmax(0,1fr)]'}>
+        <section aria-label={B.queue} className={`card p-2 ${nothing ? '' : 'lg:sticky lg:top-[4.5rem]'}`}>
+          <div className="max-h-[14rem] space-y-1.5 overflow-y-auto p-0.5 lg:max-h-[calc(100vh-9rem)]">
+            {listed !== tab ? (
+              <p className="px-4 py-8 text-center text-slate-600">{loading ? t.overview.loadingIntents : B.loadListErr}</p>
+            ) : items.length === 0 ? (
+              <div className="px-4 pb-6 pt-3 text-center text-slate-600"><Art name="tray" className="mx-auto h-20 w-20" />{ui.emptyQueue}</div>
             ) : (
               items.map((it) => {
                 const current = it.action_id === selectedId;
@@ -378,15 +369,16 @@ export function Inbox() {
                     aria-current={current}
                     title={it.action_id}
                     onClick={() => { pinned.current = ''; select(it.action_id); }}
-                    className={`block w-full px-5 py-4 text-left transition-colors ${current ? 'bg-accent-50' : 'hover:bg-slate-50'}`}
+                    className={`flex w-full items-center gap-2.5 px-2.5 py-2 ${current ? 'pick-on' : 'pick'}`}
                   >
-                    <span className="flex items-center justify-between gap-3">
-                      <span className="truncate text-base font-medium text-slate-900">{toolWord(it.tool_name)}</span>
-                      {tab === 'RUNNING' || it.state !== tab ? <LiveState state={it.state} /> : <span className="shrink-0 text-xs text-slate-500">{ago(it.created_at)}</span>}
+                    <ToolTile tool={it.tool_name} className="h-9 w-9" />
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-base font-bold text-slate-900">{toolWord(it.tool_name)} {amount(it.action?.arguments)}</span>
+                      <span className="block truncate text-slate-600">{ago(it.created_at)}{it.required_routes?.length > 0 && ` · ${it.required_routes.map(routeWord).join(' + ')}`}</span>
+                      {it.failure_reason && <span className="block truncate text-slate-600" title={it.failure_reason}>{reasonWord(it.failure_reason)}</span>}
+                      {(tab === 'RUNNING' || it.state !== tab) && <span className="mt-1 block"><LiveState state={it.state} /></span>}
+                      <Marks marks={marksOf(it, myId)} />
                     </span>
-                    <span className="mt-1 block truncate text-slate-600">{it.actor_id}{it.required_routes?.length > 0 && ` · ${it.required_routes.map(routeWord).join(' + ')}`}</span>
-                    {it.failure_reason && <span className="mt-1 block truncate text-slate-600" title={it.failure_reason}>{reasonWord(it.failure_reason)}</span>}
-                    <Marks marks={marksOf(it, myId)} />
                   </button>
                 );
               })
@@ -394,80 +386,110 @@ export function Inbox() {
           </div>
         </section>
 
-        {!intent ? (
-          <p className="card flex min-h-[20rem] items-center justify-center p-8 text-center text-slate-500">{B.selectPrompt}</p>
+        {nothing ? null : !intent ? (
+          <div className="card flex min-h-[16rem] flex-col items-center justify-center p-4 text-center text-base text-slate-600"><Art name="tray" className="h-24 w-24" />{B.selectPrompt}</div>
         ) : (
-          <div className="grid min-w-0 items-start gap-5 [overflow-wrap:anywhere] 2xl:grid-cols-[minmax(0,1fr)_25rem] 2xl:grid-rows-[auto_1fr]">
-            <section className="card p-6 2xl:col-start-1">
-              <div className="flex flex-wrap items-center gap-3">
-                <LiveState state={intent.state} />
-                <span className="text-slate-600">{intent.action && `${targetType(intent.action.target.type)} ${intent.action.target.id}`}</span>
-              </div>
-              <h2 className="mt-3 flex flex-wrap items-baseline gap-x-4 text-2xl font-semibold text-slate-900">
-                {toolWord(intent.tool_name)}{total && <span>{total}</span>}
-              </h2>
-              <dl className="mt-4 flex flex-wrap gap-x-10 gap-y-3">
-                <div><dt className="text-slate-500">{ui.who}</dt><dd className="font-medium">{intent.actor_id}</dd></div>
-                <div><dt className="text-slate-500">{ui.requestedAt}</dt><dd className="font-medium">{formatTime(intent.created_at)}</dd></div>
-                {(pending || review) && <div><dt className="text-slate-500">{ui.deadline}</dt><dd className="font-medium">{formatTime(intent.expires_at)}</dd></div>}
-              </dl>
-              {pending && intent.escalated_at && <Note kind="warn" className="mt-5"><strong className="font-semibold">{I.overdue}</strong> {fill(I.overdueHint, { time: formatTime(intent.escalated_at) })}</Note>}
-              {reasonCode && (
-                <p className={`mt-5 rounded-lg px-4 py-3 ${pending ? 'bg-amber-50 text-amber-950' : 'bg-slate-100 text-slate-800'}`} title={reasonCode}>
-                  <strong className="font-semibold">{pending ? ui.whyApproval : review ? ui.whyHeld : ui.whyResult}</strong>
-                  <span className="mx-2 text-slate-400" aria-hidden="true">|</span>{reasonWord(reasonCode)}
-                </p>
-              )}
-            </section>
+          <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
+            <div className="card relative p-4">
+              <Hero tool={intent.tool_name} />
+              <div className="relative space-y-3">
+                <section className="xl:min-h-[7.5rem] xl:pr-[15.5rem]">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <h2 className="text-2xl font-black text-slate-900 sm:text-3xl">
+                      {toolWord(intent.tool_name)}{total && <span className="whitespace-nowrap"> {total}</span>}
+                    </h2>
+                    <LiveState state={intent.state} />
+                  </div>
+                  <dl className="mt-1.5 flex flex-wrap gap-x-6 gap-y-1">
+                    {([
+                      ...(intent.action ? [[targetType(intent.action.target.type), intent.action.target.id]] : []),
+                      [ui.who, intent.actor_id],
+                      [ui.requestedAt, formatTime(intent.created_at)],
+                      ...(pending || review ? [[ui.deadline, formatTime(intent.expires_at)]] : []),
+                    ] as [string, string][]).map(([name, value]) => (
+                      <div key={name} className="flex items-baseline gap-2"><dt className="shrink-0 text-slate-600">{name}</dt><dd className="font-semibold">{value}</dd></div>
+                    ))}
+                  </dl>
+                  {pending && intent.escalated_at && <Note kind="warn" className="mt-3"><strong className="font-semibold">{I.overdue}</strong> {fill(I.overdueHint, { time: formatTime(intent.escalated_at) })}</Note>}
+                  {reasonCode && (
+                    <p className={`mt-2.5 flex items-start gap-2.5 rounded-xl px-3 py-2 ${pending ? 'bg-accent-100 text-accent-950' : review ? 'bg-violet-50 text-violet-950' : 'bg-slate-100 text-slate-900'}`} title={reasonCode}>
+                      <CircleAlert className={`h-5 w-5 shrink-0 ${pending ? 'text-accent-600' : review ? 'text-violet-700' : 'text-slate-500'}`} aria-hidden="true" />
+                      <span><strong className="mr-3 font-bold">{pending ? ui.whyApproval : review ? ui.whyHeld : ui.whyResult}</strong>{reasonWord(reasonCode)}</span>
+                    </p>
+                  )}
+                </section>
 
-            <section aria-label={ui.decide} className="card space-y-4 p-6 2xl:sticky 2xl:top-24 2xl:col-start-2 2xl:row-span-2 2xl:row-start-1">
-              <h3 className="card-title">{ui.decide}</h3>
+                <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)]">
+                  <section className="panel px-4 py-2.5">
+                    <h3 className="flex items-center gap-2 font-bold"><Art name="robot" className="h-7 w-7" />{ui.request}</h3>
+                    <div className="mt-1"><Values data={intent.action?.arguments} /></div>
+                  </section>
+                  <section className="panel px-4 py-2.5">
+                    <h3 className="flex flex-wrap items-center gap-x-2 font-bold"><Art name="database" className="h-7 w-7" />{ui.verified}</h3>
+                    <div className="mt-1"><Values wide data={intent.fact_snapshot} /></div>
+                  </section>
+                </div>
+                {claims && (
+                  <section className="rounded-xl bg-slate-50 p-4">
+                    <h3 className="font-bold">{ui.claim}<span className="ml-3 font-normal text-slate-600">{ui.claimHint}</span></h3>
+                    {intent.action?.intent_summary && <p className="mt-2 text-base text-slate-900">{intent.action.intent_summary}</p>}
+                    {!!intent.action?.evidence_refs?.length && <p className="mt-1.5 text-slate-700">{ui.evidence}{': '}{intent.action.evidence_refs.join(', ')}</p>}
+                  </section>
+                )}
+
+            <section aria-label={ui.decide} className={`space-y-3 panel px-4 py-2.5 ${pending ? 'dock' : ''}`}>
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+                <h3 className="card-title">{pending || review || intent.state === 'UNKNOWN' ? ui.decide : ui.result}</h3>
+                {intent.required_routes.length > 0 && (
+                  <>
+                    <ul className="flex flex-wrap gap-2.5">
+                      {intent.required_routes.map((route) => {
+                        const grant = grants.find((g) => g.route_id === route);
+                        const view = routes.find((r) => r.route_id === route)
+                          || { route_id: route, status: grant ? 'granted' as const : 'open' as const, granted_by: grant?.approved_by, granted_on_behalf_of: grant?.on_behalf_of, may_approve: false, may_reassign: false };
+                        // The server lists the routes only while the action waits, the reassignments always.
+                        const handed = detail!.reassignments?.find((r) => r.route_id === route && r.round === round);
+                        return (
+                          <li key={route} title={route} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-slate-100 px-3 py-1">
+                            {grant ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" /> : <Hourglass className="h-4 w-4 shrink-0 text-accent-600" aria-hidden="true" />}
+                            <span className="min-w-0">
+                              <span className="font-bold text-slate-900">{routeWord(route)}</span>
+                              {routeDisallowsSelf(route) && <span className="ml-2 text-xs text-slate-500">{B.noSelfApproval}</span>}
+                            </span>
+                            <RouteState route={view} handed={handed} />
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    <p className="text-slate-600">
+                      {fill(ui.progress, { done: grantedSet.size, all: intent.required_routes.length })}{round > 1 && ` · ${fill(t.execution.round, { n: round })}`}
+                    </p>
+                  </>
+                )}
+              </div>
               {busy && (
                 <p role="status" className="flex items-center gap-2 text-slate-600">
                   <RefreshCw className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />{t.execution.working}
                 </p>
               )}
-              {intent.required_routes.length > 0 && (
-                <div>
-                  <p className="text-slate-600">
-                    {fill(ui.progress, { done: grantedSet.size, all: intent.required_routes.length })}{round > 1 && ` · ${fill(t.execution.round, { n: round })}`}
-                  </p>
-                  {pending && earlierGrants.length > 0 && <p className="mt-1 text-slate-600">{earlierGrants.some((g) => g.policy_version !== intent.policy_version) ? t.execution.roundHintPolicy : t.execution.roundHint}</p>}
-                  <ul className="mt-2 divide-y divide-slate-100 rounded-lg border border-border">
-                    {intent.required_routes.map((route) => {
-                      const grant = grants.find((g) => g.route_id === route);
-                      const view = routes.find((r) => r.route_id === route)
-                        || { route_id: route, status: grant ? 'granted' as const : 'open' as const, granted_by: grant?.approved_by, granted_on_behalf_of: grant?.on_behalf_of, may_approve: false, may_reassign: false };
-                      // The server lists the routes only while the action waits, the reassignments always.
-                      const handed = detail!.reassignments?.find((r) => r.route_id === route && r.round === round);
-                      return (
-                        <li key={route} title={route} className="flex flex-wrap items-start gap-x-3 gap-y-1 px-4 py-3">
-                          {grant ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" /> : <Hourglass className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" aria-hidden="true" />}
-                          <span className="min-w-0 flex-1">
-                            <span className="font-medium text-slate-900">{routeWord(route)}</span>
-                            {routeDisallowsSelf(route) && <span className="block text-slate-500">{B.noSelfApproval}</span>}
-                          </span>
-                          <RouteState route={view} handed={handed} />
-                        </li>
-                      );
-                    })}
-                  </ul>
-                  {earlierGrants.length > 0 && (
-                    <p className="mt-2 text-slate-500">
-                      {t.execution.earlierGrants}{' '}
-                      {earlierGrants.map((g) => `${routeWord(g.route_id)} (${g.on_behalf_of ? fill(I.grantedFor, { person: g.approved_by, other: g.on_behalf_of }) : g.approved_by}, ${fill(t.execution.round, { n: g.round || 1 })})`).join(' · ')}
-                    </p>
-                  )}
-                </div>
+              {pending && earlierGrants.length > 0 && <p className="text-slate-600">{earlierGrants.some((g) => g.policy_version !== intent.policy_version) ? t.execution.roundHintPolicy : t.execution.roundHint}</p>}
+              {earlierGrants.length > 0 && (
+                <p className="text-slate-600">
+                  {t.execution.earlierGrants}{' '}
+                  {earlierGrants.map((g) => `${routeWord(g.route_id)} (${g.on_behalf_of ? fill(I.grantedFor, { person: g.approved_by, other: g.on_behalf_of }) : g.approved_by}, ${fill(t.execution.round, { n: g.round || 1 })})`).join(' · ')}
+                </p>
               )}
               <ReevaluationNote events={timeline?.data?.events || []} intent={intent} />
               {waitsForPolicy && <Note kind="warn"><p>{B.policyChangedPending}</p><PollNote status={reevaluation.status} onRefresh={reevaluation.resume} /></Note>}
               <RunningNote detail={detail!} status={polling.status} onRefresh={polling.resume} />
               {isFinal(intent.state) && (
-                <div className="space-y-1.5 text-slate-700">
-                  <StatusBadge value={intent.state} />
-                  {failure && <p>{failure}</p>}
-                  <ResolutionNote detail={detail!} />
+                <div className="flex items-center gap-3 text-base text-slate-700">
+                  <Art name={stateArt(intent.state)} className="hidden h-16 w-16 shrink-0 sm:block" />
+                  <div className="space-y-1.5">
+                    <StatusBadge value={intent.state} />
+                    {failure && <p>{failure}</p>}
+                    <ResolutionNote detail={detail!} />
+                  </div>
                 </div>
               )}
               {nextRole && (
@@ -491,9 +513,10 @@ export function Inbox() {
                   {elsewhere.map((r) => (
                     <Note key={r.route_id}>{fill(I.assigned, { person: r.assigned_to!, route: routeWord(r.route_id) })}</Note>
                   ))}
-                  <div className="space-y-4">
+                  {way?.delegation && <Note>{fill(I.behalfHint, { person: way.delegation.delegator, time: formatTime(way.delegation.ends_at) })}</Note>}
+                  <div className="flex flex-wrap items-end gap-3">
                     {(ways.length > 1 || (ways.length === 1 && !way)) && (
-                      <div>
+                      <div className="min-w-[13rem] flex-1 sm:flex-none">
                         <label className="label" htmlFor="way">{ui.approveAs}</label>
                         <select id="way" value={way?.key || ''} onChange={(e) => setWayKey(e.target.value)} className="input">
                           {!way && <option value="">{I.choose}</option>}
@@ -501,8 +524,7 @@ export function Inbox() {
                         </select>
                       </div>
                     )}
-                    {way?.delegation && <Note>{fill(I.behalfHint, { person: way.delegation.delegator, time: formatTime(way.delegation.ends_at) })}</Note>}
-                    <div>
+                    <div className="min-w-[15rem] flex-[1_1_100%] md:flex-1">
                       <label className="label" htmlFor="comment">{B.commentLabel}</label>
                       <input
                         id="comment"
@@ -512,20 +534,17 @@ export function Inbox() {
                         className="input"
                       />
                     </div>
-                  </div>
-                  <div className="flex flex-wrap gap-2">
                     <button
                       type="button"
                       disabled={actionDisabled || waitsForPolicy || !way}
                       onClick={() =>
                         void runAction(async () => {
-                          const res = await api.approve(token, intent, { route_id: way!.route, comment: reason, delegation_id: way!.delegation?.delegation_id });
+                          const res = await api.approve(token, intent, approvalBy(way!, reason));
                           return { intent: res.intent, text: `${routeWord(way!.route)} ${B.routeApprovedMid} ${stateWord(res.intent.state)}` };
                         })
                       }
-                      className="btn-approve max-w-full"
+                      className="btn-approve min-w-[9rem] max-w-full flex-1 sm:flex-none"
                     >
-                      <CheckCircle2 className="h-4 w-4 shrink-0" />
                       <span className="truncate">{way?.delegation ? fill(I.approveFor, { person: way.delegation.delegator }) : B.approveBtn}</span>
                     </button>
                     <button
@@ -537,27 +556,19 @@ export function Inbox() {
                           return { intent: res.intent, text: B.intentRejected };
                         })
                       }
-                      className="btn-danger"
+                      className="btn-danger min-w-[7rem] flex-1 sm:flex-none"
                     >
-                      <XCircle className="h-4 w-4" />
                       <span>{B.rejectBtn}</span>
                     </button>
                   </div>
-                  <HandOver key={`${intent.action_id}|${round}|${routes.filter((r) => r.may_reassign).map((r) => r.route_id + r.assigned_to).join()}`}
-                    intent={intent} routes={routes.filter((r) => r.may_reassign)} disabled={actionDisabled}
-                    onSend={(body) => void runAction(async () => {
-                      const res = await api.reassign(token, intent, body);
-                      const to = { person: res.reassignment.assigned_to, route: routeWord(res.reassignment.route_id) };
-                      const text = fill(people.handOver.done, to);
-                      return res.verified ? { intent: res.intent, text } : { intent: res.intent, kind: 'warn', text: `${text} ${fill(people.handOver.unverified, to)}` };
-                    })} />
                 </>
               )}
 
               {intent.state === 'QUARANTINED' && (
                 <>
                   <Note kind="warn">{failure && `${failure} `}{B.quarantineBanner}</Note>
-                  <div>
+                  <div className="flex flex-wrap items-end gap-3">
+                  <div className="min-w-[15rem] flex-[1_1_100%] md:flex-1">
                     <label className="label">{B.reviewReasonLabel}</label>
                     <input
                       value={reason}
@@ -578,7 +589,6 @@ export function Inbox() {
                       }
                       className="btn-approve"
                     >
-                      <RefreshCw className="h-4 w-4" />
                       <span>{B.releaseRecheckBtn}</span>
                     </button>
                     <button
@@ -592,9 +602,9 @@ export function Inbox() {
                       }
                       className="btn-danger"
                     >
-                      <XCircle className="h-4 w-4" />
                       <span>{B.rejectCloseBtn}</span>
                     </button>
+                  </div>
                   </div>
                 </>
               )}
@@ -605,12 +615,12 @@ export function Inbox() {
                   <ReconcileNote detail={detail!} status={polling.status} onRefresh={polling.resume} />
                   <fieldset disabled={actionDisabled || !!missing || !may('resolve_unknown') || confirming}>
                     <legend className="label">{B.resolveQuestion}</legend>
-                    <div className="mt-1.5 grid gap-2">
+                    <div className="mt-1.5 grid gap-3 xl:grid-cols-3">
                       {RESOLUTIONS.map((value) => (
                         <label
                           key={value}
-                          className={`flex cursor-pointer items-start gap-2.5 rounded-lg border bg-white px-4 py-3 text-sm focus-within:ring-2 focus-within:ring-accent-300 ${
-                            outcome === value ? 'border-accent-600' : 'border-border hover:bg-slate-50'
+                          className={`flex cursor-pointer items-start gap-2 rounded-xl border px-3 py-2 text-sm focus-within:ring-2 focus-within:ring-navy-500 ${
+                            outcome === value ? 'border-accent-500 bg-accent-50' : 'border-border bg-white hover:border-accent-300'
                           }`}
                         >
                           <input
@@ -623,9 +633,9 @@ export function Inbox() {
                           />
                           <span>
                             <span className="font-semibold text-slate-900">{B.resolveOptions[value].title}</span>
-                            <span className="mt-0.5 block leading-relaxed text-slate-600">{B.resolveOptions[value].text}</span>
+                            <span className="block text-xs text-slate-600">{B.resolveOptions[value].text}</span>
                             {value === 'NOT_APPLIED' && liveUntil && liveUntil > Date.now() && (
-                              <span className="mt-1 block font-medium text-amber-900">
+                              <span className="block text-xs font-medium text-amber-900">
                                 {fill(B.resolveNotYet, { time: formatTime(new Date(liveUntil).toISOString()) })}
                               </span>
                             )}
@@ -634,7 +644,7 @@ export function Inbox() {
                       ))}
                     </div>
                   </fieldset>
-                  <div className="space-y-4">
+                  <div className="grid items-end gap-3 xl:grid-cols-[1fr_1fr_auto]">
                     <div>
                       <label className="label">{B.evidenceRefLabel}</label>
                       <input
@@ -653,18 +663,19 @@ export function Inbox() {
                         className="input"
                       />
                     </div>
+                    {!(confirming && outcome) && (
+                      <button
+                        type="button"
+                        disabled={actionDisabled || !!missing || !may('resolve_unknown') || !outcome || !reason.trim() || !evidenceRef.trim()}
+                        onClick={() => setConfirming(true)}
+                        className="btn-primary"
+                      >
+                        {B.resolveContinue}
+                      </button>
+                    )}
                   </div>
-                  {!confirming || !outcome ? (
-                    <button
-                      type="button"
-                      disabled={actionDisabled || !!missing || !may('resolve_unknown') || !outcome || !reason.trim() || !evidenceRef.trim()}
-                      onClick={() => setConfirming(true)}
-                      className="btn-primary"
-                    >
-                      {B.resolveContinue}
-                    </button>
-                  ) : (
-                    <div role="group" aria-label={B.confirmIrreversible} tabIndex={-1} ref={focusOnMount} className="flex flex-wrap items-center gap-2 rounded-md border border-rose-200 bg-white px-3 py-2 text-sm">
+                  {confirming && outcome && (
+                    <div role="group" aria-label={B.confirmIrreversible} tabIndex={-1} ref={focusOnMount} className="flex flex-wrap items-center gap-2 rounded-xl bg-rose-50 px-4 py-2 text-sm">
                       <span className="font-medium text-rose-800">
                         {B.confirmIrreversible} {B.resolveOptions[outcome].title}
                       </span>
@@ -697,28 +708,21 @@ export function Inbox() {
                 </>
               )}
             </section>
-
-            <div className="min-w-0 space-y-5 2xl:col-start-1">
-              <div className="grid gap-5 xl:grid-cols-2">
-                <section className="card p-6">
-                  <h3 className="card-title">{ui.request}</h3>
-                  <div className="mt-2"><Values data={intent.action?.arguments} /></div>
-                </section>
-                <section className="card p-6">
-                  <h3 className="card-title">{ui.verified}</h3>
-                  <p className="mt-0.5 text-slate-500">{ui.verifiedHint}</p>
-                  <div className="mt-2"><Values data={intent.fact_snapshot} /></div>
-                </section>
+            {pending && (
+              <HandOver key={`${intent.action_id}|${round}|${routes.filter((r) => r.may_reassign).map((r) => r.route_id + r.assigned_to).join()}`}
+                intent={intent} routes={routes.filter((r) => r.may_reassign)} disabled={actionDisabled}
+                onSend={(body) => void runAction(async () => {
+                  const res = await api.reassign(token, intent, body);
+                  const to = { person: res.reassignment.assigned_to, route: routeWord(res.reassignment.route_id) };
+                  const text = fill(people.handOver.done, to);
+                  return res.verified ? { intent: res.intent, text } : { intent: res.intent, kind: 'warn', text: `${text} ${fill(people.handOver.unverified, to)}` };
+                })} />
+            )}
               </div>
-              {claims && (
-                <section className="card p-6">
-                  <h3 className="card-title">{ui.claim}</h3>
-                  <p className="mt-0.5 text-slate-500">{ui.claimHint}</p>
-                  {intent.action?.intent_summary && <p className="mt-3 text-slate-900">{intent.action.intent_summary}</p>}
-                  {!!intent.action?.evidence_refs?.length && <p className="mt-2 text-slate-700">{ui.evidence}{': '}{intent.action.evidence_refs.join(', ')}</p>}
-                </section>
-              )}
-              <ActionChecks detail={detail!} className="card p-6" />
+            </div>
+
+              <ActionChecks detail={detail!} className="card px-4 py-3" />
+              <div className="folds">
               <ActionRecord detail={detail!} timeline={timeline} />
               <Section title={ui.technical}>
                 <dl className="grid gap-x-10 gap-y-2 md:grid-cols-2">
@@ -737,22 +741,22 @@ export function Inbox() {
                     ...(evalResult?.notify_channels?.length ? [[ui.notifies, evalResult.notify_channels.join(', ')]] : []),
                     ...(intent.manual_resolve_evidence_ref ? [['evidence_ref', intent.manual_resolve_evidence_ref]] : []),
                   ] as [string, React.ReactNode][]).map(([name, value]) => (
-                    <div key={name} className="flex items-baseline justify-between gap-4 border-b border-slate-100 py-1.5">
+                    <div key={name} className="flex items-baseline justify-between gap-3 border-b border-slate-100 py-1.5">
                       <dt className="shrink-0 text-slate-500">{name}</dt>
                       <dd className="min-w-0 text-right font-mono text-xs text-slate-800">{value}</dd>
                     </div>
                   ))}
                 </dl>
-                <div className="mt-4 grid gap-4 md:grid-cols-2">
+                <div className="mt-3 grid gap-3 md:grid-cols-2">
                   {([[ui.rawRequest, intent.action?.arguments], [ui.rawFacts, intent.fact_snapshot]] as const).map(([name, value]) => value && (
                     <div key={name} className="min-w-0">
                       <p className="text-slate-500">{name}</p>
-                      <pre className="mt-1.5 max-h-56 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-xs text-slate-800">{JSON.stringify(value, null, 2)}</pre>
+                      <pre className="mt-1.5 max-h-56 overflow-auto rounded-xl bg-slate-100 p-4 font-mono text-xs text-slate-800">{JSON.stringify(value, null, 2)}</pre>
                     </div>
                   ))}
                 </div>
               </Section>
-            </div>
+              </div>
           </div>
         )}
       </div>

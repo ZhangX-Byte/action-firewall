@@ -13,11 +13,11 @@ import (
 )
 
 const (
-	module = "action-firewall"
+	module = "github.com/ZhangX-Byte/action-firewall"
 	root   = "../.."
 )
 
-var core = []string{"staging", "envelope", "policy", "redact", "audit", "facts", "executor", "inspect", "ports", "firewall", "worker", "bundle", "release", "keys", "oidc", "metrics"}
+var core = []string{"staging", "envelope", "policy", "redact", "audit", "facts", "executor", "inspect", "ports", "firewall", "worker", "bundle", "release", "keys", "anchor", "oidc", "metrics"}
 
 // forbidden import paths, each with everything below it.
 var forbidden = []string{

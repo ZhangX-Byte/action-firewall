@@ -7,10 +7,10 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // verify checks what has to hold after any fault, once everything is settled.
@@ -119,7 +119,7 @@ func (in *install) verifyDeadlines() {
 func remark(ev audit.Event, it staging.Intent) bool {
 	switch ev.EventType {
 	case "approval.invalid_token", "approval.rejected", "approval.self_approval_blocked", "quarantine.self_review_blocked",
-		"unknown.self_review_blocked", "action.result_not_stored":
+		"unknown.self_review_blocked", "action.result_not_stored", "approval.escalated", "approval.reassignment_refused":
 		return true
 	case "policy.reevaluated":
 		// In a recheck another event of the same change says what became of the action.
@@ -150,7 +150,7 @@ func (in *install) verifyChain(it staging.Intent) {
 	if _, err := audit.VerifyChain(audit.ChainHead{}, records); err != nil {
 		in.t.Error(err)
 	}
-	state, changes, path := staging.Created, 0, []string{}
+	state, changes, unasked, path := staging.Created, 0, 0, []string{}
 	for _, r := range records {
 		ev, err := r.Event()
 		if err != nil {
@@ -167,9 +167,13 @@ func (in *install) verifyChain(it staging.Intent) {
 			state = to
 		}
 		changes++
+		if ev.EventType == "action.reconcile_deferred" && ev.Details["query_result"] == "" {
+			unasked++
+		}
 	}
-	// The claim of a query changes the row, but not the action (ADR section 6).
-	if want := int(it.Version) + 1 - int(it.ReconcileCount); state != it.State || changes != want {
+	// The claim of a query changes the row, but not the action (ADR section 6). It counts only
+	// if somebody could be asked.
+	if want := int(it.Version) + 1 - int(it.ReconcileCount) - unasked; state != it.State || changes != want {
 		in.t.Errorf("%s is %s after %d changes, but its events tell of %d: %v", it.ActionID, it.State, want, changes, path)
 	}
 }

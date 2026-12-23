@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const (
@@ -468,6 +468,7 @@ type Reconciler interface {
 
 	// DeferReconciliation keeps the action UNKNOWN with its failure class and
 	// reason, and sets next_run_at. A zero NextRunAt ends automatic queries.
+	// With Unasked the claim does not count: reconcile_count goes down by 1.
 	//
 	// Attempt.Query is optional here and in SettleReconciliation. It is ignored
 	// for an action of v0.3, which has no attempt row.
@@ -499,6 +500,7 @@ type ReconcileInput struct {
 type DeferInput struct {
 	Ref
 	NextRunAt time.Time
+	Unasked   bool // the claimer could ask nobody, but another process may be able to
 	Now       time.Time
 	Effects   EffectsFunc
 }

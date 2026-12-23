@@ -12,13 +12,13 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Two API processes and two workers get other files, one after the other and in every
 // order. Next to it an old one crashes and comes back, at another point each time. The
-// version of whoever has started last is current, and nobody is asked more often than it
-// has changed.
+// version of the worker that has started last is current, and nobody is asked more often
+// than it has changed.
 func TestRollingRestartsInEveryOrder(t *testing.T) {
 	t.Parallel()
 	in := newInstall(t, rules{}, "ACTION_FIREWALL_SYNC_WAIT=0s")
@@ -28,7 +28,6 @@ func TestRollingRestartsInEveryOrder(t *testing.T) {
 		version string
 	}
 	servers := []*server{{role: "api"}, {role: "api"}, {role: "worker"}, {role: "worker"}}
-	files := map[string][]string{} // by version
 	config := func(above int) []string {
 		in.deploy(rules{above: above})
 		return in.config
@@ -40,11 +39,11 @@ func TestRollingRestartsInEveryOrder(t *testing.T) {
 		}
 		in.config = config
 		s.now = in.serve(s.role, nil)
-		s.version = in.current() // it was announced before it was ready
-		if known := files[s.version]; known != nil && &known[0] != &config[0] {
-			t.Fatalf("the version %s is not that of the process that has just started", s.version)
+		s.version = in.version()
+		// A worker has announced it before it was ready. An API process never does.
+		if s.role == "worker" && in.current() != s.version {
+			t.Fatalf("%s is current, but the worker that has just started has %s", in.current(), s.version)
 		}
-		files[s.version] = config
 	}
 	present := config(100)
 	for _, s := range servers {
@@ -57,7 +56,7 @@ func TestRollingRestartsInEveryOrder(t *testing.T) {
 	after := func(what string) {
 		t.Helper()
 		current := in.current()
-		if current != version && slices.ContainsFunc(servers, func(s *server) bool { return s.role == "worker" && s.version == current }) {
+		if current != version {
 			version = current
 			round++
 		}

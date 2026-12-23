@@ -6,7 +6,7 @@ import (
 	"sync"
 	"time"
 
-	"action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 )
 
 // detached returns a context that outlives the caller, with its own deadline if

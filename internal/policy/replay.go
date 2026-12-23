@@ -11,7 +11,7 @@ import (
 	"maps"
 	"slices"
 
-	"action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
 )
 
 // ReplayFixture is one offline JSONL fixture row.

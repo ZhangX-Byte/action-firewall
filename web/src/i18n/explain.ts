@@ -1,4 +1,4 @@
-import { ApiError } from '../api';
+import { ApiError, UnreachableError } from '../api';
 import { formatTime } from '../components/ui';
 import type { IntentSummary } from '../types';
 import { fill, type Messages } from '.';
@@ -12,6 +12,7 @@ export function explainFailure(intent: Pick<IntentSummary, 'failure_class' | 'fa
 
 // liveUntil is when a refused NOT_APPLIED can be recorded.
 export function explainError(e: unknown, t: Messages, fallback: string, liveUntil?: number): string {
+  if (e instanceof UnreachableError) return t.login.unreachable;
   if (!(e instanceof ApiError)) return e instanceof Error && e.message ? e.message : fallback;
   if (e.code === 'execution_may_still_be_applied') {
     return liveUntil && liveUntil > Date.now()
@@ -26,6 +27,7 @@ export function explainError(e: unknown, t: Messages, fallback: string, liveUnti
 
 // The same codes mean something else for a release than for an action.
 export function explainReleaseError(e: unknown, t: Messages, fallback: string): string {
+  if (e instanceof UnreachableError) return t.login.unreachable;
   if (!(e instanceof ApiError)) return e instanceof Error && e.message ? e.message : fallback;
   const text = (t.releases.errors as Record<string, string>)[e.code];
   if (!text) return explainError(e, t, fallback);

@@ -7,16 +7,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
 )
 
 // Which policy a tool uses (ADR 0001 section 11). A request, a recheck, an approval
@@ -76,6 +77,8 @@ type registry struct {
 	mu    sync.RWMutex
 	order []string
 	tools map[string]*tool
+	// strangers are tools that this process does not have, but was given actions of.
+	strangers map[string]*watch
 }
 
 type tool struct {
@@ -120,6 +123,37 @@ func (g *registry) put(name string, reg ActionRegistration) {
 		g.order = append(g.order, name)
 	}
 	g.tools[name] = &tool{files: reg, live: reg}
+	delete(g.strangers, name)
+}
+
+// stranger returns what is known about a tool that this process does not have.
+func (g *registry) stranger(name string) (w *watch, first bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if w = g.strangers[name]; w == nil {
+		if g.strangers == nil {
+			g.strangers = map[string]*watch{}
+		}
+		w, first = &watch{}, true
+		g.strangers[name] = w
+	}
+	return w, first
+}
+
+// elsewhere tells whether another process may have a tool that this one lacks. While
+// processes are replaced one after the other, the new ones have tools of which the old ones
+// know nothing. It takes deadAfter without a sign of life to say no.
+func (s *Service) elsewhere(h release.Head) bool {
+	w, first := s.tools.stranger(h.ToolName)
+	if first {
+		slog.Warn("action-firewall was given an action of a tool that it does not have and leaves it to others. If no process with the tool gives a sign of life, "+
+			"its permitted actions go to quarantine", "tool", h.ToolName, "after", deadAfter.String())
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	now := s.now()
+	w.look(h, now)
+	return now.Sub(w.steady) < deadAfter
 }
 
 func (g *registry) get(name string) (reg ActionRegistration, known bool) {
@@ -386,7 +420,7 @@ func unusable(regs []ActionRegistration) error {
 
 // refreshPolicies is one poll.
 func (s *Service) refreshPolicies(ctx context.Context) error {
-	names := s.tools.names()
+	names := s.tools.watched()
 	if len(names) == 0 {
 		return nil
 	}
@@ -397,6 +431,10 @@ func (s *Service) refreshPolicies(ctx context.Context) error {
 	var errs []error
 	for _, head := range heads {
 		t, _, live, loaded := s.tools.view(head.ToolName)
+		if t == nil {
+			s.elsewhere(head)
+			continue
+		}
 		if !loaded || !live.follows(head) || head.Current == "" && live.broken == nil && !s.withoutWorker {
 			_, err := s.load(ctx, head.ToolName)
 			errs = append(errs, err)
@@ -555,4 +593,11 @@ func (g *registry) names() []string {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	return slices.Clone(g.order)
+}
+
+// watched are the names of all tools whose heads this process has to look at.
+func (g *registry) watched() []string {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	return slices.AppendSeq(slices.Clone(g.order), maps.Keys(g.strangers))
 }

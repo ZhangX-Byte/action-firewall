@@ -56,6 +56,14 @@ func TestLoadRefuses(t *testing.T) {
 		{"no roles claim", "roles_claim: groups", "", "roles_claim"},
 		{"role without a right", "{policy_admin: true}", "{routes: []}", "no right"},
 		{"both uses in one entry", "    required_amr: [mfa]\n", "    callers: {tenant: prod, principal_claim: sub}\n", "either callers or approvers"},
+		{"no methods", "[mfa]", "[]", "required_amr"},
+		{"method that is no name", "[mfa]", "[' mfa']", "required_amr"},
+		{"algorithm twice", "[RS256]", "[RS256, RS256]", "twice"},
+		{"skew that is meant in seconds", "10s", "10ms", "clock_skew"},
+		{"keys from two places", "[RS256]\n", "[RS256]\n    jwks_url: https://login.example.com/k\n", "jwks_url"},
+		{"type of no subject", "subject_claim: customer, ", "", "subject_type"},
+		{"no role", "roles:\n        finance: {routes: [finance, quarantine]}\n        admins: {policy_admin: true}", "roles: {}", "roles"},
+		{"route that is no name", "[finance, quarantine]", "[finance, 'a b']", "routes"},
 		{"two documents", "issuers:", "---\nissuers: []\n---\nissuers:", "single"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -72,6 +80,22 @@ func TestLoadRefuses(t *testing.T) {
 	for _, text := range []string{"", "issuers: []", "issuers:"} {
 		if _, err := Load([]byte(text)); err == nil {
 			t.Errorf("%q was accepted", text)
+		}
+	}
+	const one = "issuers:\n- {issuer: 'https://a.example', audience: x, algorithms: [ES256], callers: {tenant: t, principal_claim: sub}}\n"
+	if _, err := Load([]byte(one)); err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]string{
+		strings.Replace(one, "a.example", "u:geheim@a.example", 1):                                    "issuer",
+		strings.Replace(one, "a.example", "a.example/#geheim", 1):                                     "issuer",
+		strings.Replace(one, "a.example", "a.example/?geheim", 1):                                     "query",
+		strings.Replace(one, "audience: x", "audience: x, jwks_url: 'http://a.example/k'", 1):         "jwks_url",
+		one + strings.TrimPrefix(one, "issuers:\n"):                                                   "audience", // two uses that nobody can tell apart
+		one + strings.Replace(strings.TrimPrefix(one, "issuers:\n"), "audience: x", "audience: y", 1): "",
+	} {
+		if _, err := Load([]byte(text)); (err == nil) != (want == "") || err != nil && (!strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "geheim")) {
+			t.Errorf("%s: %v, want an error about %q", text, err, want)
 		}
 	}
 	// Whose tokens they are must be clear across issuers, too.

@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/executor"
-	"action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
 )
 
 func (r *errorRig) submit(t *testing.T, target, limit string, status int) restSubmitResponse {

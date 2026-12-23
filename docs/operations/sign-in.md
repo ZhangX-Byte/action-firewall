@@ -31,7 +31,8 @@ All processes need the same file, like all other settings.
 
 1. Create **two audiences** (in some products two API resources or client scopes), for example
    `action-firewall` for callers and `action-firewall-console` for approvers. A token must have
-   exactly one audience: one that is also meant for another service is refused.
+   exactly one audience: one that is also meant for another service is refused. Keycloak adds the audience
+   `account` by itself: take the client scope `roles` away from the client.
 2. Create **roles** for approvers, one per kind of decision, and put them into a claim **at the top level** of
    the token, as a list. Claims inside other claims, such as `realm_access.roles` of Keycloak,
    are not read. Add a mapper to a claim of its own there.
@@ -74,7 +75,7 @@ ACTION_FIREWALL_OIDC_CONFIG=/etc/action-firewall/oidc.yaml action-firewall serve
 ```
 
 An unknown key, a key without a value or two issuers that contradict each other stop the start. The message
-names all mistakes together. The file has no secrets, but whoever can change it can give
+names an unknown key or a missing value first. When those are corrected, it names all other mistakes together. The file has no secrets, but whoever can change it can give
 themselves every right: protect it like the token maps.
 
 The start does not wait for the provider. If it is down, `serve` runs and refuses its tokens
@@ -144,11 +145,14 @@ action-firewall refused an OIDC token  issuer=https://login.example.com  reason=
 | Reason | Look at |
 | --- | --- |
 | `the audience is not the one for this use` | Somebody uses the token of a caller in the console or the other way round, or the token has more than one audience |
-| `the issuer is not configured` | `issuer` has to be equal to `iss`, also in a slash at the end |
+| `the issuer is not configured` | `issuer` has to be equal to `iss`, also in a slash at the end. The log does not repeat the one of the token |
 | `the algorithm is not permitted` | `algorithms`, and the setting of the provider |
 | `the issuer has no key with this id` | A new key. It is fetched at most every 30 seconds |
 | `exp, iat or nbf is missing or not a time` | The provider leaves one out |
 | `the token has expired`, `the token is not valid yet` | Get a new one. If it is new, compare the clocks |
 | `a required authentication method is missing in amr` | The person has signed in without the second factor, or the provider does not send `amr` |
 | `the email is not verified` | The account at the provider |
+| `the claim "..." has no configured role` | The person has none of the names below `approvers.roles`. Compare them letter by letter |
+| `the claim "..." is missing or not a list of names` | The mapper of the roles: the claim has to be at the top level of the token |
+| `the claim "..." is missing or cannot be an id` | The claim for the tenant, the person or the agent is not in the token, or has characters that an id must not have, see [Every key](#every-key) |
 | `action-firewall cannot read the keys of an OIDC issuer` | The network, the certificate or `jwks_url`. Redirects to another host are not followed |

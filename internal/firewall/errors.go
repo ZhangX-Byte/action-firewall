@@ -5,10 +5,10 @@ import (
 	"log/slog"
 	"slices"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 )
 
 var (

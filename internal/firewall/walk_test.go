@@ -12,17 +12,17 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/memory"
-	"action-firewall/internal/storage/storetest"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/storetest"
 )
 
 var walkSeed = flag.Uint64("walk.seed", 0, "seed of TestRandomWalk; 0 picks one")
@@ -491,7 +491,7 @@ func (w *walk) checkPermit(it staging.Intent) {
 		if d := w.loans[g.DelegationID]; g.DelegationID != "" {
 			right = g.OnBehalfOf
 			w.governed["executed on a delegation"]++
-			if d.Delegate != g.ApprovedBy || d.Delegator != g.OnBehalfOf || d.RouteID != g.RouteID || g.OnBehalfOf == it.ActorID || !d.ActiveAt(g.ApprovedAt) {
+			if d.Delegate != g.ApprovedBy || d.Delegator != g.OnBehalfOf || d.RouteID != g.RouteID || g.OnBehalfOf == it.ActorID || !lentAt(d, g.ApprovedAt) {
 				w.t.Errorf("%s counts an approval that %+v does not lend: %+v", it.ActionID, d, g)
 			}
 		}
@@ -646,7 +646,12 @@ func (w *walk) step() {
 		}
 		person = cb.ApprovedBy
 		w.agree(svc, cb)
+		loan, lent := w.loans[cb.For.DelegationID]
+		over, before := lent && !loan.ActiveAt(w.now), w.grantsThrough(cb)
 		_, err = svc.ApproveAndExecute(ctx, cb)
+		if over && w.grantsThrough(cb) != before {
+			w.t.Errorf("%s has approved %s through %+v, which was over", person, cb.ActionID, loan)
+		}
 		if errors.Is(err, ports.ErrDelegationInvalid) || errors.Is(err, ports.ErrDelegationEnded) {
 			w.governed["refused delegation"]++
 		}
@@ -783,6 +788,29 @@ func (w *walk) lend(svc *Service, by string) {
 		w.governed["lent"]++
 	}
 	w.note("%s lends %s to %s: %v", by, in.RouteID, in.Delegate, err)
+}
+
+// lentAt tells whether a grant of this time can have been stored before the delegation
+// ended. It stays valid after that. Both may have one time, so the walk also looks at each
+// approval when it happens.
+func lentAt(d staging.Delegation, granted time.Time) bool {
+	return granted.Before(d.EndsAt) && (d.EndedAt == nil || !granted.After(*d.EndedAt))
+}
+
+func (w *walk) grantsThrough(cb ApprovalCallback) (n int) {
+	if cb.For.DelegationID == "" {
+		return 0
+	}
+	grants, err := w.r.store.Store.ListGrants(context.Background(), "acme", cb.ActionID)
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, g := range grants {
+		if g.DelegationID == cb.For.DelegationID {
+			n++
+		}
+	}
+	return n
 }
 
 // reviewKey says which rules a reviewer has seen.

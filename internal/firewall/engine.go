@@ -9,13 +9,13 @@ import (
 	"slices"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 const (
@@ -32,6 +32,9 @@ const (
 	// is sent. The rest of ports.ExecutionLeaseMargin is for storing the result.
 	maxStartDelay = ports.ExecutionLeaseMargin - writeBackTimeout
 )
+
+// errElsewhere means that this process does not have the tool of an action, but another one may.
+var errElsewhere = errors.New("the tool is not deployed in this process")
 
 // Claim takes up to limit permitted actions for this process. Each has to be
 // passed to Process at once: leases are short and never renewed. Actions that
@@ -91,7 +94,7 @@ func (s *Service) Process(ctx context.Context, it staging.Intent) (sub Submissio
 	for try := 1; ; try++ {
 		sub, err = s.processOnce(ctx, recheckCtx, it, &known)
 		switch {
-		case errors.Is(err, ErrPolicyUnavailable), errors.Is(err, ports.ErrVersionNotCurrent):
+		case errors.Is(err, ErrPolicyUnavailable), errors.Is(err, ports.ErrVersionNotCurrent), errors.Is(err, errElsewhere):
 			return s.giveBack(ctx, it, err)
 		case !errors.Is(err, ports.ErrPolicyMoved):
 			return sub, err
@@ -111,8 +114,11 @@ func (s *Service) giveBack(ctx context.Context, it staging.Intent, cause error) 
 	defer cancel()
 	now := s.clock()
 	reason := "POLICY_UNAVAILABLE"
-	if errors.Is(cause, ports.ErrVersionNotCurrent) || errors.Is(cause, ports.ErrPolicyMoved) {
+	switch {
+	case errors.Is(cause, ports.ErrVersionNotCurrent), errors.Is(cause, ports.ErrPolicyMoved):
 		reason = "POLICY_CHANGED"
+	case errors.Is(cause, errElsewhere):
+		reason = "UNKNOWN_TOOL"
 	}
 	j := s.journal(now)
 	after, err := s.store.ReturnClaim(ctx, ports.ReturnClaimInput{Ref: ports.RefOf(it), NextRunAt: now.Add(returnDelay), Now: now,
@@ -142,6 +148,8 @@ func (s *Service) processOnce(ctx, recheckCtx context.Context, it staging.Intent
 		}
 	} else if heads, err := s.store.PolicyHeads(recheckCtx, []string{it.ToolName}); err != nil {
 		return s.stored(it), err
+	} else if s.queued && s.elsewhere(heads[0]) {
+		return s.stored(it), errElsewhere
 	} else {
 		reg.seq = heads[0].Seq // no policy decides, so any will do
 	}
@@ -552,6 +560,11 @@ func (s *Service) callDownstream(ctx context.Context, run execution, r recheck) 
 	}
 	ctx, cancel := detached(ctx, s.timeoutOf(r.reg))
 	defer cancel()
+	if s.askFirst {
+		if doubt := s.askBeforeSending(ctx, run, r); doubt != nil {
+			return *doubt, time.Time{}
+		}
+	}
 	outcome = executor.Run(ctx, r.reg.Executor, executor.Request{
 		Envelope:          r.env,
 		ActionHash:        run.it.ActionHash,

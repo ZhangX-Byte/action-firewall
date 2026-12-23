@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // ruleText is a rule in flow style. more holds further keys.

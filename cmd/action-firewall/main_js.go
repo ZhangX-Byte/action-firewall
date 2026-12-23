@@ -11,8 +11,8 @@ import (
 	"strings"
 	"syscall/js"
 
-	"action-firewall/internal/api"
-	"action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/api"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
 )
 
 const backendURL = "https://demo.invalid"

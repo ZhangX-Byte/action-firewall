@@ -84,6 +84,9 @@ mysqlbinlog --defaults-extra-file=backup.cnf --read-from-remote-server --host=db
 
 The smaller that gap, the less work after a restore. This is worth more than frequent dumps.
 
+The Docker images of MySQL have `mysqldump`, but no `mysqlbinlog`. It is in the package `mysql-community-client` of
+the same version. Install it where you would restore, before you need it.
+
 ## Backup by a physical copy
 
 Faster for large databases. Every way is fine that gives a consistent copy:
@@ -97,8 +100,8 @@ Faster for large databases. Every way is fine that gives a consistent copy:
 **Never copy the files of a running MySQL with `cp`, `rsync` or `docker cp`.** The result often
 starts and is still damaged. A physical copy contains the whole server, with all databases and
 accounts, and needs the same MySQL series. Note the position of the binary log with it:
-XtraBackup writes it to `xtrabackup_binlog_info`, after a clone it is in
-`performance_schema.clone_status`.
+XtraBackup writes it to `xtrabackup_binlog_info`. After a clone it is in
+`performance_schema.clone_status` of the server that you start on the copy; the original shows none.
 
 ## Restore
 
@@ -158,7 +161,7 @@ The order matters. Up to step 6 nothing can be executed.
    ```
 
    It has to end with exit code 0. With external anchors, compare them, too (`-anchors DIR`): hours up to T
-   have to match, and those after T are missing, which is what you expect. Keep the
+   have to match, and those after T are missing, which is what you expect: that alone makes the command end with 1. Keep the
    external anchors as they are, as evidence, and let the gateway write into a new directory
    from now on.
 
@@ -255,7 +258,7 @@ This rehearses the procedure itself with an empty database, the demo backend and
 gateway processes. It needs a Linux host with Docker:
 
 ```sh
-scripts/ops-check.sh restore
+bash scripts/ops-check.sh restore
 ```
 
 It executes actions, makes a dump, executes more, drops the database, restores it and goes

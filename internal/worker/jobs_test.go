@@ -3,11 +3,12 @@ package worker
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 )
 
 // A job that hangs, fails or panics holds up neither the sweep nor another job.
@@ -15,16 +16,16 @@ func TestJobsHaveTheirOwnLoops(t *testing.T) {
 	quiet(t)
 	synctest.Test(t, func(t *testing.T) {
 		e := newFake(0)
-		rounds := map[string]int{}
+		var panics, fails int // each belongs to one loop
 		stop := start(t, Config{Engine: e, Jobs: []Job{
 			{Name: "hangs", Every: time.Minute, Run: func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() }},
-			{Name: "panics", Every: time.Minute, Run: func(context.Context) error { rounds["panics"]++; panic("no") }},
-			{Name: "fails", Every: time.Minute, Run: func(context.Context) error { rounds["fails"]++; return errors.New("no") }},
+			{Name: "panics", Every: time.Minute, Run: func(context.Context) error { panics++; panic("no") }},
+			{Name: "fails", Every: time.Minute, Run: func(context.Context) error { fails++; return errors.New("no") }},
 		}})
 		time.Sleep(10*time.Minute + time.Second)
 		stop()
-		if rounds["panics"] != 11 || rounds["fails"] != 11 {
-			t.Errorf("rounds %v", rounds)
+		if panics != 11 || fails != 11 {
+			t.Errorf("%d and %d rounds", panics, fails)
 		}
 		if e.sweeps != 41 {
 			t.Errorf("%d sweeps", e.sweeps)
@@ -42,21 +43,20 @@ func TestAJobNeedsItsParts(t *testing.T) {
 }
 
 func TestMessagesGoToTheirDeliverer(t *testing.T) {
-	var got []string
-	w, err := New(Config{Engine: newFake(0), Deliver: map[string]func(context.Context, ports.OutboxEvent) error{
-		"anchor": func(_ context.Context, m ports.OutboxEvent) error { got = append(got, m.ID); return nil },
-	}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, m := range []ports.OutboxEvent{{ID: "1", Kind: "anchor"}, {ID: "2", Kind: "result"}} {
-		if err := w.deliver(t.Context(), m); err != nil {
-			t.Fatal(err)
+	synctest.Test(t, func(t *testing.T) {
+		e := newFake(0)
+		e.outbox = []ports.OutboxEvent{{ID: "1", Kind: "anchor"}, {ID: "2", Kind: "result"}}
+		var anchors, others []string // each belongs to one pool
+		e.deliver = func(m ports.OutboxEvent) { others = append(others, m.ID) }
+		stop := start(t, Config{Engine: e, Deliver: map[string]func(context.Context, ports.OutboxEvent) error{
+			"anchor": func(_ context.Context, m ports.OutboxEvent) error { anchors = append(anchors, m.ID); return nil },
+		}})
+		time.Sleep(time.Second)
+		stop()
+		if !slices.Equal(anchors, []string{"1"}) || !slices.Equal(others, []string{"2"}) {
+			t.Errorf("anchors %v, others %v", anchors, others)
 		}
-	}
-	if len(got) != 1 || got[0] != "1" {
-		t.Errorf("got %v", got)
-	}
+	})
 }
 
 type fakeRetention struct {

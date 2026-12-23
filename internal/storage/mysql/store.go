@@ -10,14 +10,13 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"os"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
 
-	"action-firewall/internal/storage/columns"
-	"action-firewall/internal/storage/lifecycle"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/lifecycle"
 	driver "github.com/go-sql-driver/mysql"
 )
 
@@ -44,12 +43,14 @@ const (
 	maxIdleTime = 20 * time.Second
 )
 
+var errDSN = errors.New("the MySQL DSN does not have the form user:password@tcp(host:port)/database?option=value")
+
 // Open opens MySQL with parseTime and UTC forced on, so DATETIME(6) values
 // round-trip as UTC time.Time.
 func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 	cfg, err := driver.ParseDSN(dsn)
 	if err != nil {
-		return nil, fmt.Errorf("parse MySQL DSN: %w", err)
+		return nil, errDSN // the driver quotes the part that it does not understand, which can be the password
 	}
 	cfg.ParseTime = true
 	cfg.Loc = time.UTC
@@ -75,28 +76,18 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 	return db, nil
 }
 
-// Ready reports whether the database answers and has the tables of this version.
+// Ready reports whether the database answers and has the tables and indexes of this version.
 // It reads no rows.
 func (s *Store) Ready(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.reconcile_count, g.round, s.key_id, e.format_version, a.last_query_result, o.dead_at, u.settled,
   r.report_hash, h.seq, c.reason, v.beats, w.evaluations, i.escalated_at, g.delegation_id, t.assigned_at, d.ended_by, n.closed_at, l.last_hash, j.result
-FROM action_intents i, approval_grants g, idempotency_slots s, audit_events e, execution_attempts a, outbox_events o, usage_ledger u,
+FROM action_intents i FORCE INDEX (ix_intents_created), approval_grants g, idempotency_slots s, audit_events e, execution_attempts a, outbox_events o FORCE INDEX (ix_outbox_kind_due), usage_ledger u,
   policy_releases r, policy_heads h, policy_activations c, policy_versions v, policy_shadow_stats w,
   approval_reassignments t, approval_delegations d, audit_anchors n, audit_anchor_chains l, audit_jobs j LIMIT 0`)
 	if err != nil {
 		return fmt.Errorf("check schema: %w", err)
 	}
 	return rows.Close()
-}
-
-// OpenFromEnv opens the database named by ACTION_FIREWALL_MYSQL_DSN. The DSN
-// is runtime configuration and never enters source control.
-func OpenFromEnv(ctx context.Context) (*sql.DB, error) {
-	dsn := os.Getenv("ACTION_FIREWALL_MYSQL_DSN")
-	if dsn == "" {
-		return nil, errors.New("ACTION_FIREWALL_MYSQL_DSN is not set")
-	}
-	return Open(ctx, dsn)
 }
 
 // ApplyMigration executes a migration file statement by statement on one

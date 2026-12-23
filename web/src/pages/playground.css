@@ -1,17 +1,17 @@
-.lab-stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1.25rem; align-items: start; }
-@media (min-width: 1280px) { .lab-stage { grid-template-columns: minmax(0, 20rem) minmax(0, 1fr) minmax(0, 21rem); } }
-@media (min-width: 1800px) { .lab-stage { grid-template-columns: minmax(0, 24rem) minmax(0, 1fr) minmax(0, 26rem); } }
+.lab-stage { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; align-items: start; }
+@media (min-width: 1280px) { .lab-stage { grid-template-columns: minmax(0, 20rem) minmax(0, 1fr) minmax(0, 17rem); } }
+@media (min-width: 1800px) { .lab-stage { grid-template-columns: minmax(0, 21rem) minmax(0, 1fr) minmax(0, 20rem); } }
 
 .lab-flow { counter-reset: phase; overflow-wrap: anywhere; }
-.lab-flow > li { position: relative; padding: 0 0 1.75rem 3rem; }
+.lab-flow > li { position: relative; padding: 0 0 .75rem 2.25rem; }
 .lab-flow > li:last-child { padding-bottom: 0; }
-.lab-flow > li:not(:last-child)::after { content: ''; position: absolute; inset: 2.25rem auto .25rem .95rem; border-left: 2px solid theme('colors.border'); }
+.lab-flow > li:not(:last-child)::after { content: ''; position: absolute; inset: 1.75rem auto .15rem .7rem; border-left: 2px solid theme('colors.border'); }
 .lab-flow > li::before {
-  counter-increment: phase; content: counter(phase); position: absolute; top: -.15rem; left: 0;
-  display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%;
-  background: theme('colors.accent.50'); color: theme('colors.accent.800'); font-weight: 600;
+  counter-increment: phase; content: counter(phase); position: absolute; top: 0; left: 0;
+  display: grid; place-items: center; width: 1.5rem; height: 1.5rem; font-size: .8125rem; border-radius: 50%;
+  background: theme('colors.accent.100'); color: theme('colors.accent.800'); font-weight: 700;
 }
-.lab-flow > li > strong { display: block; font-size: 1rem; line-height: 1.6rem; font-weight: 600; }
+.lab-flow > li > strong { display: block; font-size: .9375rem; line-height: 1.5rem; font-weight: 700; }
 
 /* A value that has just changed. */
 @media (prefers-reduced-motion: no-preference) {

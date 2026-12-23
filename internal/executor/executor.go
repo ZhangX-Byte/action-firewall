@@ -20,9 +20,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 var (
@@ -344,6 +344,8 @@ func validJSONOrNil(data []byte) json.RawMessage {
 // trust in HTTP 2xx:
 //   - Explicit business failure markers (ok=false, non-empty error/error_code,
 //     non-zero code, or status=FAILED/REJECTED) -> ErrRejected (FAILED).
+//   - Such a marker next to a status of success or of progress -> ErrAmbiguousResult
+//     (UNKNOWN): FAILED means that nothing has happened, and the action may run again.
 //   - Async status (PROCESSING/PENDING/ACCEPTED) -> ErrPendingResult (UNKNOWN).
 //   - Explicit success (status=SUCCEEDED/COMPLETED without failure markers) -> SUCCEEDED.
 //   - Malformed, empty, non-object, or unrecognized status -> ErrAmbiguousResult (UNKNOWN).
@@ -364,7 +366,16 @@ func classifyHTTP2xxBody(data []byte) (json.RawMessage, error) {
 	raw := append(json.RawMessage(nil), trimmed...)
 
 	// 1. Check explicit business-failure indicators first.
+	statusRaw, hasStatus := obj["status"]
 	if hasBusinessFailure(obj) {
+		said, _ := statusRaw.(string)
+		switch said = strings.ToUpper(strings.TrimSpace(said)); said {
+		case "SUCCEEDED", "COMPLETED", "PROCESSING", "PENDING", "ACCEPTED":
+			return nil, &responseError{
+				err:  fmt.Errorf("%w: downstream status %s next to an error", ErrAmbiguousResult, said),
+				body: raw,
+			}
+		}
 		return nil, &responseError{
 			err:  fmt.Errorf("%w: downstream 2xx response reported business failure", ErrRejected),
 			body: raw,
@@ -372,7 +383,6 @@ func classifyHTTP2xxBody(data []byte) (json.RawMessage, error) {
 	}
 
 	// 2. Evaluate explicit status field.
-	statusRaw, hasStatus := obj["status"]
 	if !hasStatus {
 		return nil, &responseError{
 			err:  fmt.Errorf("%w: downstream 2xx response missing status field", ErrAmbiguousResult),

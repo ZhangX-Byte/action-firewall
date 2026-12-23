@@ -18,7 +18,7 @@ import (
 	"strconv"
 	"time"
 
-	"action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
 )
 
 const (

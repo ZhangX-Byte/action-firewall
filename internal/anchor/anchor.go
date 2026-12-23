@@ -11,10 +11,10 @@ import (
 	"log/slog"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
 )
 
 // Store is what this package needs of ports.Store.
@@ -101,8 +101,9 @@ type Webhook struct {
 	To     interface {
 		Send(ctx context.Context, eventID string, body []byte) error
 	}
-	Now  func() time.Time
-	Told func(result string) // counts sent, retry and dead; may be nil
+	KeyID string // of the secret that signs, for the log
+	Now   func() time.Time
+	Told  func(result string) // counts sent, retry and dead; may be nil
 }
 
 // Deliver sends one message and records what became of it. If that fails it is sent again
@@ -139,7 +140,7 @@ func (w Webhook) Deliver(ctx context.Context, m ports.OutboxEvent) error {
 		Details: map[string]any{"kind": Message, "attempts": m.Attempts, "status": reason},
 	}); err == nil {
 		told("dead")
-		slog.Error("action-firewall gives up an audit anchor that its receiver has not accepted", "event_id", m.ID, "attempts", m.Attempts, "reason", reason)
+		slog.Error("action-firewall gives up a message that its receiver has not accepted", "kind", Message, "event_id", m.ID, "attempts", m.Attempts, "reason", reason, "key_id", w.KeyID)
 	}
 	if errors.Is(err, ports.ErrConflict) {
 		return nil // another deliverer was faster

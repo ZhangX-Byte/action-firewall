@@ -14,8 +14,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 // What an earlier version has stored goes on under this one, with the same files, after

@@ -8,12 +8,12 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Whether a policy had been replaced when a transaction began cannot be seen
@@ -91,13 +91,14 @@ func (in *install) seen() (out []observation) {
 }
 
 // verifyPolicies: every decision was made under the policy that was active when it was
-// stored, and only a process with the current version has replaced one.
+// stored, and only a process with the current version has replaced one. While no release is
+// active each process has its own files. One without a worker does not announce them.
 func (in *install) verifyPolicies(intents []staging.Intent) {
 	in.t.Helper()
 	seen := in.seen()
 	// The versions that each release has had; "" stands for the files. With other limits
 	// a release has another version than in its validation.
-	versions := map[string][]string{}
+	versions := map[string][]string{"": slices.Clone(in.files)}
 	rows, err := in.db.Query(`SELECT release_id, state, COALESCE(policy_version, '') FROM policy_releases`)
 	if err != nil {
 		in.t.Fatal(err)

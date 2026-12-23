@@ -15,7 +15,7 @@ import (
 	"slices"
 	"strings"
 
-	"action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
 )
 
 const (

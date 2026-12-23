@@ -12,12 +12,12 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/notify"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/notify"
 )
 
 // ACTION_FIREWALL_FACT_TOKEN has a default in demo mode, unlike all other variables

@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // The tests in this file are part of RunGovernance. They take a store through a whole

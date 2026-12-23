@@ -10,10 +10,10 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // The tests in this file are part of Run. They cover approval operations, audit anchors and
@@ -239,7 +239,7 @@ func testReassignmentIsChecked(f fixture) {
 func testReassignmentEndsWithTheRound(f fixture) {
 	it := f.stage(ask("ops"))
 	it = must(f.s.ReassignRoute(f.ctx, f.reassignInput(ports.RefOf(it), "ops", "bob", "dave", note)))(f.T)
-	it = must(f.s.GrantApproval(f.ctx, f.grantInput(ports.RefOf(it), "ops", "dave", note)))(f.T).Intent
+	must(f.s.GrantApproval(f.ctx, f.grantInput(ports.RefOf(it), "ops", "dave", note)))(f.T)
 	it = must(f.s.ClaimNext(f.ctx, f.claimInput(1)))(f.T)[0]
 	later := f.at(time.Minute)
 	it = must(f.s.FinishRecheck(f.ctx, ports.FinishRecheckInput{Ref: ports.RefOf(it), To: staging.PendingApproval, RequiredRoutes: []string{"ops"},
@@ -496,7 +496,7 @@ func testEscalation(f fixture) {
 	if got := must(f.s.EscalateWaiting(f.ctx, f.at(3*time.Hour).escalateInput(2*time.Hour, 10)))(f.T); !slices.Equal(ids(got), []string{young.ActionID}) {
 		f.Errorf("later: %v, want only %s", ids(got), young.ActionID)
 	}
-	if got := must(f.s.ClaimOutbox(f.ctx, f.at(4*time.Hour).now, time.Minute, 10))(f.T); len(got) != 3 {
+	if got := f.messages(f.at(4*time.Hour).now, time.Minute, 10); len(got) != 3 {
 		f.Errorf("%d messages, want 3", len(got))
 	}
 	// The approval that somebody had on the screen still fits, and a new round starts anew.
@@ -684,7 +684,7 @@ func testAnchorsAreOneTransaction(f fixture) {
 	if err != nil || !closed || a.Chains != 1 {
 		f.Fatalf("anchor = %+v, %v, %v", a, closed, err)
 	}
-	sent := must(f.s.ClaimOutbox(f.ctx, in.Now, time.Minute, 10))(f.T)
+	sent := f.messages(in.Now, time.Minute, 10)
 	var told ports.Anchor
 	if len(sent) != 1 || sent[0].TenantID != release.AuditTenant || sent[0].ActionID != ports.AnchorAudit || json.Unmarshal(sent[0].Payload, &told) != nil || told != a {
 		f.Errorf("sent %+v, want %+v", sent, a)
@@ -704,7 +704,7 @@ func testVerifications(f fixture) {
 	if _, found, err := f.s.LastVerification(f.ctx); found || err != nil {
 		f.Errorf("a verification that nobody made: %v, %v", found, err)
 	}
-	v := ports.Verification{StartedAt: f.now, FinishedAt: f.now.Add(time.Minute), Through: f.now.Truncate(time.Hour), Anchors: 1, Chains: 2, Events: 3, Breaks: 4, Complete: true, Detail: "审计"}
+	v := ports.Verification{StartedAt: f.now, FinishedAt: f.now.Add(time.Minute), Through: f.now.Truncate(time.Hour), Rechecked: f.now.Add(-9 * time.Hour).Truncate(time.Hour), Reread: f.now.Add(-8 * time.Hour).Truncate(time.Hour), Anchors: 1, Chains: 2, Events: 3, Breaks: 4, Complete: true, Detail: "审计"}
 	if err := f.s.FinishVerification(f.ctx, "w1", v); !errors.Is(err, ports.ErrConflict) {
 		f.Errorf("a result without a claim = %v, want ErrConflict", err)
 	}
@@ -732,7 +732,7 @@ func testPurgeOutbox(f fixture) {
 	f.post(ports.OutboxMessage{ID: "m1", Kind: "x", Payload: json.RawMessage(`{}`)}, ports.OutboxMessage{ID: "m2", Kind: "x", Payload: json.RawMessage(`{}`)},
 		ports.OutboxMessage{ID: "m3", Kind: "x", Payload: json.RawMessage(`{}`)}, ports.OutboxMessage{ID: "open", Kind: "x", Payload: json.RawMessage(`{}`)})
 	dead := f.post(ports.OutboxMessage{ID: "dead", Kind: "x", Payload: json.RawMessage(`{}`)})
-	must(f.s.ClaimOutbox(f.ctx, f.now, time.Minute, 10))(f.T)
+	f.messages(f.now, time.Minute, 10)
 	for i, id := range []string{"m1", "m2", "m3"} {
 		if err := f.s.MarkDelivered(f.ctx, id, f.now.Add(time.Duration(i)*time.Hour)); err != nil {
 			f.Fatal(err)
@@ -758,7 +758,7 @@ func testPurgeOutbox(f fixture) {
 	if err := f.s.MarkDelivered(f.ctx, "dead", f.now); !errors.Is(err, ports.ErrConflict) {
 		f.Errorf("a dead message = %v, want ErrConflict", err)
 	}
-	if left := must(f.s.ClaimOutbox(f.ctx, f.now.Add(time.Hour), time.Minute, 10))(f.T); len(left) != 1 || left[0].ID != "open" {
+	if left := f.messages(f.now.Add(time.Hour), time.Minute, 10); len(left) != 1 || left[0].ID != "open" {
 		f.Errorf("open messages = %+v", left)
 	}
 	if _, err := f.s.PurgeOutbox(f.ctx, ports.PurgeOutboxInput{Limit: 1}); !errors.Is(err, ports.ErrInvalidInput) {
@@ -919,7 +919,7 @@ func testConcurrentEscalations(f fixture) {
 	for len(must(f.s.EscalateWaiting(f.ctx, at.escalateInput(time.Minute, 10)))(f.T)) > 0 { // what was locked by a worker that failed
 	}
 	told := map[string]int{}
-	for _, m := range must(f.s.ClaimOutbox(f.ctx, at.now, time.Minute, 1000))(f.T) {
+	for _, m := range f.messages(at.now, time.Minute, 1000) {
 		told[m.ActionID]++
 	}
 	for id, n := range told {

@@ -12,11 +12,11 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
-	"action-firewall/internal/storage/lifecycle"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/lifecycle"
 	driver "github.com/go-sql-driver/mysql"
 )
 
@@ -109,7 +109,9 @@ func (d database) repeat(ctx context.Context, run func() error) error {
 		select {
 		case <-ctx.Done():
 			return errors.Join(ctx.Err(), err)
-		case <-time.After(rand.N(time.Duration(retries+1) * 2 * time.Millisecond)):
+		// Twice as long each time. All that append to one chain without an action wake up
+		// together, one of them wins, and too short a pause would let the others meet again.
+		case <-time.After(rand.N(2 * time.Millisecond << min(retries, 8))):
 		}
 	}
 }
@@ -478,12 +480,12 @@ func (t tx) Message(ctx context.Context, eventID string, lock bool) (lifecycle.M
 	return m, err
 }
 
-const dueMessagesQuery = `SELECT ` + messageColumns + ` FROM outbox_events FORCE INDEX (ix_outbox_due)
-WHERE delivered_at IS NULL AND dead_at IS NULL AND next_at <= ?
+const dueMessagesQuery = `SELECT ` + messageColumns + ` FROM outbox_events FORCE INDEX (ix_outbox_kind_due)
+WHERE kind = ? AND delivered_at IS NULL AND dead_at IS NULL AND next_at <= ?
 ORDER BY next_at, event_id LIMIT ? FOR UPDATE SKIP LOCKED`
 
-func (t tx) DueMessages(ctx context.Context, now time.Time, limit int) ([]lifecycle.Message, error) {
-	rows, err := t.QueryContext(ctx, dueMessagesQuery, now, limit)
+func (t tx) DueMessages(ctx context.Context, kind string, now time.Time, limit int) ([]lifecycle.Message, error) {
+	rows, err := t.QueryContext(ctx, dueMessagesQuery, kind, now, limit)
 	if err != nil {
 		return nil, fmt.Errorf("lock due messages: %w", err)
 	}

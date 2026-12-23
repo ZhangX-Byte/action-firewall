@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Downstream is the demo backend on an address of its own.
@@ -139,9 +139,10 @@ func settled(st staging.State) bool {
 	return false
 }
 
-// follow asks for an action until done accepts its state.
+// follow asks for an action until done accepts its state. The pauses stay below a tenth
+// of the time that has passed, because the load test measures with them.
 func (c *client) follow(ctx context.Context, gateway string, caller int, id string, done func(staging.State) bool) (answer, error) {
-	pause := 20 * time.Millisecond
+	start, pause := time.Now(), 20*time.Millisecond
 	for {
 		a, err := c.status(ctx, gateway, caller, id)
 		if err == nil && done(a.State) {
@@ -155,6 +156,6 @@ func (c *client) follow(ctx context.Context, gateway string, caller int, id stri
 			return a, err
 		case <-time.After(pause):
 		}
-		pause = min(pause*3/2, time.Second)
+		pause = min(pause*3/2, max(50*time.Millisecond, time.Since(start)/10), time.Second)
 	}
 }

@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { api, ApiError, getStoredToken, onTokenRefused, setStoredToken } from './api';
+import { api, ApiError, endsSession, getStoredToken, onTokenRefused, setStoredToken } from './api';
 import { useI18n } from './i18n';
 import type { MetaResponse } from './types';
 
@@ -88,7 +88,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   // go on showing old data next to errors.
   useEffect(() => {
     onTokenRefused((used) => {
-      if (!token || used !== token) return;
+      if (!endsSession(token, used)) return;
       sequence.current++;
       setLoading(false);
       setToken('');

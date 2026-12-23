@@ -8,10 +8,10 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/executor"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -26,7 +26,7 @@ var settingNames = []string{
 	"ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS", "ACTION_FIREWALL_APPROVAL_SECRET_PREVIOUS", "ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS",
 	"ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS", "ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS",
 	"ACTION_FIREWALL_ANCHOR_DIR", "ACTION_FIREWALL_ANCHOR_WEBHOOK_URL", "ACTION_FIREWALL_OUTBOX_RETENTION",
-	"ACTION_FIREWALL_METRICS_ADDR", "ACTION_FIREWALL_OIDC_CONFIG",
+	"ACTION_FIREWALL_METRICS_ADDR", "ACTION_FIREWALL_OIDC_CONFIG", "ACTION_FIREWALL_ASK_FIRST",
 }
 
 const testWebhookSecret = "5f0c9d1e7a3b4c6d8e2f1a0b9c8d7e6f"

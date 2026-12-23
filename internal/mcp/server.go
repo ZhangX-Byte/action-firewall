@@ -12,12 +12,12 @@ import (
 	"slices"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -113,7 +113,7 @@ func NewServer(opts Options) (*mcp.Server, error) {
 	}
 	version := opts.Version
 	if version == "" {
-		version = "0.1.0"
+		version = "dev"
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, nil)
 	registerTools(server, opts.Service, defs, func(ctx context.Context, extra *mcp.RequestExtra) (identity.Binding, error) {
@@ -144,7 +144,7 @@ func NewStreamableHTTPHandler(opts HTTPOptions) (http.Handler, error) {
 	}
 	version := opts.Version
 	if version == "" {
-		version = "0.1.0"
+		version = "dev"
 	}
 	var streamOpts mcp.StreamableHTTPOptions
 	if opts.Streamable != nil {

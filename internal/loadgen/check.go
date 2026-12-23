@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // maxProblems keeps a broken gateway from filling the screen.

@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 )
 
 func TestConfigCheck(t *testing.T) {

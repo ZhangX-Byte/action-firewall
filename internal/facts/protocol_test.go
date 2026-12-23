@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 )
 
 var observed = time.Date(2026, 12, 22, 1, 2, 3, 456000000, time.UTC)

@@ -29,8 +29,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
 )
 
 var (
@@ -189,6 +189,7 @@ func TestIdentities(t *testing.T) {
 	want := identity.Binding{TenantID: "tenant_a", Actor: envelope.Principal{Type: "user", ID: "alice"}}
 	for name, tok := range map[string]string{
 		"RS256": i.token(nil),
+		"typ":   sign(`{"alg":"RS256","kid":"rsa","typ":"application/AT+JWT"}`, text(i.claims(nil)), rsaKey()),
 		"ES256": sign(`{"alg":"ES256","kid":"ec","typ":"at+jwt"}`, text(i.claims(obj{"aud": []string{"af-callers"}})), ecKey()),
 	} {
 		if got, err := p.Authenticate(ctx, "Bearer "+tok); err != nil || !reflect.DeepEqual(got, want) {
@@ -214,6 +215,9 @@ func TestIdentities(t *testing.T) {
 	if _, err := p.Authenticate(ctx, i.token(obj{"customer": "c7"})); err == nil {
 		t.Error("a token without its agent has the rights of the actor")
 	}
+	if _, err := p.Authenticate(ctx, i.token(obj{"azp": "bot"})); err == nil {
+		t.Error("a token without its subject hides who it is for")
+	}
 	if _, err := p.AuthenticateApprover(ctx, i.approver(nil)); err == nil {
 		t.Error("an approver without a configuration")
 	}
@@ -221,7 +225,8 @@ func TestIdentities(t *testing.T) {
 
 func TestAttacks(t *testing.T) {
 	i := newIDP(t)
-	i.keys = append(i.keys, rsaJWK("twice", rsaKey()), rsaJWK("twice", rsaKey()), rsaJWK("weak", weakKey()))
+	long := strings.Repeat("k", maxKeyIDBytes+1)
+	i.keys = append(i.keys, rsaJWK("twice", rsaKey()), rsaJWK("twice", rsaKey()), rsaJWK("weak", weakKey()), rsaJWK(long, rsaKey()))
 	p := i.provider(i.config())
 	good := text(i.claims(nil))
 	const head = `{"alg":"RS256","kid":"rsa"}`
@@ -232,6 +237,14 @@ func TestAttacks(t *testing.T) {
 	valid := i.token(nil)
 	parts := strings.Split(valid, ".")
 	secret := "s3cret-value"
+	es := sign(`{"alg":"ES256","kid":"ec"}`, good, ecKey())
+	esText, esSignature := es[:strings.LastIndexByte(es, '.')+1], must(decode(es[strings.LastIndexByte(es, '.')+1:]))
+	if _, err := p.Authenticate(ctx, es); err != nil {
+		t.Fatal(err)
+	}
+	// Of the last character of 256 bytes only two bits count.
+	const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+	other := valid[:len(valid)-1] + string(alphabet[strings.IndexByte(alphabet, valid[len(valid)-1])^1])
 
 	for name, tok := range map[string]string{
 		"empty": "", "two dots": "..", "not signed": parts[0] + "." + parts[1] + ".", "two parts": parts[0] + "." + parts[1],
@@ -245,6 +258,11 @@ func TestAttacks(t *testing.T) {
 		"RS256 naming the EC key":       header(`{"alg":"RS256","kid":"ec"}`),
 		"ES256 naming the RSA key":      sign(`{"alg":"ES256","kid":"rsa"}`, good, ecKey()),
 		"PS256":                         header(`{"alg":"PS256","kid":"rsa"}`),
+		"RS256 naming and with EC":      sign(`{"alg":"RS256","kid":"ec"}`, good, ecKey()),
+		"signature with a line break":   valid[:len(valid)-8] + "\n" + valid[len(valid)-8:],
+		"signature in another spelling": other,
+		"longer signature":              esText + b64(slices.Concat(esSignature[:32], []byte{0}, esSignature[32:])),
+		"long kid":                      header(`{"alg":"RS256","kid":"` + long + `"}`),
 		"no kid":                        header(`{"alg":"RS256"}`),
 		"empty kid":                     header(`{"alg":"RS256","kid":""}`),
 		"kid that is a number":          header(`{"alg":"RS256","kid":1}`),
@@ -255,6 +273,8 @@ func TestAttacks(t *testing.T) {
 		"jku":                           header(`{"alg":"RS256","kid":"rsa","jku":"https://evil.example"}`),
 		"x5u":                           header(`{"alg":"RS256","kid":"rsa","x5u":"https://evil.example"}`),
 		"jwk":                           sign(`{"alg":"RS256","kid":"rsa","jwk":`+text(rsaJWK("rsa", otherKey()))+`}`, good, otherKey()),
+		"jwk that is not used":          header(`{"alg":"RS256","kid":"rsa","jwk":{}}`),
+		"x5c":                           header(`{"alg":"RS256","kid":"rsa","x5c":["AA=="]}`),
 		"crit":                          header(`{"alg":"RS256","kid":"rsa","crit":["b64"],"b64":false}`),
 		"logout token":                  header(`{"alg":"RS256","kid":"rsa","typ":"logout+jwt"}`),
 		"key of somebody else":          sign(head, good, otherKey()),
@@ -311,6 +331,10 @@ func TestAttacks(t *testing.T) {
 			t.Errorf("approver, %s: %+v, %v", name, a, err)
 		}
 	}
+	// ES256 is for callers only here, although the issuer has a key for it.
+	if _, err := p.AuthenticateApprover(ctx, sign(`{"alg":"ES256","kid":"ec"}`, text(i.claims(obj{"aud": "af-approvers", "groups": []string{"finance"}})), ecKey())); err == nil {
+		t.Error("an algorithm that is not listed")
+	}
 	if _, err := p.AuthenticateApprover(ctx, i.approver(obj{"sub": strings.Repeat("é", 128)})); err != nil {
 		t.Errorf("128 characters: %v", err)
 	}
@@ -325,8 +349,11 @@ func TestAttacks(t *testing.T) {
 			t.Errorf("the log contains %q", leak)
 		}
 	}
-	if n := strings.Count(logs, "the audience is not"); n != 1 {
-		t.Errorf("one reason was logged %d times in a minute", n)
+	// The second one is what a slash too much in the configuration looks like.
+	for _, reason := range []string{"the audience is not", "the issuer is not configured"} {
+		if n := strings.Count(logs, reason); n != 1 {
+			t.Errorf("%q was logged %d times in a minute", reason, n)
+		}
 	}
 }
 
@@ -343,6 +370,9 @@ func TestTimesAtTheEdge(t *testing.T) {
 		{"exp, last second", obj{"exp": now - 29}, true}, {"exp, over", obj{"exp": now - 30}, false},
 		{"iat, first second", obj{"iat": now + 30}, true}, {"iat, too early", obj{"iat": now + 31}, false},
 		{"nbf, first second", obj{"nbf": now + 30}, true}, {"nbf, too early", obj{"nbf": now + 31}, false},
+		{"iat, too early next to nbf", obj{"iat": now + 31, "nbf": now}, false},
+		{"nbf without iat", obj{"iat": nil, "nbf": now}, false}, {"iat before 1970", obj{"iat": -5, "nbf": now}, false},
+		{"exp in the year 10000", obj{"exp": 253402300800}, false},
 		{"fractions", obj{"exp": float64(now) - 29.5}, true},
 	} {
 		if _, err := p.Authenticate(ctx, i.token(tc.changes)); (err == nil) != tc.ok {
@@ -477,6 +507,38 @@ func TestAnIssuerThatIsDownForADay(t *testing.T) {
 	}
 }
 
+// A known key works at once while its issuer is down, and nobody asks a second time while a
+// request is on its way.
+func TestAnIssuerThatHangs(t *testing.T) {
+	i := newIDP(t)
+	p := i.provider(i.config())
+	if _, err := p.Authenticate(ctx, i.token(nil)); err != nil {
+		t.Fatal(err)
+	}
+	i.serve(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadGateway) })
+	i.advance(refreshAfter)
+	if _, err := p.Authenticate(ctx, i.token(nil)); err != nil { // the first failure
+		t.Fatal(err)
+	}
+	i.serve(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	i.advance(fetchPause)
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if _, err := p.Authenticate(short, i.token(nil)); err != nil {
+		t.Errorf("a known key waits for the issuer: %v", err)
+	}
+	i.advance(fetchPause)
+	unknown := sign(`{"alg":"RS256","kid":"nobody"}`, text(i.claims(nil)), rsaKey())
+	brief, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer cancel()
+	if _, err := p.Authenticate(brief, unknown); err == nil {
+		t.Error("an unknown key was accepted")
+	}
+	if n := i.fetches.Load(); n != 3 {
+		t.Errorf("%d fetches, want 3", n)
+	}
+}
+
 func TestBadAnswersOfTheIssuer(t *testing.T) {
 	var evilAsked atomic.Int32
 	evil := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -487,6 +549,10 @@ func TestBadAnswersOfTheIssuer(t *testing.T) {
 	keys := text(obj{"keys": []any{rsaJWK("rsa", rsaKey())}})
 	private, use, alg := rsaJWK("rsa", rsaKey()), rsaJWK("rsa", rsaKey()), rsaJWK("rsa", rsaKey())
 	private["d"], use["use"], alg["alg"] = "AQ", "enc", "RS512"
+	many := []any{rsaJWK("rsa", rsaKey())}
+	for n := range maxKeys {
+		many = append(many, obj{"kid": fmt.Sprint(n)})
+	}
 	for _, tc := range []struct {
 		name   string
 		answer http.HandlerFunc
@@ -504,6 +570,12 @@ func TestBadAnswersOfTheIssuer(t *testing.T) {
 		{"huge", func(w http.ResponseWriter, _ *http.Request) {
 			fmt.Fprint(w, strings.Replace(keys, "{", `{"x":"`+strings.Repeat("a", maxJWKSBytes)+`",`, 1))
 		}, false},
+		{"huge, but only spaces", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, keys, strings.Repeat(" ", maxJWKSBytes)) }, false},
+		{"keys with an error", func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			fmt.Fprint(w, keys)
+		}, false},
+		{"too many keys", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, text(obj{"keys": many})) }, false},
 		{"not JSON", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "<html>") }, false},
 		{"no list", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, `{}`) }, false},
 		{"private key", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, text(obj{"keys": []any{private}})) }, false},
@@ -519,10 +591,83 @@ func TestBadAnswersOfTheIssuer(t *testing.T) {
 			if _, err := i.provider(i.config()).Authenticate(ctx, i.token(nil)); (err == nil) != tc.ok {
 				t.Errorf("error = %v", err)
 			}
+			if n := i.fetches.Load(); n > maxRedirects+1 {
+				t.Errorf("the issuer was asked %d times", n)
+			}
 		})
 	}
 	if n := evilAsked.Load(); n != 0 {
 		t.Errorf("another host was asked %d times", n)
+	}
+}
+
+// The host is the same, but whoever is in between could write the keys.
+func TestARedirectToClearText(t *testing.T) {
+	i := newIDP(t)
+	cfg := i.config()
+	cfg.Issuers = cfg.Issuers[:1]
+	cfg.Issuers[0].Issuer = "https://login.example.com"
+	cfg.Issuers[0].JWKSURL = "https://login.example.com/keys"
+	clear := false
+	p, err := New(cfg, Options{Now: i.now, Log: slog.New(slog.DiscardHandler), Client: &http.Client{Transport: roundTripper(func(r *http.Request) (*http.Response, error) {
+		rec := httptest.NewRecorder()
+		if r.URL.Scheme == "https" {
+			http.Redirect(rec, r, "http://login.example.com/keys", http.StatusFound)
+		} else {
+			clear = true
+			fmt.Fprint(rec, text(obj{"keys": i.keys}))
+		}
+		res := rec.Result()
+		res.Request = r
+		return res, nil
+	})}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Authenticate(ctx, i.token(obj{"iss": "https://login.example.com"})); !errors.Is(err, ErrKeysUnavailable) || clear {
+		t.Errorf("%v, asked in clear text: %v", err, clear)
+	}
+}
+
+// parseKeys is asked directly, because most of these keys cannot sign anything.
+func TestKeysThatDoNotCount(t *testing.T) {
+	number := func(set func(n *big.Int)) string { n := new(big.Int).Set(rsaKey().N); set(n); return b64(n.Bytes()) }
+	p := must(ecKey().PublicKey.Bytes())
+	for name, changes := range map[string]obj{
+		"without an id": {"kid": nil}, "only for signing": {"key_ops": []string{"sign"}}, "key_ops of a wrong type": {"key_ops": 1},
+		"even modulus": {"n": number(func(n *big.Int) { n.SetBit(n, 0, 0) })}, "8193 bits": {"n": number(func(n *big.Int) { n.SetBit(n, maxRSABits, 1) })},
+		"exponent 1": {"e": "AQ"}, "even exponent": {"e": b64([]byte{1, 0, 0})}, "exponent of 33 bits": {"e": b64([]byte{1, 0, 0, 0, 1})}, "no exponent": {"e": nil},
+		"another type": {"kty": "oct", "k": "AQ"},
+	} {
+		if keys, skipped := parseKeys([]any{jwk(rsaJWK("rsa", rsaKey()), changes)}); len(keys) != 0 || skipped != 1 {
+			t.Errorf("RSA, %s: %v", name, keys)
+		}
+	}
+	for name, changes := range map[string]obj{
+		"no curve": {"crv": nil}, "another curve": {"crv": "P-384"}, "coordinates of other lengths": {"x": b64(p[1:32]), "y": b64(p[32:])},
+		"not on the curve": {"y": b64(p[1:33])}, "for RS256": {"alg": "RS256"},
+	} {
+		if keys, skipped := parseKeys([]any{jwk(ecJWK("ec", ecKey()), changes)}); len(keys) != 0 || skipped != 1 {
+			t.Errorf("EC, %s: %v", name, keys)
+		}
+	}
+	if keys, skipped := parseKeys([]any{jwk(rsaJWK("rsa", rsaKey()), obj{"key_ops": []any{"verify"}, "alg": "RS256"}), ecJWK("ec", ecKey())}); len(keys) != 2 || skipped != 0 {
+		t.Errorf("good keys: %v, %d skipped", keys, skipped)
+	}
+}
+
+// jwk is a key as it comes out of object.
+func jwk(k, changes obj) obj {
+	maps.Copy(k, changes)
+	maps.DeleteFunc(k, func(_ string, v any) bool { return v == nil })
+	return must(object([]byte(text(k))))
+}
+
+func TestWhatIsNoObject(t *testing.T) {
+	for _, s := range []string{`{"a":1,}`, `{"a" 1}`, `{"a":[1,]}`, `{,}`, `{"a":01}`, `{"a":1}x`, `{"a":1}{}`, "\ufeff{}", `{"a":"\x"}`, `{"a":nul}`, `{1:1}`, `null`, `"a"`, ``, "{\"a\":\"\xff\"}", "{\"\xff\":1}"} {
+		if v, err := object([]byte(s)); err == nil {
+			t.Errorf("%q = %v", s, v)
+		}
 	}
 }
 

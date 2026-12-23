@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Meter counts what this process does. It is told only about changes that are committed,

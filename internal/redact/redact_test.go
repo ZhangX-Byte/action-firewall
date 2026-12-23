@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/identity"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 func TestTextAndJSONRedaction(t *testing.T) {

@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // The checks every store runs before it opens a transaction. They cover what the

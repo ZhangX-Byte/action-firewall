@@ -9,7 +9,7 @@ import (
 	"os"
 	"testing"
 
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 	driver "github.com/go-sql-driver/mysql"
 )
 

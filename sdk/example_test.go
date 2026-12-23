@@ -10,7 +10,7 @@ import (
 	"os"
 	"time"
 
-	"action-firewall/sdk"
+	"github.com/ZhangX-Byte/action-firewall/sdk"
 )
 
 // The two endpoints of a service that applies actions.

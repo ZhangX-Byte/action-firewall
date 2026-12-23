@@ -9,9 +9,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 func (a Actions) ClaimNext(ctx context.Context, in ports.ClaimInput) ([]staging.Intent, error) {
@@ -276,6 +276,9 @@ func (a Actions) DeferReconciliation(ctx context.Context, in ports.DeferInput) (
 		apply: func(s step) (staging.Intent, error) {
 			it := next(s.before, staging.Unknown, s.before.FailureClass, s.before.FailureReason, s.now)
 			it.NextRunAt = timePtr(in.NextRunAt)
+			if in.Unasked {
+				it.ReconcileCount = max(it.ReconcileCount, 1) - 1
+			}
 			return it, nil
 		}})
 }

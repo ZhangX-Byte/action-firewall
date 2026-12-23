@@ -9,8 +9,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 type actionView struct {

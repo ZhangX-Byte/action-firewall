@@ -10,10 +10,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // A page that was opened in the first round shows facts that no longer hold. A

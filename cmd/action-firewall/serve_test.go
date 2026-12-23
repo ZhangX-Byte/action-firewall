@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/facts"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 func TestEnvExampleNonDemoConfigAndSecretFailFast(t *testing.T) {

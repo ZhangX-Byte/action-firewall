@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/executor"
-	"action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
 )
 
 // receipt is the lasting proof of an effect. There is one per idempotency key.

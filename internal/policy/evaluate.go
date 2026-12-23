@@ -6,9 +6,9 @@ import (
 	"errors"
 	"slices"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Evaluate evaluates every rule (no first-match short circuit) and returns

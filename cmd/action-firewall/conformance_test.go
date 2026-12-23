@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/sdk"
+	"github.com/ZhangX-Byte/action-firewall/sdk"
 )
 
 const (

@@ -29,6 +29,10 @@ export function keepWay(key: string, before: Way[], now: Way[]): string {
   return before.length === 0 ? firstWay(now) : '';
 }
 
+// What is sent when somebody approves in this way. Without the delegation the gateway
+// would take it for an approval with the own right.
+export const approvalBy = (way: Way, comment: string) => ({ route_id: way.route, comment, delegation_id: way.delegation?.delegation_id });
+
 // Rejecting needs a delegation only from somebody without any of the routes.
 export function rejectWith(detail: IntentDetailResponse, holds: (route: string) => boolean): string | undefined {
   if (detail.intent.required_routes.some(holds)) return undefined;

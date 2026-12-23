@@ -12,13 +12,13 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/anchor"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/keys"
-	"action-firewall/internal/oidc"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/webhook"
-	"action-firewall/internal/worker"
+	"github.com/ZhangX-Byte/action-firewall/internal/anchor"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/oidc"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
+	"github.com/ZhangX-Byte/action-firewall/internal/worker"
 )
 
 const (
@@ -77,7 +77,7 @@ func maintain(store ports.Store, m maintenance, executorID string, counts *gatew
 	if m.AnchorWebhook != nil {
 		closer.Webhook = true
 		deliver = map[string]func(context.Context, ports.OutboxEvent) error{
-			anchor.Message: anchor.Webhook{Outbox: store, To: m.AnchorWebhook, Now: time.Now,
+			anchor.Message: anchor.Webhook{Outbox: store, To: m.AnchorWebhook, KeyID: m.AnchorKeys.Current().ID(), Now: time.Now,
 				Told: func(result string) { counts.Delivered(anchor.Message, result) }}.Deliver,
 		}
 	}

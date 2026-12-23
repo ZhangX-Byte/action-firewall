@@ -11,10 +11,10 @@ import (
 	"slices"
 	"testing"
 
-	"action-firewall/internal/executor"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // v04Store stores submissions as v0.4 did: with the v1 version of the policy.

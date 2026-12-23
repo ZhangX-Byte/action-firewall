@@ -1,16 +1,18 @@
 import { Play, Upload } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
 import { explainReleaseError } from '../i18n/explain';
+import { Art, ToolTile } from '../components/art';
 import { BundleSettings } from '../components/Checks';
 import { PolicySource } from '../components/PolicySource';
 import { Releases } from '../components/Releases';
 import { useWords } from '../i18n/words';
-import { Note, PageHead, StatusBadge } from '../components/ui';
+import { Note, PageHead, StatusBadge, Tabs } from '../components/ui';
 import type { ActivePolicy, ReplayReport } from '../types';
 
 export function Policies() {
@@ -35,6 +37,10 @@ export function Policies() {
   const [textTaken, setTextTaken] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   const admin = !!meta?.approver.policy_admin;
+  // Three things that one does one at a time: read the rules, try a change, release it.
+  const [chosen, setView] = useState<'rules' | 'edit' | 'release'>(releaseId ? 'release' : 'rules');
+  const view = chosen === 'release' && !admin ? 'rules' : chosen; // a link may reach somebody who cannot release
+  const openEditor = () => { flushSync(() => setView('edit')); editor.current?.focus({ preventScroll: true }); };
 
   const load = useCallback(async () => {
     const res = await api.activePolicies(token);
@@ -62,7 +68,7 @@ export function Policies() {
     setTextTaken(yaml !== undefined);
     setValidation(null);
     setReport(null);
-    editor.current?.focus();
+    openEditor();
   };
 
   const saveRelease = async () => {
@@ -73,6 +79,7 @@ export function Policies() {
       setTextTaken(false);
       setSavedId(release.release_id);
       openRelease(release.release_id);
+      setView('release');
     } catch (e) {
       setValidation({ valid: false, message: explainReleaseError(e, t, P.validationFailed) });
     } finally {
@@ -107,7 +114,7 @@ export function Policies() {
         message: `${P.compiledPrefix} ${res.rule_count} ${P.compiledMid} ${res.policy_version?.slice(0, 12)})`,
       });
     } catch (e) {
-      setValidation({ valid: false, message: e instanceof Error ? e.message : P.validationFailed });
+      setValidation({ valid: false, message: explainReleaseError(e, t, P.validationFailed) });
     } finally {
       setBusy(false);
     }
@@ -126,7 +133,7 @@ export function Policies() {
       if (meta?.demo_mode && selectedTool === 'refund_order' && res.changed > 0 && /amount"\]\s*>\s*400\b/.test(draftYAML)) inspected();
       setValidation({ valid: true, message: `${P.replayCompletePrefix} ${res.changed} ${P.replayCompleteMid} ${res.total} ${P.replayCompleteSuffix}` });
     } catch (e) {
-      setValidation({ valid: false, message: e instanceof Error ? e.message : P.replayFailed });
+      setValidation({ valid: false, message: explainReleaseError(e, t, P.replayFailed) });
     } finally {
       setBusy(false);
     }
@@ -154,78 +161,65 @@ export function Policies() {
   ).length;
 
   return (
-    <div className="space-y-6">
-      <PageHead title={P.title} hint={P.subtitle} />
+    <div className="space-y-3">
+      <PageHead title={P.title}>
+        {policies.length > 1 && <Tabs label={ui.chooseTool} value={selectedTool} onChange={onSelectTool}
+          items={policies.map((p) => ({ key: p.tool, title: p.tool, badge: p.rule_count, label: <><ToolTile tool={p.tool} className="-my-1 h-7 w-7" />{toolWord(p.tool)}</> }))} />}
+        <Tabs label={P.title} value={view} onChange={setView} items={[
+          { key: 'rules', label: P.activeRulesTitle },
+          { key: 'edit', label: ui.editTitle },
+          ...(admin ? [{ key: 'release' as const, label: t.releases.title }] : []),
+        ]} />
+      </PageHead>
 
-      {policies.length > 1 && (
-        <div role="group" aria-label={ui.chooseTool} className="flex flex-wrap gap-2">
-          {policies.map((p) => (
-            <button key={p.tool} type="button" aria-pressed={p.tool === selectedTool} title={p.tool} onClick={() => onSelectTool(p.tool)}
-              className={`rounded-lg px-4 py-2 font-medium transition-colors ${p.tool === selectedTool ? 'bg-accent-600 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}>
-              {toolWord(p.tool)}<span className={`ml-2 text-xs font-normal ${p.tool === selectedTool ? 'text-accent-100' : 'text-slate-500'}`}>{p.rule_count} {P.rulesSuffix}</span>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {rules.length > 0 && (
-        <section className="card overflow-hidden">
-          <div className="card-head"><h2 className="card-title">{P.activeRulesTitle}</h2><span className="text-slate-500">{rules.length} {P.rulesSuffix}</span></div>
-          <div className="overflow-x-auto">
-            <table className="w-full min-w-[40rem] text-left">
-              <thead className="table-head">
-                <tr>{[P.colReason, P.colDecision, ui.whoApproves, ...(notifies ? [ui.notifies] : []), P.colRuleId].map((name) => <th key={name} className="px-5 py-3 font-medium">{name}</th>)}</tr>
+      <div hidden={view !== 'rules'} className="space-y-3">
+        {rules.length > 0 && (
+          <section className="card overflow-x-auto" aria-label={P.activeRulesTitle}>
+            <table className="w-full min-w-[42rem] text-left">
+              <thead className="table-head [&_tr]:border-t-0">
+                <tr>{[P.colReason, P.colDecision, ui.whoApproves, ...(notifies ? [ui.notifies] : []), P.colRuleId].map((name) => <th key={name}>{name}</th>)}</tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="table-body">
                 {rules.map((r) => (
                   <tr key={r.id}>
-                    <td className="px-5 py-3 text-slate-900" title={r.reason_code}>{reason(r.reason_code)}</td>
-                    <td className="px-5 py-3"><StatusBadge value={r.decision} /></td>
-                    <td className="px-5 py-3 text-slate-700">
-                      {r.approval_route ? <span title={r.approval_route}>{route(r.approval_route)}</span> : '—'}
-                      {r.disallow_self_approval && <span className="block text-xs text-slate-500">{P.noSelfApproval}</span>}
+                    <td className="font-bold text-slate-900" title={r.reason_code}>{reason(r.reason_code)}</td>
+                    <td><StatusBadge value={r.decision} /></td>
+                    <td className="text-slate-800">
+                      {r.approval_route ? <span title={r.approval_route} className="font-semibold">{route(r.approval_route)}</span> : '—'}
+                      {r.disallow_self_approval && <span className="ml-2 text-xs text-slate-600">{P.noSelfApproval}</span>}
                     </td>
-                    {notifies && <td className="px-5 py-3 text-slate-700">{r.notify?.join(', ') || '—'}</td>}
-                    <td className="px-5 py-3 font-mono text-xs text-slate-500">{r.id}</td>
+                    {notifies && <td className="text-slate-700">{r.notify?.join(', ') || '—'}</td>}
+                    <td className="font-mono text-xs text-slate-500 [overflow-wrap:anywhere]">{r.id}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
-        </section>
-      )}
+          </section>
+        )}
+        {activePolicy && <PolicySource policy={activePolicy} admin={admin} />}
+        {activePolicy && <BundleSettings policy={activePolicy} />}
+      </div>
 
-      {activePolicy && <PolicySource policy={activePolicy} admin={admin} />}
-
-      {admin && activePolicy && (
+      {admin && activePolicy && view === 'release' && (
         <Releases key={activePolicy.tool} policy={activePolicy} selected={releaseId} savedId={savedId} onSelect={openRelease} onWrite={writeRelease} onActivated={reload} />
       )}
 
-      <section className="space-y-4">
-        <div>
-          <h2 className="text-lg font-semibold text-slate-900">{ui.editTitle}</h2>
-          <p className="page-hint">{ui.editHint}</p>
-        </div>
-        {meta?.demo_mode && selectedTool === 'refund_order' && !isBundle && (
-          <Note>
-            <span className="flex flex-wrap items-center gap-4">
-              <button type="button" disabled={busy || !/500\b/.test(draftYAML)} className="btn-quiet"
-                onClick={() => {
-                  setDraftYAML(draftYAML.replace(/(amount"\]\s*(?:>|<=)\s*)500\b/g, (_, prefix) => prefix + '400'));
-                  setReport(null);
-                  setValidation(null);
-                }}>{P.tryLimitBtn}</button>
-              <span className="min-w-0 flex-1 basis-64">{P.tryLimitHint}</span>
-            </span>
-          </Note>
-        )}
+      <section hidden={view !== 'edit'} aria-label={ui.editTitle} className="space-y-3">
         {validation && <Note kind={validation.valid ? 'ok' : 'err'}>{validation.message}</Note>}
 
-        <div className="grid grid-cols-1 gap-5 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
           <section className="card flex flex-col overflow-hidden">
             <div className="card-head">
               <h3 className="card-title">{P.draftTitle}</h3>
               <div className="flex flex-wrap items-center gap-2">
+                {meta?.demo_mode && selectedTool === 'refund_order' && !isBundle && (
+                  <button type="button" disabled={busy || !/500\b/.test(draftYAML)} className="btn-quiet"
+                    onClick={() => {
+                      setDraftYAML(draftYAML.replace(/(amount"\]\s*(?:>|<=)\s*)500\b/g, (_, prefix) => prefix + '400'));
+                      setReport(null);
+                      setValidation(null);
+                    }}>{P.tryLimitBtn}</button>
+                )}
                 <button type="button" disabled={busy || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">{P.validateBtn}</button>
                 {admin && (
                   <button type="button" disabled={busy || !draftYAML.trim()} aria-describedby="save-release-hint" onClick={() => void saveRelease()} className="btn-quiet">
@@ -235,7 +229,7 @@ export function Policies() {
               </div>
             </div>
             {admin && (
-              <p className="border-b border-border px-5 py-3 text-slate-600">
+              <p className="px-4 pb-3 text-slate-600">
                 {textTaken && <strong className="font-medium text-slate-900">{t.releases.textTaken} </strong>}
                 <span id="save-release-hint">{t.releases.saveDraftHint}</span>
               </p>
@@ -246,8 +240,8 @@ export function Policies() {
               value={draftYAML}
               onChange={(e) => setDraftYAML(e.target.value)}
               spellCheck={false}
-              rows={22}
-              className="w-full flex-1 resize-y bg-white p-5 font-mono text-sm leading-relaxed text-slate-900"
+              rows={12}
+              className="min-h-[18rem] w-full flex-1 resize-none rounded-b-2xl border-t border-border bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-900 xl:min-h-[calc(100vh-19.5rem)]"
             />
           </section>
 
@@ -263,12 +257,12 @@ export function Policies() {
                     setUploadName('');
                     setFixtureName(e.target.value);
                   }}
-                  className="max-w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700"
+                  className="input !mt-0 !w-auto max-w-full"
                 >
                   <option value={selectedTool || 'refund_order'}>{isBundle ? P.noBuiltinCases : `${P.builtinPrefix} ${toolWord(selectedTool || 'refund_order')}`}</option>
                   {uploadedJSONL && <option value="upload">{P.filePrefix} {uploadName}</option>}
                 </select>
-                <label className="btn-quiet cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-accent-500">
+                <label className="btn-quiet cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-navy-500">
                   <Upload className="h-4 w-4" aria-hidden="true" />JSONL
                   <input type="file" accept=".jsonl,.json,.txt" className="sr-only" onChange={(e) => void onFileUpload(e.target.files?.[0])} />
                 </label>
@@ -279,27 +273,27 @@ export function Policies() {
             </div>
 
             {!report ? (
-              <p className="flex min-h-[18rem] flex-1 items-center justify-center p-8 text-center text-slate-500">{P.emptyReplay}</p>
+              <div className="flex min-h-[14rem] flex-1 flex-col items-center justify-center p-4 text-center text-slate-600"><Art name="records" className="h-24 w-24" />{P.emptyReplay}</div>
             ) : (
-              <div className="flex-1 overflow-x-auto">
-                <p className="flex flex-wrap gap-x-6 gap-y-1 border-b border-border px-5 py-3">
+              <div className="flex-1 overflow-auto xl:max-h-[calc(100vh-19.5rem)]">
+                <p className="flex flex-wrap gap-x-6 gap-y-1 px-4 pb-2.5">
                   <span>{P.totalLabel} <strong>{report.total}</strong></span>
                   <span className={report.changed > 0 ? 'text-amber-800' : ''}>{P.changedLabel} <strong>{report.changed}</strong></span>
                   {invalidCount > 0 && <span className="text-rose-700">{P.invalidLabel} <strong>{invalidCount}</strong></span>}
                 </p>
                 <table className="w-full min-w-[40rem] text-left">
                   <thead className="table-head">
-                    <tr>{[P.colCase, P.colBaseline, P.colDraft].map((name) => <th key={name} className="px-5 py-3 font-medium">{name}</th>)}</tr>
+                    <tr>{[P.colCase, P.colBaseline, P.colDraft].map((name) => <th key={name}>{name}</th>)}</tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100">
+                  <tbody className="table-body">
                     {report.results.map((r) => (
-                      <tr key={r.case} className={r.changed ? 'bg-amber-50' : ''}>
-                        <td className="px-5 py-3">
+                      <tr key={r.case} className={r.changed ? 'bg-accent-50' : ''}>
+                        <td>
                           <span className="text-slate-900" title={r.baseline.reason_code}>{reason(r.baseline.reason_code)}{r.changed && r.candidate ? ` → ${reason(r.candidate.reason_code)}` : ''}</span>
                           <span className="block font-mono text-xs text-slate-500">{r.case}</span>
                         </td>
-                        <td className="px-5 py-3"><StatusBadge value={r.baseline.decision} /></td>
-                        <td className="px-5 py-3">{r.candidate ? <StatusBadge value={r.candidate.decision} /> : '—'}</td>
+                        <td><StatusBadge value={r.baseline.decision} /></td>
+                        <td>{r.candidate ? <StatusBadge value={r.candidate.decision} /> : '—'}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -309,8 +303,6 @@ export function Policies() {
           </section>
         </div>
       </section>
-
-      {activePolicy && <BundleSettings policy={activePolicy} />}
     </div>
   );
 }

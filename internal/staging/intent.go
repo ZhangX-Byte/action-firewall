@@ -49,7 +49,7 @@ type Intent struct {
 	// again. Only grants of the current round count; see CurrentGrants.
 	ApprovalRound uint32
 	// RoundStartedAt is when people were asked in the current round. It is nil if the
-	// round was started before v0.6 part B, and for an action that never asked.
+	// round was started before v0.6, and for an action that never asked.
 	RoundStartedAt *time.Time
 	// EscalatedAt is when somebody was reminded of this round, nil if nobody was.
 	EscalatedAt *time.Time

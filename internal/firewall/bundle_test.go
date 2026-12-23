@@ -13,16 +13,16 @@ import (
 	"testing/synctest"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/inspect"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/storetest"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/storetest"
 )
 
 // The tests in this file cover ADR 0001 section 10 as far as the engine is concerned.
@@ -529,62 +529,160 @@ func TestStricterReviewsApplyToWaitingActions(t *testing.T) {
 
 // If the bundle of an action is removed while it waits, nothing can check it any more.
 // It never executes: like every recheck that cannot be done it goes to a person
-// (ADR 0001 section 3), who can close it, or release it once the bundle is back.
+// (ADR 0001 section 3), who can close it, or release it once the bundle is back. Nobody was
+// asked meanwhile about what had been sent before, so that can still be done.
 func TestTheBundleOfAWaitingActionIsRemoved(t *testing.T) {
-	lost := execFunc(func(_ context.Context, r executor.Request) (json.RawMessage, error) { return timesOut(r) })
-	r := newLimitedRig(t, lost)
-	r.submit(t, "db0", "5")
-	r.work(t)
-	r.wantState(t, "act_db0", staging.Unknown, "DOWNSTREAM_TIMEOUT")
-	r.submit(t, "db1", "10")
-	r.submit(t, "db2", "60")
-	reg := r.reg()
-	r.svc.tools.remove("run_change")
-
-	if err := r.approve(t, "act_db2", "ops", "bob"); err != nil {
-		t.Fatal(err)
-	}
-	r.work(t)
-	for _, id := range []string{"act_db1", "act_db2"} {
-		r.wantState(t, id, staging.Quarantined, "RECHECK_UNKNOWN_TOOL")
-		if e, err := r.svc.Explain(t.Context(), r.intent(t, id)); err != nil || len(e.Limits) != 1 || e.Limits[0].State != staging.ReservationHeld ||
-			e.Limits[0].Dimension != staging.DimensionActor {
-			t.Errorf("%s: %+v, %v", id, e, err)
+	log := logBuffer(t)
+	synctest.Test(t, func(t *testing.T) {
+		lost := &scripted{execute: timesOut, query: func(executor.QueryRequest) (executor.QueryResult, error) {
+			return executor.QueryResult{Status: executor.QueryApplied}, nil
+		}}
+		r := newLimitedRig(t, lost)
+		wait := func(d time.Duration) {
+			t.Helper()
+			for range d / PolicyPoll {
+				time.Sleep(PolicyPoll)
+				if err := r.svc.refreshPolicies(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				r.reconcile(t)
+			}
 		}
-	}
-	due, err := r.svc.ClaimReconciliations(t.Context(), 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range due {
-		if err := r.svc.Reconcile(t.Context(), d); err != nil {
+		r.submit(t, "db0", "5")
+		r.work(t)
+		r.wantState(t, "act_db0", staging.Unknown, "DOWNSTREAM_TIMEOUT")
+		r.submit(t, "db1", "10")
+		r.submit(t, "db2", "60")
+		reg := r.reg()
+		r.svc.tools.remove("run_change")
+
+		if err := r.approve(t, "act_db2", "ops", "bob"); err != nil {
 			t.Fatal(err)
 		}
-	}
-	r.wantState(t, "act_db0", staging.Unknown, "DOWNSTREAM_TIMEOUT")
-	release := func(id, mode string) {
-		t.Helper()
-		if _, err := r.svc.ReleaseQuarantine(t.Context(), QuarantineReview{TenantID: "acme", ActionID: id, Mode: mode, ReviewedBy: "bob", Reason: "checked"}); err != nil {
-			t.Fatal(err)
+		r.work(t) // others may have the bundle
+		r.wantState(t, "act_db1", staging.Approved, "")
+		if it := r.intent(t, "act_db1"); it.ClaimCount != 0 || it.NextRunAt == nil {
+			t.Errorf("a claim that was given back counts: %+v", it)
 		}
-	}
-	release("act_db2", "reject")
-	if it := r.intent(t, "act_db2"); it.State != staging.Rejected {
-		t.Errorf("closed as %s", it.State)
-	}
-	release("act_db1", "recheck") // too early
-	r.work(t)
-	r.wantState(t, "act_db1", staging.Quarantined, "RECHECK_UNKNOWN_TOOL")
+		wait(deadAfter)
+		r.work(t)
+		for _, id := range []string{"act_db1", "act_db2"} {
+			r.wantState(t, id, staging.Quarantined, "RECHECK_UNKNOWN_TOOL")
+			if e, err := r.svc.Explain(t.Context(), r.intent(t, id)); err != nil || len(e.Limits) != 1 || e.Limits[0].State != staging.ReservationHeld ||
+				e.Limits[0].Dimension != staging.DimensionActor {
+				t.Errorf("%s: %+v, %v", id, e, err)
+			}
+		}
+		if n := strings.Count(log.String(), "a tool that it does not have"); n != 1 {
+			t.Errorf("%d warnings: %s", n, log)
+		}
+		r.wantState(t, "act_db0", staging.Unknown, "DOWNSTREAM_TIMEOUT")
+		release := func(id, mode string) {
+			t.Helper()
+			if _, err := r.svc.ReleaseQuarantine(t.Context(), QuarantineReview{TenantID: "acme", ActionID: id, Mode: mode, ReviewedBy: "bob", Reason: "checked"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		release("act_db2", "reject")
+		if it := r.intent(t, "act_db2"); it.State != staging.Rejected {
+			t.Errorf("closed as %s", it.State)
+		}
+		release("act_db1", "recheck") // too early
+		r.work(t)
+		r.wantState(t, "act_db1", staging.Quarantined, "RECHECK_UNKNOWN_TOOL")
 
-	exec := &countingExec{}
-	reg.Executor = exec
-	r.svc.tools.put("run_change", reg)
-	release("act_db1", "recheck")
-	r.work(t)
-	r.wantState(t, "act_db1", staging.Succeeded, "")
-	if exec.calls != 1 {
-		t.Errorf("%d executions", exec.calls)
-	}
+		// Longer than all queries take together.
+		wait(24 * time.Hour)
+		it := r.intent(t, "act_db0")
+		if it.State != staging.Unknown || it.NextRunAt == nil || it.ReconcileCount != 0 || len(lost.asked) != 0 || len(r.events("action.reconcile_exhausted")) != 0 {
+			t.Errorf("without its bundle: %s, next query %v, %d queries", it.State, it.NextRunAt, it.ReconcileCount)
+		}
+		if n := len(r.events("action.reconcile_deferred")); n < 10 || n > 50 {
+			t.Errorf("%d events in a day", n)
+		}
+
+		exec := &countingExec{}
+		done := reg
+		done.Executor = exec
+		r.svc.tools.put("run_change", done)
+		release("act_db1", "recheck")
+		r.work(t)
+		r.wantState(t, "act_db1", staging.Succeeded, "")
+		if exec.calls != 1 {
+			t.Errorf("%d executions", exec.calls)
+		}
+		r.svc.tools.put("run_change", reg)
+		wait(time.Hour)
+		if len(lost.asked) != 1 {
+			t.Errorf("asked %d times after the bundle was back", len(lost.asked))
+		}
+		r.wantState(t, "act_db0", staging.Succeeded, "")
+	})
+}
+
+// While processes are replaced, the older ones do not know a tool that is new, nor that one
+// can be asked about it now. They leave both to the newer ones.
+func TestOldWorkersLeaveNewToolsToOthers(t *testing.T) {
+	logBuffer(t)
+	synctest.Test(t, func(t *testing.T) {
+		down := &scripted{execute: timesOut, query: func(executor.QueryRequest) (executor.QueryResult, error) {
+			return executor.QueryResult{Status: executor.QueryApplied}, nil
+		}}
+		r := newQueuedRig(t, down, nil)
+		r.load(t)
+		old := r.another(t, rigPolicy, &countingExec{})
+		older := old.reg()
+		older.Executor = execFunc(succeed) // cannot be asked
+		old.svc.tools.remove("run_change")
+		live := func(d time.Duration, alive ...*rig) {
+			t.Helper()
+			for range d / PolicyPoll {
+				time.Sleep(PolicyPoll)
+				for _, p := range alive {
+					if err := p.svc.refreshPolicies(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+		}
+		// It is asked again and again, much longer than deadAfter, but never decides.
+		r.submit(t, "db1", "10")
+		for range 50 {
+			old.work(t)
+			r.wantState(t, "act_db1", staging.Approved, "")
+			live(PolicyPoll, r, old)
+		}
+		returned := old.events("action.claim_returned")
+		if len(returned) < 40 || slices.ContainsFunc(returned, func(e audit.Event) bool { return e.Reason != "UNKNOWN_TOOL" }) {
+			t.Errorf("returned %d times: %+v", len(returned), returned)
+		}
+		r.work(t)
+		r.wantState(t, "act_db1", staging.Unknown, "DOWNSTREAM_TIMEOUT")
+
+		// It has the tool now, but not what tells whom to ask.
+		old.svc.tools.put("run_change", older)
+		live(30*time.Second, r, old)
+		if n := old.reconcile(t); n != 1 {
+			t.Fatalf("%d queries are due", n)
+		}
+		if it := r.intent(t, "act_db1"); it.NextRunAt == nil || it.ReconcileCount != 0 {
+			t.Errorf("an old worker has given up: %+v", it)
+		}
+		live(time.Minute, r, old)
+		r.reconcile(t)
+		r.wantState(t, "act_db1", staging.Succeeded, "")
+
+		// If the endpoint stays away, a person has to look, as after a query that nobody answers.
+		r.submit(t, "db2", "10")
+		r.work(t)
+		for range queryGrace * 3 / time.Minute {
+			live(time.Minute, r, old)
+			old.reconcile(t)
+		}
+		if it := r.intent(t, "act_db2"); it.State != staging.Unknown || it.NextRunAt != nil || len(old.events("action.reconcile_exhausted")) != 1 {
+			t.Errorf("nobody can be asked: %+v", it)
+		}
+	})
 }
 
 type stubInspector struct {

@@ -11,11 +11,11 @@ import (
 	"slices"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/ports"
-	"action-firewall/internal/release"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/columns"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/release"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/columns"
 )
 
 // DB is what Actions needs from a store.
@@ -96,7 +96,7 @@ type Tx interface {
 	InsertAudit(ctx context.Context, r audit.Record, ev audit.Event) error
 
 	Message(ctx context.Context, eventID string, lock bool) (Message, error) // or ports.ErrNotFound
-	DueMessages(ctx context.Context, now time.Time, limit int) ([]Message, error)
+	DueMessages(ctx context.Context, kind string, now time.Time, limit int) ([]Message, error)
 	InsertMessage(ctx context.Context, m Message) error // or ErrTaken
 	UpdateMessage(ctx context.Context, m Message) error
 

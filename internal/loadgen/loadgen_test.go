@@ -1,27 +1,31 @@
 package loadgen
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
-	"action-firewall/internal/api"
-	"action-firewall/internal/bundle"
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/memory"
-	"action-firewall/internal/worker"
+	"github.com/ZhangX-Byte/action-firewall/internal/api"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/worker"
 )
 
 func TestCheckFindsBrokenPromises(t *testing.T) {
@@ -205,6 +209,46 @@ func TestRunAgainstAGateway(t *testing.T) {
 
 	if err := (Load{}).check(); err == nil {
 		t.Error("an empty load was accepted")
+	}
+}
+
+// An action that ended without an effect does not block its repetition, any other does.
+func TestWhatMayBeAcceptedAgain(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		ids  []string // of the answers to the three submissions
+		ends map[string]staging.State
+		want string // "" is no problem
+	}{
+		{"a replay", []string{"a", "a", "a"}, map[string]staging.State{"a": staging.Succeeded}, ""},
+		{"after a success", []string{"a", "a", "b"}, map[string]staging.State{"a": staging.Succeeded, "b": staging.Succeeded}, "was accepted again as b"},
+		{"while nobody knows", []string{"a", "a", "b"}, map[string]staging.State{"a": staging.Unknown, "b": staging.Succeeded}, "was accepted again as b"},
+		{"not sent in time", []string{"a", "a", "b"}, map[string]staging.State{"a": staging.Failed, "b": staging.Succeeded}, ""},
+		{"expired", []string{"a", "a", "b"}, map[string]staging.State{"a": staging.Expired, "b": staging.Succeeded}, ""},
+		{"two at once", []string{"a", "b", "b"}, map[string]staging.State{"a": staging.Succeeded, "b": staging.Succeeded}, "was accepted as two actions"},
+		{"the second after the first had failed", []string{"a", "b", "b"}, map[string]staging.State{"a": staging.Failed, "b": staging.Succeeded}, ""},
+	} {
+		var mu sync.Mutex
+		submissions := 0
+		gateway := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			mu.Lock()
+			defer mu.Unlock()
+			id, state, replayed := filepath.Base(req.URL.Path), staging.Approved, false
+			if req.Method == http.MethodPost {
+				id = c.ids[submissions]
+				replayed = slices.Contains(c.ids[:submissions], id)
+				submissions++
+			} else {
+				state = c.ends[id]
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"action_id": id, "state": state, "replayed": replayed})
+		}))
+		r := &run{Load: Load{Gateways: []string{gateway.URL}, Settle: 5 * time.Second}, client: newClient(Setup{}, 1), errors: map[string]int{}}
+		r.live(t.Context(), &order{refund: refund{order: "o"}, repeat: true, states: map[string]staging.State{}})
+		gateway.Close()
+		if got := strings.Join(r.problems, "\n"); (c.want == "") != (got == "") || !strings.Contains(got, c.want) || submissions != 3 {
+			t.Errorf("%s: %q after %d submissions, want %q", c.name, got, submissions, c.want)
+		}
 	}
 }
 

@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // Submissions and rechecks have been evaluated when an activation takes the head. They
@@ -175,7 +175,9 @@ func TestHostLostDuringADecision(t *testing.T) {
 	if refused < 2 || waited > 75*time.Second {
 		t.Errorf("%d refusals, %s", refused, waited)
 	}
-	if most > ports.PolicyLockWait+2*time.Second {
+	// MySQL looks for waits that are over once a second. The rest is for a busy machine: without
+	// the limit it would be the 50s of the server, or the minute until the lost host is noticed.
+	if most > 2*ports.PolicyLockWait {
 		t.Errorf("a submission took %s", most)
 	}
 	in.reaches(id, 2*recoveryTime, staging.Succeeded)

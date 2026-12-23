@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 // ledger holds the usage rows that a transaction has locked, with the sums they

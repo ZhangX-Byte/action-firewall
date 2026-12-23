@@ -5,8 +5,8 @@ import (
 	"errors"
 	"time"
 
-	"action-firewall/internal/ports"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 func (a Actions) ClaimOutdated(ctx context.Context, in ports.OutdatedInput) ([]staging.Intent, error) {

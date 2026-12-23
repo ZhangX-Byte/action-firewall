@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
-import { api, ApiError, onTokenRefused } from '../src/api';
-import { firstWay, keepWay, localInput, marksOf, rejectWith, routesOf, splitDelegations, waysOf } from '../src/approvals';
+import { api, ApiError, endsSession, onTokenRefused } from '../src/api';
+import { approvalBy, firstWay, keepWay, localInput, marksOf, rejectWith, routesOf, splitDelegations, waysOf } from '../src/approvals';
 import { Timeline } from '../src/components/ActionRecord';
 import { AccountFacts, Marks, PersonField, RouteState } from '../src/components/People';
 import { I18nProvider, type Lang } from '../src/i18n';
@@ -146,7 +146,7 @@ test('the requests have the fields of the API, and a refused token is reported o
     await api.endDelegation('t', 'dlg_1');
     await api.auditChain('t', 'policy:refund_order', 'installation');
     assert.deepEqual(calls, [
-      ['GET /api/v1/inbox?limit=50', undefined],
+      ['GET /api/v1/inbox?limit=50&include=action', undefined],
       ['POST /api/v1/intents/act_1/approve', { route_id: 'finance', delegation_id: 'dlg_1', expected_round: 2 }],
       ['POST /api/v1/intents/act_1/reject', { reason: 'no' }],
       ['POST /api/v1/intents/act_1/reassign', { route_id: 'finance', assign_to: 'bob', reason: 'r', expected_round: 2 }],
@@ -164,6 +164,17 @@ test('the requests have the fields of the API, and a refused token is reported o
     onTokenRefused(() => {});
     globalThis.fetch = before;
   }
+});
+
+test('an approval for somebody else names the delegation', () => {
+  assert.deepEqual(approvalBy({ key: 'finance|dlg_1', route: 'finance', delegation: lent }, 'ok'), { route_id: 'finance', comment: 'ok', delegation_id: 'dlg_1' });
+  assert.deepEqual(approvalBy({ key: 'finance|', route: 'finance' }, ''), { route_id: 'finance', comment: '', delegation_id: undefined });
+});
+
+test('only the refusal of the present token ends the session', () => {
+  assert.equal(endsSession('new', 'new'), true);
+  assert.equal(endsSession('new', 'old'), false);
+  assert.equal(endsSession('', ''), false);
 });
 
 test('every new error code is explained in every language', () => {

@@ -20,7 +20,7 @@ import (
 	"sync"
 	"time"
 
-	"action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 )
 
 const (
