@@ -19,12 +19,27 @@ import (
 	"action-firewall/internal/redact"
 )
 
-// Query is the body of POST /facts. It is deliberately business-neutral.
+const (
+	ProtocolV1 = "facts/v1"
+	// ProtocolV2 also says which action the facts are for, and the answer has to
+	// repeat it (ADR 0001 section 10).
+	ProtocolV2 = "facts/v2"
+)
+
+// Query asks for facts about one target. It is deliberately business-neutral. Its
+// JSON form is the body of POST /facts in facts/v1 and must never change.
 type Query struct {
 	TenantID       string             `json:"tenant_id"`
 	Target         envelope.TargetRef `json:"target"`
 	RequestedFacts []string           `json:"requested_facts"`
 	ActionID       string             `json:"action_id"`
+
+	// The rest is sent only with facts/v2. A service that is asked with facts/v1
+	// finds it empty. Arguments is a JSON object: the firewall gives a provider all
+	// normalized arguments, and a service sees those it was configured to see.
+	ActionHash string           `json:"-"`
+	Tool       envelope.ToolRef `json:"-"`
+	Arguments  json.RawMessage  `json:"-"`
 }
 
 // Snapshot is the validated Fact Provider response.

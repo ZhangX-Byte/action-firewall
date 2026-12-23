@@ -1,6 +1,7 @@
 package policy
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -349,5 +350,51 @@ func TestSQLHasWhereIgnoresNamesSpelledWhere(t *testing.T) {
 		if !SQLHasWhere(sql) {
 			t.Errorf("SQLHasWhere(%q) = false, want true", sql)
 		}
+	}
+}
+
+func TestReadSQL(t *testing.T) {
+	for _, tc := range []struct {
+		sql  string
+		want string // statement, or what is wrong
+	}{
+		{"SELECT 1", "SELECT"},
+		{"((select 1))", "SELECT"},
+		{"TABLE t", "TABLE"},
+		{"SELECT * FROM t FOR UPDATE", "SELECT"},
+		{"WITH a (n) AS (DELETE FROM t), b AS (SELECT 1) UPDATE t SET n = 1", "UPDATE"},
+		{"WITH a AS (SELECT 1)", ""},
+		{"CREATE TEMPORARY TABLE t (id INT)", "CREATE_TABLE"},
+		{"create unique index i on t (id)", "CREATE_INDEX"},
+		{"DROP /* x */ VIEW v", "DROP_VIEW"},
+		{"DROP `table`", "DROP_"},
+		{"DROP", "DROP"},
+		{"TRUNCATE t", "TRUNCATE_TABLE"},
+		{"GRANT ALL ON t TO x", "GRANT"},
+		{"`select` 1", ""},
+		{"@select", ""},
+		{"SELECT 1; SELECT 2", "multiple"},
+		{"SELECT 1 /*! x */", "unreadable"},
+		{"SELECT 1\x00", "unreadable"},
+		{"", "unreadable"},
+		{"-- x", "unreadable"},
+		{"SELECT '" + strings.Repeat("a", maxSQLBytes) + "'", "unreadable"},
+	} {
+		text := ReadSQL(tc.sql)
+		got := text.Statement
+		switch {
+		case text.Multiple:
+			got = "multiple"
+		case !text.Readable:
+			got = "unreadable"
+		}
+		if got != tc.want {
+			t.Errorf("ReadSQL(%q) = %+v, want %s", tc.sql, text, tc.want)
+		}
+	}
+	text := ReadSQL("SELECT Now(), count /* x */ (1), `a``B`(1), shop.abs(1), ((2)), 'x'(3) FROM t WHERE id IN (4)")
+	want := []SQLCall{{Name: "now"}, {Name: "count", Spaced: true}, {Name: "a`b", Quoted: true}, {Name: "abs"}, {Name: "in", Spaced: true}}
+	if !slices.Equal(text.Calls, want) || text.Depth != 2 {
+		t.Errorf("Calls = %+v, Depth = %d, want %+v", text.Calls, text.Depth, want)
 	}
 }

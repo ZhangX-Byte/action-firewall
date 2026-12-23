@@ -61,6 +61,7 @@ type Store struct {
 	chains      map[string][]auditRow
 	eventIDs    map[string]struct{}
 	messages    map[string]lifecycle.Message
+	usage       map[string]ports.Usage
 
 	lifecycle.Actions
 }
@@ -87,6 +88,7 @@ func (s *Store) Reset() {
 	s.chains = make(map[string][]auditRow)
 	s.eventIDs = make(map[string]struct{})
 	s.messages = make(map[string]lifecycle.Message)
+	s.usage = make(map[string]ports.Usage)
 }
 
 func (s *Store) countIntentsLocked(specs []staging.CounterSpec, tenantID, actorID, subjectID, tool string,
@@ -224,6 +226,25 @@ func (s *Store) CountIntents(_ context.Context, specs []staging.CounterSpec, ten
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.countIntentsLocked(specs, tenantID, actorID, subjectID, tool, now(ts), excludeActionID)
+}
+
+func (s *Store) ListUsage(_ context.Context, f ports.UsageFilter) ([]ports.Usage, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []ports.Usage
+	for _, u := range s.usage {
+		if u.TenantID == f.TenantID && (f.ToolName == "" || u.ToolName == f.ToolName) && (f.Principal == "" || u.Principal == f.Principal) &&
+			(u.LimitName == f.LimitName || f.LimitName == "" && u.LimitName != ports.SubmissionsLimit) {
+			out = append(out, u)
+		}
+	}
+	slices.SortFunc(out, func(a, b ports.Usage) int {
+		return cmp.Or(b.WindowStart.Compare(a.WindowStart), a.UsageKey.Compare(b.UsageKey))
+	})
+	return out[:min(f.Limit, len(out))], nil
 }
 
 // SlotHolder returns the current holder of an idempotency slot and whether it

@@ -21,7 +21,7 @@ func TestSoak(t *testing.T) {
 	if err != nil {
 		t.Skip("ACTION_FIREWALL_SOAK is not set to a duration such as 3m")
 	}
-	in := newInstall(t, "ACTION_FIREWALL_SYNC_WAIT=5s")
+	in := newInstall(t, rules{perActor: 60_000, approvalTTL: 20 * time.Second}, "ACTION_FIREWALL_SYNC_WAIT=5s")
 	in.inbox.refuse = func(string, int) bool { return rand.IntN(5) == 0 }
 
 	type server struct {
@@ -60,7 +60,7 @@ func TestSoak(t *testing.T) {
 	// always somebody who can work.
 	did := map[string]int{}
 	points := []string{"COMMIT", "action.evaluated", "approval.granted", "action.claimed", "recheck.allowed", "action.executed",
-		"action.reconciled", "UPDATE outbox_events"}
+		"action.reconciled", "UPDATE outbox_events", "INSERT INTO usage_ledger", "FROM usage_ledger", "UPDATE usage_ledger", "UPDATE usage_ledger"}
 	for ctx.Err() == nil {
 		s := servers[rand.IntN(len(servers))]
 		switch what := rand.IntN(10); {
@@ -97,6 +97,13 @@ func TestSoak(t *testing.T) {
 	}
 	t.Logf("faults: %v", did)
 	in.settle(8 * time.Minute)
+	eventually(t, time.Minute, "nothing waits for an approval any more", func() error {
+		if n := in.number(`SELECT COUNT(*) FROM action_intents WHERE state = 'PENDING_APPROVAL'`); n > 0 {
+			return fmt.Errorf("%d actions do", n)
+		}
+		return nil
+	})
+	in.settle(time.Minute) // the messages about them
 
 	states := map[string]int{}
 	for _, it := range in.allIntents() {
@@ -104,6 +111,9 @@ func TestSoak(t *testing.T) {
 	}
 	journal := in.backend.Journal()
 	t.Logf("%d orders, %d requests received, %d applied; actions: %v", orders.Load(), len(journal.Received), len(journal.Applied), states)
+	if in.number(`SELECT COUNT(*) FROM action_intents WHERE state = 'EXPIRED'`) == 0 {
+		t.Error("nothing has expired")
+	}
 	in.verify()
 }
 
@@ -120,7 +130,7 @@ func (in *install) careless(ctx context.Context, api func() *process, i int) {
 	case 2: // some of them longer than the execution timeout
 		in.backend.SetFault(order, demobackend.Fault{Delay: rand.N(5 * time.Second)})
 	}
-	r := in.order(order, amount, i%callerCount)
+	r := in.order(order, amount, i/12%callerCount) // about as much as the limit allows, and at the same time
 	repeat := func(call func(context.Context) (answer, error)) (a answer) {
 		for range 6 {
 			callCtx, cancel := context.WithTimeout(ctx, rand.N(8*time.Second))
@@ -144,11 +154,12 @@ func (in *install) careless(ctx context.Context, api func() *process, i int) {
 	switch {
 	case amount == 66:
 		repeat(func(ctx context.Context) (answer, error) {
-			return request(ctx, "POST", api().base+"/api/v1/intents/"+id+"/release-quarantine", approverToken("fin_1"), "", `{"mode":"recheck","reason":"checked"}`)
+			return review(ctx, api(), id, "release-quarantine")
 		})
+	case amount > 500 && rand.IntN(6) == 0: // nobody decides, so it expires
 	case amount > 500 && rand.IntN(6) == 0:
 		repeat(func(ctx context.Context) (answer, error) {
-			return request(ctx, "POST", api().base+"/v2/actions/"+id+"/cancel", callerToken(r.by), "", "")
+			return in.cancel(ctx, api(), r, id)
 		})
 	case amount > 500:
 		for who, route := range map[string]string{"fin_1": "finance", "fin_2": "finance", "sec_1": "security"} {

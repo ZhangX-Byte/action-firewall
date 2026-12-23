@@ -1,0 +1,36 @@
+tool:
+  name: refund_order
+  version: "1"
+# All rules are evaluated, and the strictest one that matches decides.
+policies:
+  - id: own-orders-only
+    condition: context.actor.id != facts["owner_id"]
+    decision: deny
+    reason_code: OWNER_MISMATCH
+
+  - id: goods-are-back
+    require: [return_received]
+    reason_code: RETURN_NOT_RECEIVED
+
+  - id: order-allows-it
+    require: [amount_refundable]
+    reason_code: NOT_REFUNDABLE
+
+  # The sum does not contain this refund yet, so the rule adds it.
+  - id: daily-amount
+    condition: usage["actor_day_amount"] + action.arguments["amount"] > 10000
+    decision: deny
+    reason_code: DAILY_AMOUNT_EXCEEDED
+
+  # The second part stops somebody who splits a large refund into small ones.
+  - id: large-refund
+    condition: action.arguments["amount"] > 500 || usage["actor_day_amount"] + action.arguments["amount"] > 2000
+    decision: approve
+    reason_code: LARGE_REFUND
+    approval_route: finance
+
+  # What no rule allows is denied.
+  - id: small-refund
+    condition: action.arguments["amount"] <= 500
+    decision: allow
+    reason_code: SMALL_REFUND

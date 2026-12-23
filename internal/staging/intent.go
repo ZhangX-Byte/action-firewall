@@ -49,7 +49,7 @@ type Intent struct {
 	// again. Only grants of the current round count; see CurrentGrants.
 	ApprovalRound uint32
 	// Reservations is what the submission saw and set aside. It never changes and is
-	// empty for rows written by v0.3; see SeenCounters.
+	// empty for rows written by v0.3; see SeenCounters and SeenUsage.
 	Reservations json.RawMessage
 
 	// LeaseOwner and LeaseUntil say who works on a RECHECKING or EXECUTING action
@@ -73,14 +73,18 @@ type Intent struct {
 type Reservations struct {
 	// Counters are the values that the policy was told.
 	Counters map[string]int64 `json:"counters,omitempty"`
+	// Limits are the amounts in the usage ledger. Only an action that has taken its
+	// idempotency slot has any. What became of them follows from the state of the
+	// action, see ReservationOf.
+	Limits []LimitReservation `json:"limits,omitempty"`
 }
 
 // SeenCounters returns the counters at the time of the submission. A recheck uses
 // them again: they say what happened before the action, and a later submission must
 // not count against an earlier one. ok is false if the row does not have all of them.
 func (it Intent) SeenCounters(specs []CounterSpec) (counters map[string]int64, ok bool) {
-	var seen Reservations
-	if len(it.Reservations) > 0 && json.Unmarshal(it.Reservations, &seen) != nil {
+	seen, err := ParseReservations(it.Reservations)
+	if err != nil {
 		return nil, false
 	}
 	counters = make(map[string]int64, len(specs))
@@ -94,7 +98,8 @@ func (it Intent) SeenCounters(specs []CounterSpec) (counters map[string]int64, o
 	return counters, true
 }
 
-// Dimension selects which principal a counter groups by.
+// Dimension selects which principal a counter or a limit groups by. Counters know
+// only actor and subject.
 type Dimension string
 
 const (
@@ -155,4 +160,8 @@ type DecisionContext struct {
 	// KeySeen is true when Holder still blocks a new execution.
 	KeySeen  bool
 	Counters map[string]int64
+	// Usage is, by limit name, what earlier actions have reserved or settled in the
+	// window, without the action itself. A sum beyond an int64 is reported as the
+	// largest int64. It is nil if the submission has no limits.
+	Usage map[string]int64
 }

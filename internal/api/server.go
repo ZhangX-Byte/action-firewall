@@ -21,6 +21,7 @@ import (
 	"unicode/utf8"
 
 	"action-firewall/internal/audit"
+	"action-firewall/internal/bundle"
 	"action-firewall/internal/envelope"
 	"action-firewall/internal/firewall"
 	"action-firewall/internal/identity"
@@ -31,7 +32,7 @@ import (
 	"action-firewall/internal/staging"
 )
 
-const Version = "0.4.0"
+const Version = "0.5.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -367,13 +368,10 @@ func (s *Server) requireApprover(next approverHandler) http.Handler {
 // Console metadata & statistics
 
 func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request, approver identity.ApproverIdentity) {
-	defs := s.opts.Service.Definitions()
-	policies := make([]map[string]any, 0, len(defs))
-	for _, d := range defs {
-		reg, ok := s.opts.Service.Registration(d.Tool.Name)
-		if !ok {
-			continue
-		}
+	visible := s.opts.Service.VisibleTo(approver.TenantID)
+	policies := make([]map[string]any, 0, len(visible))
+	for _, reg := range visible {
+		d := reg.Engine.Definition()
 		policies = append(policies, map[string]any{
 			"tool":           d.Tool.Name,
 			"tool_version":   d.Tool.Version,
@@ -606,12 +604,24 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 			QueryCount: a.QueryCount, LastQueryAt: a.LastQueryAt, LastQueryResult: a.LastQueryResult,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	told, err := s.opts.Service.Explain(r.Context(), it)
+	if err != nil {
+		writeStoreError(w, r, err)
+		return
+	}
+	detail := map[string]any{
 		"intent":          toIntentSummary(it, true),
 		"approval_grants": gv,
 		"attempts":        av,
 		"manual_actions":  manualActions(approver, it, s.opts.Service.OpenReviews(it, grants, attempts, approver.ApproverID)),
-	})
+	}
+	if len(told.Limits) > 0 {
+		detail["limits"] = told.Limits
+	}
+	if told.Inspection != nil {
+		detail["inspection"] = told.Inspection
+	}
+	writeJSON(w, http.StatusOK, detail)
 }
 
 // manualActions names what the approver may do now. It is a hint for the console;
@@ -816,21 +826,57 @@ func (s *Server) handleResolveUnknown(w http.ResponseWriter, r *http.Request, ap
 // ---------------------------------------------------------------------------
 // Policy inspection, validation & replay
 
-func (s *Server) handleActivePolicies(w http.ResponseWriter, _ *http.Request, _ identity.ApproverIdentity) {
-	defs := s.opts.Service.Definitions()
-	items := make([]map[string]any, 0, len(defs))
-	for _, d := range defs {
-		reg, ok := s.opts.Service.Registration(d.Tool.Name)
-		if !ok {
-			continue
+// bundleView adds what a bundle says to the description of its policy. Endpoints and
+// the names of token variables stay on the server.
+func bundleView(item map[string]any, reg firewall.ActionRegistration, tenantID string) {
+	if limits := reg.Engine.Limits(); len(limits) > 0 {
+		for i := range limits {
+			limits[i] = limits[i].Canonical()
 		}
+		item["limits"] = limits
+	}
+	if inspector := reg.Engine.Inspector(); inspector != nil {
+		item["inspect"] = inspector.Config().Canonical()
+	}
+	b, ok := reg.Bundle()
+	if !ok {
+		return
+	}
+	item["access"] = accessView(b.Access, tenantID)
+	item["approval"] = map[string]any{"distinct_approvers": b.Approval.DistinctApprovers, "allow_self_approval": b.Approval.AllowSelfApproval}
+	item["executor_protocol"] = b.Executor.Protocol
+	if b.Facts != nil {
+		item["facts_protocol"] = b.Facts.Protocol
+	}
+}
+
+// accessView leaves out what belongs to other tenants. Callers have no tenant in a
+// bundle, so those of a shared one are only counted.
+func accessView(access bundle.Access, tenantID string) map[string]any {
+	view := map[string]any{"tenants": []string{tenantID}}
+	if slices.Contains(access.Tenants, bundle.Everyone) {
+		view["tenants"] = []string{bundle.Everyone}
+	}
+	if slices.Equal(access.Tenants, []string{tenantID}) || slices.Contains(access.Callers, bundle.Everyone) {
+		view["callers"] = access.Callers
+	} else {
+		view["caller_count"] = len(access.Callers)
+	}
+	return view
+}
+
+func (s *Server) handleActivePolicies(w http.ResponseWriter, _ *http.Request, approver identity.ApproverIdentity) {
+	visible := s.opts.Service.VisibleTo(approver.TenantID)
+	items := make([]map[string]any, 0, len(visible))
+	for _, reg := range visible {
+		d := reg.Engine.Definition()
 		yamlStr := string(reg.PolicyYAML)
 		if yamlStr == "" && reg.PolicyPath != "" {
 			if b, err := os.ReadFile(reg.PolicyPath); err == nil {
 				yamlStr = string(b)
 			}
 		}
-		items = append(items, map[string]any{
+		item := map[string]any{
 			"tool":           d.Tool.Name,
 			"tool_version":   d.Tool.Version,
 			"target_type":    d.TargetType,
@@ -839,12 +885,14 @@ func (s *Server) handleActivePolicies(w http.ResponseWriter, _ *http.Request, _ 
 			"rule_count":     reg.Engine.Count(),
 			"rules":          reg.Engine.RuleSummaries(),
 			"yaml":           yamlStr,
-		})
+		}
+		bundleView(item, reg, approver.TenantID)
+		items = append(items, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"policies": items})
 }
 
-func (s *Server) handleValidatePolicy(w http.ResponseWriter, r *http.Request, _ identity.ApproverIdentity) {
+func (s *Server) handleValidatePolicy(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
 	var body struct {
 		Tool string `json:"tool"`
 		YAML string `json:"yaml"`
@@ -853,12 +901,12 @@ func (s *Server) handleValidatePolicy(w http.ResponseWriter, r *http.Request, _ 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "yaml is required"})
 		return
 	}
-	reg, ok := s.pickRegistration(body.Tool)
+	reg, ok := s.pickRegistration(approver.TenantID, body.Tool)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "tool is not registered"})
 		return
 	}
-	engine, err := policy.ValidateDraft([]byte(body.YAML), reg.Engine.Definition())
+	engine, err := reg.Engine.Draft([]byte(body.YAML))
 	if err != nil {
 		writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 			"valid":  false,
@@ -884,7 +932,7 @@ func (s *Server) handleValidatePolicy(w http.ResponseWriter, r *http.Request, _ 
 	})
 }
 
-func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request, _ identity.ApproverIdentity) {
+func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
 	var body struct {
 		Tool        string `json:"tool"`
 		DraftYAML   string `json:"draft_yaml"`
@@ -895,7 +943,7 @@ func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request, _ identity
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid replay request"})
 		return
 	}
-	reg, ok := s.pickRegistration(body.Tool)
+	reg, ok := s.pickRegistration(approver.TenantID, body.Tool)
 	if !ok {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "tool is not registered"})
 		return
@@ -903,7 +951,7 @@ func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request, _ identity
 	var cand *policy.Engine
 	if strings.TrimSpace(body.DraftYAML) != "" {
 		var err error
-		cand, err = policy.ValidateDraft([]byte(body.DraftYAML), reg.Engine.Definition())
+		cand, err = reg.Engine.Draft([]byte(body.DraftYAML))
 		if err != nil {
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
 				"error":  "draft_policy_invalid",
@@ -939,15 +987,15 @@ func (s *Server) handleReplay(w http.ResponseWriter, r *http.Request, _ identity
 	writeJSON(w, http.StatusOK, report)
 }
 
-func (s *Server) pickRegistration(tool string) (firewall.ActionRegistration, bool) {
-	if tool != "" {
-		return s.opts.Service.Registration(tool)
+// pickRegistration finds a tool that the tenant may know about, the first one if tool
+// is empty.
+func (s *Server) pickRegistration(tenantID, tool string) (firewall.ActionRegistration, bool) {
+	for _, reg := range s.opts.Service.VisibleTo(tenantID) {
+		if tool == "" || reg.Engine.Definition().Tool.Name == tool {
+			return reg, true
+		}
 	}
-	defs := s.opts.Service.Definitions()
-	if len(defs) == 0 {
-		return firewall.ActionRegistration{}, false
-	}
-	return s.opts.Service.Registration(defs[0].Tool.Name)
+	return firewall.ActionRegistration{}, false
 }
 
 // ---------------------------------------------------------------------------

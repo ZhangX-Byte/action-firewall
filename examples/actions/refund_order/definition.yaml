@@ -1,0 +1,22 @@
+tool:
+  name: refund_order
+  version: "1"
+description: Refund a delivered customer order.
+target_type: order
+arguments:
+  required: [amount, currency]
+  properties:
+    # A limit can only add up a required integer that cannot be negative.
+    amount: { type: integer, minimum: 1, maximum: 1000000 }
+    currency: { type: string, max_length: 8 }
+# The same refund of an order is executed once, however often it is submitted.
+idempotency:
+  key_arguments: [amount, currency]
+  scope: target
+facts:
+  requested:
+    - owner_id
+    - return_received
+    # The order service decides this for the amount and the currency of the request,
+    # which it knows from facts/v2.
+    - amount_refundable

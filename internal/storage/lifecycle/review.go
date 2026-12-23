@@ -22,7 +22,7 @@ func (a Actions) GrantApproval(ctx context.Context, in ports.GrantInput) (ports.
 		return ports.ApproveResult{}, invalid("malformed route id or token hash")
 	}
 	var res ports.ApproveResult
-	it, err := a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.PendingApproval}, now: in.Now, expires: true, fx: effects{fn: in.Effects},
+	it, err := a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.PendingApproval}, now: in.Now, expires: true, holds: true, fx: effects{fn: in.Effects},
 		bound: func(it staging.Intent) error {
 			if it.ActionHash != in.ActionHash || it.PolicyVersion != in.PolicyVersion || max(it.ApprovalRound, 1) != max(in.Round, 1) {
 				return ports.ErrGrantMismatch
@@ -38,7 +38,7 @@ func (a Actions) GrantApproval(ctx context.Context, in ports.GrantInput) (ports.
 			grant := staging.ApprovalGrant{TenantID: in.TenantID, ActionID: in.ActionID, RouteID: in.RouteID, Round: max(in.Round, 1),
 				ActionHash: in.ActionHash, PolicyVersion: in.PolicyVersion, ApprovedBy: in.ApprovedBy, TokenID: in.TokenID, TokenHash: in.TokenHash,
 				ApprovedAt: s.now, ExpiresAt: utc(in.TokenExpires)}
-			if err := checkGrant(s.before, all, grant); err != nil {
+			if err := checkGrant(s.before, all, grant, in.DistinctApprovers); err != nil {
 				return staging.Intent{}, err
 			}
 			if err := s.tx.InsertGrant(ctx, grant); err != nil {
@@ -64,7 +64,7 @@ func (a Actions) GrantApproval(ctx context.Context, in ports.GrantInput) (ports.
 }
 
 // checkGrant decides whether a grant may join those that the action has.
-func checkGrant(it staging.Intent, all []staging.ApprovalGrant, grant staging.ApprovalGrant) error {
+func checkGrant(it staging.Intent, all []staging.ApprovalGrant, grant staging.ApprovalGrant, distinct bool) error {
 	if !slices.Contains(it.RequiredRoutes, grant.RouteID) {
 		return ports.ErrInvalidRoute
 	}
@@ -76,7 +76,7 @@ func checkGrant(it staging.Intent, all []staging.ApprovalGrant, grant staging.Ap
 		}
 	}
 	current := it.CurrentGrants(all)
-	if rules.DistinctApprovers && slices.ContainsFunc(current, func(g staging.ApprovalGrant) bool {
+	if (distinct || rules.DistinctApprovers) && slices.ContainsFunc(current, func(g staging.ApprovalGrant) bool {
 		return g.RouteID != grant.RouteID && staging.SamePrincipal(g.ApprovedBy, grant.ApprovedBy)
 	}) {
 		return ports.ErrSameApprover

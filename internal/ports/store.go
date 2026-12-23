@@ -56,7 +56,7 @@ func ReconcileDelay(queries uint32) (time.Duration, bool) {
 	return delays[min(int(queries), len(delays)-1)], true
 }
 
-// Store is the v0.4 persistence contract. A store implements all of it; callers
+// Store is the persistence contract. A store implements all of it; callers
 // should ask for the smallest role they need.
 //
 // Rules for every method that changes an action:
@@ -88,6 +88,16 @@ func ReconcileDelay(queries uint32) (time.Duration, bool) {
 //     expires_at is not after Now. They commit it as EXPIRED like ExpireOverdue
 //     does, with its own effects. All but StageIntent then return the expired row
 //     next to ErrExpired; this comes before the check of Ref.
+//   - Usage rule: if the action has reservations (staging.Reservations.Limits), a
+//     change also moves their amounts in the usage ledger, in the same transaction.
+//     The store derives this from the old and the new state with
+//     staging.ReservationOf and Usage.Change: settled when the action becomes
+//     SUCCEEDED, released exactly when it releases its slot, untouched otherwise.
+//     updated_at of a row that changes becomes Now. It goes for every method,
+//     sweeps, late results and the overdue rule included, and neither a caller nor
+//     Effects can influence it. The reservations column itself never changes. A
+//     ledger row that is missing is not created and is no error, and unreadable
+//     reservations count as none: neither may hold up an action.
 //   - Stores never read a clock. Now is required, in UTC, and is truncated to
 //     microseconds.
 //   - Free text and JSON are redacted and cut by the columns package. JSON that
@@ -100,15 +110,23 @@ func ReconcileDelay(queries uint32) (time.Duration, bool) {
 // Lock order, for every transaction: idempotency slots in key order, usage rows
 // in primary-key order, intent row, approval_grants, execution_attempts,
 // audit_events, outbox_events. A method that starts from an action therefore
-// reads the immutable idempotency key without a lock, locks the slot, and only
-// then the intent. Batch methods lock intents with SKIP LOCKED and never wait
-// for one while they hold another.
+// reads the immutable idempotency key and UsageKeysOf(intent) without a lock, locks
+// the slot if it needs it, then those usage rows, and only then the intent, whose
+// state it checks again. Usage rows are taken in the order of LockOrder. A change
+// that can neither settle nor release a reservation need not lock them.
 //
-// Batch methods take at most Limit rows. Each row stands alone: one that fails is
-// rolled back to a savepoint and skipped, the others are committed. The changed
-// rows are returned next to the joined errors.
+// Batch methods lock intents with SKIP LOCKED and never wait for one while they
+// hold another. They take at most Limit rows. Each row stands alone: one that fails
+// is rolled back to a savepoint and skipped, the others are committed. The changed
+// rows are returned next to the joined errors. ExpireOverdue is the only one that
+// releases reservations. Actions that have some come after the others. They are
+// found first, skipping locked ones, and let go again. Then each is changed in a
+// transaction of its own, in the order above, if it is still due by then. Such an
+// action may be committed although the call returns an error, and is then among the
+// returned rows.
 type Store interface {
 	Reader
+	UsageReader
 	AttemptReader
 	Stager
 	Worker
@@ -151,20 +169,28 @@ type Stager interface {
 
 	// StageIntent stores a new action in the state its Decide callback chooses:
 	//
-	//  1. Create the slot row if missing, lock it, then lock its holder. An overdue
-	//     holder expires (see Store) and no longer holds the slot. Only
-	//     PENDING_APPROVAL and APPROVED can be overdue: a running recheck is a
-	//     replay until its worker or its lease ends it. The slot is held while the
-	//     holder is not ReleasesIdempotencySlot. A slot whose holder is missing is
-	//     an error, since that action may have been executed.
+	//  1. Create the slot row if missing and lock it. Lock the usage rows UsageKeys
+	//     and UsageKeysOf(holder) in one LockOrder; those of UsageKeys are created if
+	//     missing. Then lock the holder. An overdue holder expires (see Store) and no
+	//     longer holds the slot. Only PENDING_APPROVAL and APPROVED can be overdue: a
+	//     running recheck is a replay until its worker or its lease ends it. The slot
+	//     is held while the holder is not ReleasesIdempotencySlot. A slot whose holder
+	//     is missing is an error, since that action may have been executed.
 	//  2. If the slot is held by an action with the same action_hash and actor_id,
-	//     it is a replay: Decide and Effects are not called, nothing is written,
-	//     and the holder is returned as it is, whatever its state or policy
-	//     version. The nonce is not checked.
-	//  3. Read the counters and call Decide with holder, KeySeen and counters. Like
-	//     Effects it runs under locks and must not call the store.
-	//  4. Insert the row with version 0 and approval_round 1, point the slot at it
-	//     if ClaimSlot is set, and write the effects.
+	//     it is a replay: Decide and Effects are not called, nothing is written
+	//     (no sum changes, at most empty usage rows remain), and the holder is
+	//     returned as it is, whatever its state or policy version. The nonce is not
+	//     checked.
+	//  3. Read the counters, and the sums of Limits after the overdue holder has
+	//     released its own, and call Decide with holder, KeySeen, counters and
+	//     usage. Like Effects it runs under locks and must not call the store.
+	//  4. Insert the row with version 0 and approval_round 1. If ClaimSlot is set,
+	//     point the slot at it, add the amounts of Limits to reserved and store
+	//     Reserved(usage) in reservations, next to the counters. Otherwise nothing is
+	//     reserved and reservations has no limits. Write the effects.
+	//
+	// Usage rows stay locked until the end, so submissions that share a principal of
+	// a limit or of a counter take turns: each is told what the one before it did.
 	//
 	// Decide may choose APPROVED (needs PermitUntil after Now, which becomes
 	// expires_at), PENDING_APPROVAL (needs required routes and Intent.ExpiresAt
@@ -191,9 +217,13 @@ type StageInput struct {
 	// approval deadline. State and all lifecycle fields are ignored.
 	Intent   staging.Intent
 	Counters []staging.CounterSpec
-	Now      time.Time
-	Decide   func(staging.DecisionContext) (staging.InitialDecision, error)
-	Effects  EffectsFunc
+	// Limits is what the action reserves if it takes its slot, one entry for each
+	// limit of the tool, built by staging.Limit.Reservation at Now. Before is
+	// ignored. Names are unique.
+	Limits  []staging.LimitReservation
+	Now     time.Time
+	Decide  func(staging.DecisionContext) (staging.InitialDecision, error)
+	Effects EffectsFunc
 }
 
 type StageResult struct {
@@ -417,7 +447,7 @@ type Reviewer interface {
 	//
 	// Checked in this order: state, then hash, policy version and Round
 	// (ErrGrantMismatch), then Ref.Version, then RouteID (ErrInvalidRoute). If
-	// approval_rules demand distinct approvers, another grant of the round by the
+	// approval_rules or the input demand distinct approvers, another grant of the round by the
 	// same staging.SamePrincipal is ErrSameApprover. Rules that are stored but
 	// unreadable are staging.ErrUnreadableRules; no rules means none. A used token
 	// is ErrTokenReused, a route already granted in this round a conflict. No
@@ -457,9 +487,11 @@ type GrantInput struct {
 	TokenID      string
 	TokenHash    string
 	TokenExpires time.Time // must be after Now, else staging.ErrInvalidToken
-	PermitUntil  time.Time
-	Now          time.Time
-	Effects      EffectsFunc
+	// DistinctApprovers demands them even if the stored approval_rules do not.
+	DistinctApprovers bool
+	PermitUntil       time.Time
+	Now               time.Time
+	Effects           EffectsFunc
 }
 
 // ApproveResult tells whether every required route is now satisfied, in which
@@ -524,7 +556,8 @@ type ResolveInput struct {
 type Sweeper interface {
 	// ExpireOverdue moves PENDING_APPROVAL (APPROVAL_EXPIRED) and APPROVED
 	// (EXECUTION_WINDOW_EXPIRED) actions with expires_at not after Now to EXPIRED.
-	// It leaves RECHECKING to ReleaseExpiredLeases.
+	// It leaves RECHECKING to ReleaseExpiredLeases. Reservations are released, see
+	// Store.
 	ExpireOverdue(context.Context, SweepInput) ([]staging.Intent, error)
 
 	// ReleaseExpiredLeases acts on rows with lease_until not after Now. A row

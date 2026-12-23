@@ -209,7 +209,7 @@ func (b *Backend) applyLocked(req executor.HTTPRequestBody, ifMatch string, expi
 		body, err = b.applyRefundLocked(req, ifMatch)
 	case "settle_payee_balance":
 		body, err = b.applySettlementLocked(req, ifMatch)
-	case "execute_sql":
+	case "execute_sql", "run_sql":
 		body, err = b.applySQLLocked(req, ifMatch)
 	case "merge_pull_request", "merge_pr":
 		body, err = b.applyMergePRLocked(req, ifMatch)

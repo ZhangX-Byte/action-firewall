@@ -11,6 +11,12 @@ import (
 func TestStoreContract(t *testing.T) {
 	storetest.Run(t, func(t *testing.T) storetest.Harness {
 		db := mysql.NewMigratedDB(t)
-		return storetest.Harness{Store: mysql.New(db), PutV03: func(t *testing.T, it staging.Intent, holdsSlot bool) { mysql.PutV03(t, db, it, holdsSlot) }}
+		s := mysql.New(db)
+		s.Actions.DB = storetest.LockOrder(t, s.Actions.DB)
+		return storetest.Harness{Store: s, DropUsage: func(t *testing.T) {
+			if _, err := db.Exec("DELETE FROM usage_ledger"); err != nil {
+				t.Fatal(err)
+			}
+		}, PutV03: func(t *testing.T, it staging.Intent, holdsSlot bool) { mysql.PutV03(t, db, it, holdsSlot) }}
 	})
 }

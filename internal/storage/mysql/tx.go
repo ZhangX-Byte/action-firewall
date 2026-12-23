@@ -133,6 +133,48 @@ UPDATE idempotency_slots SET current_action_id = ?, generation = generation + 1,
 WHERE tenant_id = ? AND idempotency_key = ?`, actionID, now, tenantID, key)
 }
 
+const (
+	usageKeyIs = ` WHERE tenant_id = ? AND tool_name = ? AND limit_name = ? AND spec = ? AND principal = ? AND window_start = ?`
+
+	lockUsageQuery = `SELECT reserved, settled, updated_at FROM usage_ledger` + usageKeyIs + ` FOR UPDATE`
+
+	createUsageQuery = `INSERT INTO usage_ledger (tenant_id, tool_name, limit_name, spec, principal, window_start, updated_at)
+VALUES (?, ?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE tenant_id = tenant_id`
+
+	updateUsageQuery = `UPDATE usage_ledger SET reserved = ?, settled = ?, updated_at = ?` + usageKeyIs
+)
+
+func (t tx) LockUsage(ctx context.Context, k ports.UsageKey) (ports.Usage, bool, error) {
+	u := ports.Usage{UsageKey: k}
+	if !inASCII(k.ToolName, k.LimitName, k.Spec) {
+		return u, false, nil
+	}
+	err := t.QueryRowContext(ctx, lockUsageQuery, k.TenantID, k.ToolName, k.LimitName, k.Spec, k.Principal, k.WindowStart).Scan(&u.Reserved, &u.Settled, &u.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, false, nil
+	}
+	if err != nil {
+		return u, false, fmt.Errorf("lock usage row: %w", err)
+	}
+	return u, true, nil
+}
+
+func (t tx) CreateUsage(ctx context.Context, k ports.UsageKey, now time.Time) error {
+	if _, err := t.ExecContext(ctx, createUsageQuery, k.TenantID, k.ToolName, k.LimitName, k.Spec, k.Principal, k.WindowStart, now); err != nil {
+		return fmt.Errorf("create usage row: %w", err)
+	}
+	return nil
+}
+
+// UpdateUsage does not count rows: an amount of 0 may change nothing.
+func (t tx) UpdateUsage(ctx context.Context, u ports.Usage) error {
+	if _, err := t.ExecContext(ctx, updateUsageQuery, u.Reserved, u.Settled, u.UpdatedAt,
+		u.TenantID, u.ToolName, u.LimitName, u.Spec, u.Principal, u.WindowStart); err != nil {
+		return fmt.Errorf("update usage row: %w", err)
+	}
+	return nil
+}
+
 func (t tx) Intent(ctx context.Context, tenantID, actionID string, lock bool) (staging.Intent, error) {
 	return getIntent(ctx, t, tenantID, actionID, lock)
 }
@@ -153,9 +195,10 @@ ORDER BY next_run_at, tenant_id, action_id LIMIT ? FOR UPDATE SKIP LOCKED`
 WHERE state = ? AND (lease_until <= ? OR lease_until IS NULL AND updated_at <= ?)
 LIMIT ? FOR UPDATE SKIP LOCKED`
 
-	// The tenants of a chunk follow the first one.
+	// The tenants of a chunk follow the first one, then NOT or nothing.
 	overdueQuery = `SELECT ` + intentColumns + ` FROM action_intents FORCE INDEX (ix_intents_state)
 WHERE tenant_id IN (?%s) AND state IN ('APPROVED', 'PENDING_APPROVAL') AND expires_at <= ?
+  AND %s COALESCE(JSON_CONTAINS_PATH(reservations, 'one', '$.limits'), FALSE)
 LIMIT ? FOR UPDATE SKIP LOCKED`
 )
 
@@ -177,6 +220,10 @@ func (t tx) DueIntents(ctx context.Context, due lifecycle.Due, limit int) ([]sta
 	if err != nil {
 		return nil, err
 	}
+	which := "NOT"
+	if due.Reserved {
+		which = ""
+	}
 	var out []staging.Intent
 	for chunk := range slices.Chunk(tenants, sweepTenantChunk) {
 		args := make([]any, 0, len(chunk)+2)
@@ -184,7 +231,7 @@ func (t tx) DueIntents(ctx context.Context, due lifecycle.Due, limit int) ([]sta
 			args = append(args, id)
 		}
 		args = append(args, due.Now, limit-len(out))
-		more, err := t.lockIntents(ctx, fmt.Sprintf(overdueQuery, strings.Repeat(", ?", len(chunk)-1)), args...)
+		more, err := t.lockIntents(ctx, fmt.Sprintf(overdueQuery, strings.Repeat(", ?", len(chunk)-1), which), args...)
 		if err != nil {
 			return nil, err
 		}

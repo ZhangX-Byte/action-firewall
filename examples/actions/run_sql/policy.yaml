@@ -1,0 +1,27 @@
+tool:
+  name: run_sql
+  version: "1"
+policies:
+  - id: writes-are-allowed
+    require: [database_write_allowed]
+    reason_code: WRITES_DISABLED
+
+  # bound_columns are the columns that every changed row has to match by = or IN with
+  # plain values: id for "WHERE id = 42", nothing for "WHERE id = 42 OR 1 = 1".
+  - id: rows-are-named
+    condition: '"id" in inspect.bound_columns'
+    decision: allow
+    reason_code: ROWS_NAMED_BY_ID
+
+  - id: rows-are-not-named
+    condition: '!("id" in inspect.bound_columns)'
+    decision: approve
+    reason_code: ROWS_NOT_NAMED
+    approval_route: tech_lead
+
+  # approve is stricter than allow, so this also holds back a statement with an id.
+  - id: many-rows
+    condition: facts["row_estimate_available"] != true || facts["estimated_rows"] > 50
+    decision: approve
+    reason_code: MANY_ROWS
+    approval_route: tech_lead

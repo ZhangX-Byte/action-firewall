@@ -8,9 +8,14 @@ import (
 )
 
 func TestStoreContract(t *testing.T) {
-	storetest.Run(t, func(*testing.T) storetest.Harness {
+	storetest.Run(t, func(t *testing.T) storetest.Harness {
 		s := New()
-		return storetest.Harness{Store: s, PutV03: func(_ *testing.T, it staging.Intent, holdsSlot bool) {
+		s.Actions.DB = storetest.LockOrder(t, s.Actions.DB)
+		return storetest.Harness{Store: s, DropUsage: func(*testing.T) {
+			s.mu.Lock()
+			defer s.mu.Unlock()
+			clear(s.usage)
+		}, PutV03: func(_ *testing.T, it staging.Intent, holdsSlot bool) {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			it = cloneIntent(it)

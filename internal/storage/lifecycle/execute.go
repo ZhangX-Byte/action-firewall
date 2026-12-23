@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 	"unicode/utf8"
@@ -33,7 +34,7 @@ func (a Actions) ClaimIntent(ctx context.Context, in ports.ClaimIntentInput) (st
 	if err := asciiFields("WorkerID", in.WorkerID); err != nil {
 		return staging.Intent{}, err
 	}
-	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Approved}, now: in.Now, expires: true, fx: effects{fn: in.Effects},
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Approved}, now: in.Now, expires: true, holds: true, fx: effects{fn: in.Effects},
 		apply: func(s step) (staging.Intent, error) { return claim(s.before, in.WorkerID, in.Lease, s.now), nil }})
 }
 
@@ -73,7 +74,7 @@ func (a Actions) FinishRecheck(ctx context.Context, in ports.FinishRecheckInput)
 	if err := checkFacts(in.Facts); err != nil {
 		return staging.Intent{}, err
 	}
-	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Rechecking}, now: in.Now, fx: effects{fn: in.Effects},
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Rechecking}, now: in.Now, holds: holds(in.To, in.FailureClass), fx: effects{fn: in.Effects},
 		apply: func(s step) (staging.Intent, error) {
 			it := next(s.before, in.To, in.FailureClass, in.FailureReason, s.now)
 			record(&it, in.Facts, in.Evaluation)
@@ -104,7 +105,7 @@ func (a Actions) BeginExecution(ctx context.Context, in ports.BeginInput) (stagi
 	if !columns.ValidASCIIID(in.AttemptID) {
 		return staging.Intent{}, invalid("malformed attempt id")
 	}
-	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Rechecking}, now: in.Now, expires: true, slot: true,
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Rechecking}, now: in.Now, expires: true, slot: true, holds: true,
 		fx: effects{fn: in.Effects, rule: ports.StartsAttempt},
 		apply: func(s step) (staging.Intent, error) {
 			if s.holder != s.before.ActionID {
@@ -129,7 +130,7 @@ func (a Actions) SettleExecution(ctx context.Context, in ports.SettleInput) (sta
 	if err := in.Validate(); err != nil {
 		return staging.Intent{}, err
 	}
-	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Executing}, now: in.Now, fx: finish(in, false),
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Executing}, now: in.Now, holds: holds(in.To, in.FailureClass), fx: finish(in, false),
 		apply: func(s step) (staging.Intent, error) {
 			if s.before.ExecutionAttemptID != in.AttemptID {
 				return staging.Intent{}, ports.ErrConflict
@@ -149,8 +150,17 @@ func (a Actions) RecordLateResult(ctx context.Context, in ports.SettleInput) (st
 	var row staging.Intent
 	err := a.DB.InTx(ctx, func(tx Tx) error {
 		row = staging.Intent{}
-		it, err := tx.Intent(ctx, in.TenantID, in.ActionID, true)
+		l := &ledger{tx: tx, now: now}
+		it, err := tx.Intent(ctx, in.TenantID, in.ActionID, false)
 		if err != nil {
+			return err
+		}
+		if !holds(in.To, in.FailureClass) {
+			if err := l.lock(ctx, nil, ports.UsageKeysOf(it)); err != nil {
+				return err
+			}
+		}
+		if it, err = tx.Intent(ctx, in.TenantID, in.ActionID, true); err != nil {
 			return err
 		}
 		attempt, err := tx.Attempt(ctx, in.TenantID, in.AttemptID)
@@ -170,10 +180,10 @@ func (a Actions) RecordLateResult(ctx context.Context, in ports.SettleInput) (st
 			row, err = announce(ctx, tx, it, now, fx)
 			return err
 		}
-		it = next(it, in.To, in.FailureClass, in.FailureReason, now)
-		it.ManualResolveEvidenceRef = evidence
-		record(&it, ports.FactRecord{}, in.Result)
-		row, err = update(ctx, tx, it, now, fx)
+		after := next(it, in.To, in.FailureClass, in.FailureReason, now)
+		after.ManualResolveEvidenceRef = evidence
+		record(&after, ports.FactRecord{}, in.Result)
+		row, err = update(ctx, l, it, after, fx)
 		return err
 	})
 	return conflictOnly(row, err)
@@ -250,7 +260,7 @@ func (a Actions) DeferReconciliation(ctx context.Context, in ports.DeferInput) (
 	if err := in.Validate(); err != nil {
 		return staging.Intent{}, err
 	}
-	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Unknown}, now: in.Now,
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Unknown}, now: in.Now, holds: true,
 		fx: effects{fn: in.Effects, rule: ports.MayQueryAttempt},
 		apply: func(s step) (staging.Intent, error) {
 			it := next(s.before, staging.Unknown, s.before.FailureClass, s.before.FailureReason, s.now)
@@ -264,7 +274,42 @@ func (a Actions) ExpireOverdue(ctx context.Context, in ports.SweepInput) ([]stag
 		return nil, err
 	}
 	now := utc(in.Now)
-	return a.batch(ctx, Due{Kind: Overdue, Now: now}, in.Limit, in.Effects, func(it staging.Intent) staging.Intent { return expire(it, now) })
+	done, err := a.batch(ctx, Due{Kind: Overdue, Now: now}, in.Limit, in.Effects, func(it staging.Intent) staging.Intent { return expire(it, now) })
+	if len(done) == in.Limit {
+		return done, err
+	}
+	more, moreErr := a.expireReserved(ctx, now, in.Limit-len(done), in.Effects)
+	return append(done, more...), errors.Join(err, moreErr)
+}
+
+// expireReserved is for overdue actions with reservations. It finds them, lets go of
+// them, and changes each one in a transaction that locks the usage rows first. If
+// another sweeper has found the same ones, change notices that an action is not
+// waiting any more before it locks anything.
+func (a Actions) expireReserved(ctx context.Context, now time.Time, limit int, fn ports.EffectsFunc) ([]staging.Intent, error) {
+	var found []staging.Intent
+	if err := a.DB.InTx(ctx, func(tx Tx) (err error) {
+		found, err = tx.DueIntents(ctx, Due{Kind: Overdue, Now: now, Reserved: true}, limit)
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	var done []staging.Intent
+	var failed []error
+	for _, it := range found {
+		row, err := a.change(ctx, change{ref: ports.RefOf(it), from: []staging.State{staging.PendingApproval, staging.Approved}, now: now, expires: true,
+			fx: effects{fn: fn}, apply: func(step) (staging.Intent, error) { return staging.Intent{}, ports.ErrConflict }})
+		switch {
+		case errors.Is(err, ports.ErrExpired):
+			done = append(done, row)
+		case !errors.Is(err, ports.ErrConflict): // which means that it is not due any more
+			failed = append(failed, fmt.Errorf("%s/%s: %w", it.TenantID, it.ActionID, err))
+		}
+		if ctx.Err() != nil {
+			break
+		}
+	}
+	return done, errors.Join(failed...)
 }
 
 func (a Actions) ReleaseExpiredLeases(ctx context.Context, in ports.LeaseSweepInput) ([]staging.Intent, error) {

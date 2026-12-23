@@ -58,6 +58,18 @@ func stage(ctx context.Context, tx Tx, in ports.StageInput) (ports.StageResult, 
 	if err != nil {
 		return none, err
 	}
+	l := &ledger{tx: tx, now: now}
+	var held []ports.UsageKey
+	if holderID != "" { // which releases its reservations if it is overdue
+		holder, err := tx.Intent(ctx, it.TenantID, holderID, false)
+		if err != nil {
+			return none, fmt.Errorf("read the slot holder %s: %w", holderID, err)
+		}
+		held = ports.UsageKeysOf(holder)
+	}
+	if err := l.lock(ctx, in.UsageKeys(), held); err != nil {
+		return none, err
+	}
 	var dc staging.DecisionContext
 	var expired *staging.Intent
 	if holderID != "" {
@@ -66,7 +78,7 @@ func stage(ctx context.Context, tx Tx, in ports.StageInput) (ports.StageResult, 
 			return none, fmt.Errorf("lock the slot holder %s: %w", holderID, err)
 		}
 		if waiting(holder) && overdue(holder, now) {
-			if holder, err = update(ctx, tx, expire(holder, now), now, effects{fn: in.Effects}); err != nil {
+			if holder, err = update(ctx, l, holder, expire(holder, now), effects{fn: in.Effects}); err != nil {
 				return none, err
 			}
 			row := holder
@@ -80,6 +92,7 @@ func stage(ctx context.Context, tx Tx, in ports.StageInput) (ports.StageResult, 
 	if dc.Counters, err = tx.CountIntents(ctx, in.Counters, it.TenantID, it.ActorID, it.SubjectID, it.ToolName, now, ""); err != nil {
 		return none, err
 	}
+	dc.Usage = l.told(it, in.Limits)
 	d, err := in.Decide(dc)
 	if err != nil {
 		return none, err
@@ -87,7 +100,16 @@ func stage(ctx context.Context, tx Tx, in ports.StageInput) (ports.StageResult, 
 	if err := ports.CheckDecision(d, dc.KeySeen, it.ExpiresAt, now); err != nil {
 		return none, err
 	}
-	row, err := initialRow(it, d, dc.Counters, in)
+	seen := staging.Reservations{Counters: dc.Counters}
+	if d.ClaimSlot {
+		if seen.Limits, err = in.Reserved(dc.Usage); err != nil {
+			return none, err
+		}
+		if err := l.reserve(ctx, it, seen.Limits); err != nil {
+			return none, err
+		}
+	}
+	row, err := initialRow(it, d, seen, in)
 	if err != nil {
 		return none, err
 	}
@@ -107,7 +129,7 @@ func stage(ctx context.Context, tx Tx, in ports.StageInput) (ports.StageResult, 
 }
 
 // initialRow copies only what a submitter may set.
-func initialRow(it staging.Intent, d staging.InitialDecision, counters map[string]int64, in ports.StageInput) (staging.Intent, error) {
+func initialRow(it staging.Intent, d staging.InitialDecision, seen staging.Reservations, in ports.StageInput) (staging.Intent, error) {
 	now := utc(in.Now)
 	row := staging.Intent{
 		TenantID: it.TenantID, ActionID: it.ActionID, ActorID: it.ActorID, SubjectID: it.SubjectID, ToolName: it.ToolName,
@@ -121,9 +143,9 @@ func initialRow(it staging.Intent, d staging.InitialDecision, counters map[strin
 		row = permit(row, d.PermitUntil, now)
 		row.Version = 0
 	}
-	if len(counters) > 0 {
+	if len(seen.Counters)+len(seen.Limits) > 0 {
 		var err error
-		if row.Reservations, err = json.Marshal(staging.Reservations{Counters: counters}); err != nil {
+		if row.Reservations, err = json.Marshal(seen); err != nil {
 			return staging.Intent{}, err
 		}
 	}

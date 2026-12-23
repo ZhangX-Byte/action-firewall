@@ -30,9 +30,8 @@ type Effects struct {
 	// says whether it needs, allows or refuses one.
 	Attempt *AttemptChange
 
-	// Usage changes (v0.5) belong here. Usage rows are locked before the intent
-	// row, so a store has to take their keys from its input or from
-	// Intent.Reservations, not from this struct.
+	// There are no usage changes here: the store derives them from the old and the
+	// new state, see Store.
 }
 
 // EffectsFunc builds the effects of a change. It receives the row exactly as it

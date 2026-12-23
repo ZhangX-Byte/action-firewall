@@ -28,6 +28,9 @@ type Harness struct {
 	// attempt, version and times as given. ApprovalRules are stored unchecked,
 	// NULL when empty. The slot points to the action only if holdsSlot is set.
 	PutV03 func(t *testing.T, it staging.Intent, holdsSlot bool)
+	// DropUsage deletes every row of the usage ledger, like a cleanup that went too
+	// far.
+	DropUsage func(t *testing.T)
 }
 
 // Run executes the contract of ports.Store. open must return an empty
@@ -113,6 +116,7 @@ func Run(t *testing.T, open func(*testing.T) Harness) {
 			tc.run(fixture{T: t, s: h.Store, putV03: h.PutV03, ctx: t.Context(), now: baseTime})
 		})
 	}
+	runUsage(t, open)
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +159,9 @@ type fixture struct {
 	putV03 func(*testing.T, staging.Intent, bool)
 	ctx    context.Context
 	now    time.Time
+	// limits are asked for by every action that the fixture stages.
+	limits    []staging.LimitReservation
+	dropUsage func(*testing.T)
 }
 
 func (f fixture) at(d time.Duration) fixture { f.now = f.now.Add(d); return f }
@@ -213,6 +220,7 @@ func (f fixture) input(d staging.InitialDecision, edits ...func(*ports.StageInpu
 			IdempotencyKey: randomHex(f.T, 32), NonceHash: randomHex(f.T, 32), ActionHash: actionHash, PolicyVersion: policyVersion,
 			ActionPayload: json.RawMessage(`{"amount":1}`), ExpiresAt: f.now.Add(30 * time.Minute),
 		},
+		Limits:  f.limits,
 		Now:     f.now,
 		Decide:  func(staging.DecisionContext) (staging.InitialDecision, error) { return d, nil },
 		Effects: note,
@@ -1382,6 +1390,15 @@ func testDistinctApprovers(f fixture) {
 	if res := must(f.s.GrantApproval(f.ctx, again))(f.T); !res.FullyApproved {
 		f.Errorf("a second person = %+v", res)
 	}
+
+	// The tool may have become stricter since the action was stored.
+	it = must(f.s.GrantApproval(f.ctx, f.grantInput(ports.RefOf(f.stage(ask("ops", "finance"))), "ops", "Bob", note)))(f.T).Intent
+	again = f.grantInput(ports.RefOf(it), "finance", " bob ", note)
+	again.DistinctApprovers = true
+	if _, err := f.s.GrantApproval(f.ctx, again); !errors.Is(err, ports.ErrSameApprover) {
+		f.Errorf("the same person under a new rule = %v, want ErrSameApprover", err)
+	}
+	f.wantUnchanged("a refused grant", it)
 }
 
 func testRefusedGrantsKeepTheToken(f fixture) {

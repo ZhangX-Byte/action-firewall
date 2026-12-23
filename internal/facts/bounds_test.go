@@ -118,3 +118,39 @@ func TestFetchTurnsPanicsIntoErrors(t *testing.T) {
 		t.Errorf("snapshot = %+v, %v", snap, err)
 	}
 }
+
+// The error is stored in the audit log and shown to approvers, who must not learn the
+// endpoint: its path and query may be secrets.
+func TestErrorsDoNotNameTheEndpoint(t *testing.T) {
+	quit := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}))
+	defer quit.Close()
+	cut := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		_, _ = w.Write([]byte("{"))
+	}))
+	defer cut.Close()
+	gone := httptest.NewServer(http.NotFoundHandler())
+	gone.Close()
+	expired, cancel := context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	for name, tc := range map[string]struct {
+		ctx            context.Context
+		endpoint, want string
+	}{
+		"nobody listens":       {t.Context(), gone.URL, "fact provider cannot be reached"},
+		"connection closed":    {t.Context(), quit.URL, "fact provider cannot be reached"},
+		"answer cut off":       {t.Context(), cut.URL, "fact provider cannot be reached"},
+		"too late":             {expired, gone.URL, "fact provider did not answer in time"},
+		"an unusable endpoint": {t.Context(), "http://secret host", "fact provider cannot be reached"},
+	} {
+		p := HTTPProvider{Endpoint: tc.endpoint + "/hook/PATHSECRET?sig=QUERYSECRET", Token: "t"}
+		if _, err := p.Fetch(tc.ctx, Query{}); err == nil || err.Error() != tc.want {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

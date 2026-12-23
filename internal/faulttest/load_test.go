@@ -17,10 +17,11 @@ import (
 // Many clients at once, on two API processes and two workers.
 func TestConcurrentClients(t *testing.T) {
 	t.Parallel()
-	in := newInstall(t)
-	apis := []*process{in.serve("api", nil), in.serve("api", nil)}
-	in.serve("worker", nil)
-	in.serve("worker", nil)
+	in := newInstall(t, rules{})
+	link := newProxy(t, in.dsn) // which looks at the order of the locks
+	apis := []*process{in.serve("api", link), in.serve("api", link)}
+	in.serve("worker", link)
+	in.serve("worker", link)
 
 	t.Run("the same action 100 times", func(t *testing.T) {
 		const times = 100
@@ -146,10 +147,24 @@ func (in *install) arrives(order string) {
 	})
 }
 
-// 200 actions of every kind, while one of two workers is killed.
+// 200 actions of every kind, while one of two workers is killed. Installations without
+// a bundle go on as before.
 func TestMixedLoad(t *testing.T) {
 	t.Parallel()
-	in := newInstall(t)
+	for _, bundled := range []bool{true, false} {
+		t.Run(fmt.Sprintf("bundled=%v", bundled), func(t *testing.T) {
+			t.Parallel()
+			in := newInstall(t, rules{})
+			if !bundled {
+				in.useFiles()
+			}
+			in.mixedLoad()
+		})
+	}
+}
+
+func (in *install) mixedLoad() {
+	t := in.t
 	in.inbox.refuse = func(_ string, times int) bool { return times == 1 && rand.IntN(5) == 0 }
 	apis := []*process{in.serve("api", nil), in.serve("api", nil)}
 	victim := in.serve("worker", nil, "ACTION_FIREWALL_EXECUTOR_ID=victim")
@@ -234,20 +249,17 @@ func (in *install) mixed(t *testing.T, apis []*process, i int) (id string, want 
 			t.Errorf("submit %s again = %+v (%v)", order, again, err)
 		}
 	}
-	review := func(what, body string) (answer, error) {
-		return request(ctx, "POST", api.base+"/api/v1/intents/"+id+"/"+what, approverToken("fin_1"), "", body)
-	}
 	switch kind {
 	case 5:
 		a, err = approve(ctx, api, id, "fin_2", "finance")
 	case 6:
 		want = staging.Rejected
-		a, err = review("reject", `{"reason":"no"}`)
+		a, err = review(ctx, api, id, "reject")
 	case 7:
 		want = staging.Rejected
-		a, err = request(ctx, "POST", api.base+"/v2/actions/"+id+"/cancel", callerToken(r.by), "", "")
+		a, err = in.cancel(ctx, api, r, id)
 	case 8:
-		a, err = review("release-quarantine", `{"mode":"recheck","reason":"checked"}`)
+		a, err = review(ctx, api, id, "release-quarantine")
 	default:
 		return id, want
 	}

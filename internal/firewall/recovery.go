@@ -32,7 +32,7 @@ func (s *Service) Sweep(ctx context.Context) {
 			SweepInput: ports.SweepInput{Limit: sweepBatch, Now: now, Effects: j.effects(func(after staging.Intent) effect {
 				return s.abandoned(after, now)
 			})},
-			LegacyExecutionLease: s.executionTimeout + ports.ExecutionLeaseMargin,
+			LegacyExecutionLease: s.longestTimeout() + ports.ExecutionLeaseMargin,
 		})
 	})
 }

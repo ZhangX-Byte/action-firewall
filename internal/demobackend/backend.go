@@ -4,7 +4,7 @@
 //
 // It implements four synthetic demo tools across two isolated demo workspaces:
 //   - tenant_engineering:
-//   - execute_sql: shared staging/prod DB writes with authoritative row estimates
+//   - execute_sql (also as run_sql): shared staging/prod DB writes with authoritative row estimates
 //   - merge_pull_request: CI PR merge gate with authoritative check & diff facts
 //   - tenant_commerce:
 //   - refund_order: customer order refunds with ownership, return & version checks
@@ -41,6 +41,15 @@ type OrderRecord struct {
 	RefundedAmount int64  `json:"refunded_amount"`
 	ReturnReceived bool   `json:"return_received"`
 	Version        int    `json:"version"`
+}
+
+type refundArguments struct {
+	Amount   int64  `json:"amount"`
+	Currency string `json:"currency"`
+}
+
+func (o OrderRecord) refundable(args refundArguments) bool {
+	return o.RefundedAmount == 0 && args.Amount > 0 && args.Amount <= o.PaidAmount && args.Currency == o.Currency
 }
 
 // PayeeAccount represents one demo payee balance target (tenant_commerce).
@@ -217,7 +226,8 @@ func (b *Backend) AddOrder(id, ownerID string, paidAmount int64) {
 	b.orders[key(b.comTenant, id)] = OrderRecord{OwnerID: ownerID, Currency: "CNY", PaidAmount: paidAmount, ReturnReceived: true, Version: 1}
 }
 
-// Handler returns the HTTP mux exposing facts, execute, health, and demo control routes.
+// Handler returns the HTTP mux exposing facts (facts/v1 and facts/v2), execute, query,
+// health, and demo control routes.
 func (b *Backend) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -255,6 +265,13 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 			"paid_amount":     o.PaidAmount,
 			"refunded_amount": o.RefundedAmount,
 			"return_received": o.ReturnReceived,
+		}
+		if q.ActionHash != "" { // only facts/v2 sends arguments
+			var args refundArguments
+			if err := json.Unmarshal(q.Arguments, &args); err != nil {
+				return facts.Snapshot{}, err
+			}
+			all["amount_refundable"] = o.refundable(args)
 		}
 		srcVersion = fmt.Sprintf("orders-api-v%d", o.Version)
 		if b.bumpNow(q.Target.ID) {
@@ -349,14 +366,11 @@ func (b *Backend) applyRefundLocked(req executor.HTTPRequestBody, ifMatch string
 	if ifMatch != curVer {
 		return nil, fmt.Errorf("If-Match %q does not match %q", ifMatch, curVer)
 	}
-	var args struct {
-		Amount   int64  `json:"amount"`
-		Currency string `json:"currency"`
-	}
+	var args refundArguments
 	if err := json.Unmarshal(req.Arguments, &args); err != nil || args.Amount <= 0 {
 		return nil, errors.New("invalid refund arguments")
 	}
-	if o.RefundedAmount > 0 || args.Amount > o.PaidAmount || args.Currency != o.Currency {
+	if !o.refundable(args) {
 		return nil, errors.New("refund violates order state")
 	}
 	o.RefundedAmount = args.Amount

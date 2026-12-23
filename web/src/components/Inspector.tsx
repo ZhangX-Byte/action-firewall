@@ -7,6 +7,7 @@ import { fill, useI18n, type Messages } from '../i18n';
 import { explainFailure } from '../i18n/explain';
 import type { DemoRun, DemoStep, IntentSummary, Ledger } from '../types';
 import { ActionRecord, LiveState } from './ActionRecord';
+import { ActionChecks } from './Checks';
 import { NotificationPreviewCard } from './NotificationPreview';
 import { formatTime, StatusBadge } from './ui';
 
@@ -403,7 +404,7 @@ export function ActionInspector({ run }: { run: DemoRun }) {
           )}
         </li>
       </ol>
-      {own && <div className="mb-4"><ActionRecord detail={own} /></div>}
+      {own && <div className="mb-4 space-y-4"><ActionChecks detail={own} /><ActionRecord detail={own} /></div>}
       <details className="lab-raw" key={actionId || run.scenario}>
         <summary>{'{ }'} {I.inspectRawJson}</summary>
         {run.steps.map((s, i) => (

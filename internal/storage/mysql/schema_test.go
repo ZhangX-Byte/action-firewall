@@ -73,7 +73,7 @@ func TestMigrationsAreRepeatable(t *testing.T) {
 	if again := schemaOf(t, db); fmt.Sprint(first) != fmt.Sprint(again) {
 		t.Errorf("the second pass over all migrations changed the schema:\n%v\n%v", first, again)
 	}
-	for _, table := range []string{"execution_attempts", "audit_events", "outbox_events"} {
+	for _, table := range []string{"execution_attempts", "audit_events", "outbox_events", "usage_ledger"} {
 		if first[table] == "" {
 			t.Errorf("table %s is missing", table)
 		}
@@ -215,10 +215,15 @@ func TestReadyNeedsTheTablesOfThisVersion(t *testing.T) {
 	if err := store.Ready(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec("ALTER TABLE action_intents DROP COLUMN reconcile_count"); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Ready(t.Context()); err == nil {
-		t.Fatal("ready with an old schema")
+	for _, undo := range []string{"DROP TABLE usage_ledger", "ALTER TABLE action_intents DROP COLUMN reconcile_count"} {
+		if _, err := db.Exec(undo); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Ready(t.Context()); err == nil {
+			t.Fatalf("ready after %s", undo)
+		}
+		if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS usage_ledger (settled BIGINT)`); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

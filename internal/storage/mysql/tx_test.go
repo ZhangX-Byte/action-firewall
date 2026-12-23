@@ -335,6 +335,16 @@ func TestBatchesLockOnlyWhatTheyReturn(t *testing.T) {
 				}
 			}
 		}
+		if name == "ExpireOverdue" { // neither are those with reservations
+			for range rows {
+				in := limited(t, 1)
+				in.Decide = stageInput(t, testTime.Add(-time.Second), false).Decide
+				in.Intent.ExpiresAt = testTime.Add(time.Second)
+				if _, err := store.StageIntent(ctx, in); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
 		for range rows {
 			tc.rows(t)
 		}
@@ -405,7 +415,14 @@ func TestQueriesFollowAnIndex(t *testing.T) {
 		stageRow(t, store, true)
 		stageRow(t, store, false)
 	}
-	exec(t, db, `ANALYZE TABLE action_intents, audit_events, outbox_events`)
+	for i := range 30 {
+		in := limited(t, 1)
+		in.Limits[0].Principal = fmt.Sprintf("user/%d", i)
+		if _, err := store.StageIntent(t.Context(), in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(t, db, `ANALYZE TABLE action_intents, audit_events, outbox_events, usage_ledger`)
 	at := testTime
 	page := func(q audit.Query) (string, []any) {
 		where, args, err := auditFilter(q)
@@ -416,6 +433,7 @@ func TestQueriesFollowAnIndex(t *testing.T) {
 	}
 	searchQuery, searchArgs := page(audit.Query{TenantID: "tenant_a", ActorID: "alice"})
 	countQuery := `SELECT COUNT(*) FROM audit_events FORCE INDEX (ix_audit_time) WHERE tenant_id = ? AND actor_id = ?`
+	usageKey := []any{"tenant_a", "refund", "day_amount", "s1", "user/1", at.Truncate(24 * time.Hour)}
 	oneQuery, oneArgs := page(audit.Query{TenantID: "tenant_a", ActionID: "act_1"})
 	for _, tc := range []struct {
 		name  string
@@ -427,8 +445,11 @@ func TestQueriesFollowAnIndex(t *testing.T) {
 		{"claim", "range:ix_intents_next_run", false, claimableQuery, []any{at, at, 10}},
 		{"reconcile", "range:ix_intents_next_run", false, queryableQuery, []any{at, 10}},
 		{"leases", "range:ix_intents_lease", false, leaseExpiredQuery, []any{"EXECUTING", at, at, 10}},
-		{"overdue", "range:ix_intents_state", false, fmt.Sprintf(overdueQuery, ", ?"), []any{"tenant_a", "tenant_b", at, 10}},
+		{"overdue", "range:ix_intents_state", false, fmt.Sprintf(overdueQuery, ", ?", "NOT"), []any{"tenant_a", "tenant_b", at, 10}},
+		{"overdue with reservations", "range:ix_intents_state", false, fmt.Sprintf(overdueQuery, ", ?", ""), []any{"tenant_a", "tenant_b", at, 10}},
 		{"outbox", "range:ix_outbox_due", false, dueMessagesQuery, []any{at, 10}},
+		{"lock usage", "const:PRIMARY", false, lockUsageQuery, usageKey},
+		{"change usage", "range:PRIMARY", false, updateUsageQuery, append([]any{1, 0, at}, usageKey...)},
 		{"search", "ref:ix_audit_time", false, searchQuery, searchArgs},
 		{"count", "ref:ix_audit_time", false, countQuery, searchArgs[:2]},
 		{"search one action", "ref:PRIMARY", true, oneQuery, oneArgs},

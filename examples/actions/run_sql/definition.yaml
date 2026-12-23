@@ -1,0 +1,18 @@
+tool:
+  name: run_sql
+  version: "1"
+description: Change rows of the table orders with one UPDATE or DELETE statement.
+target_type: database
+arguments:
+  required: [sql]
+  properties:
+    sql: { type: string, max_length: 8192 }
+# The same statement runs once per database.
+idempotency:
+  key_arguments: [sql]
+  scope: target
+facts:
+  requested:
+    - database_write_allowed
+    - row_estimate_available
+    - estimated_rows

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"action-firewall/internal/audit"
@@ -82,6 +83,27 @@ func (t *tx) SetSlot(_ context.Context, tenantID, key, actionID string, _ time.T
 	return nil
 }
 
+func usageKey(k ports.UsageKey) string {
+	return strings.Join([]string{k.TenantID, k.ToolName, k.LimitName, k.Spec, k.Principal, k.WindowStart.Format(time.RFC3339Nano)}, "\x00")
+}
+
+func (t *tx) LockUsage(_ context.Context, key ports.UsageKey) (ports.Usage, bool, error) {
+	u, found := t.usage[usageKey(key)]
+	return u, found, nil
+}
+
+func (t *tx) CreateUsage(ctx context.Context, key ports.UsageKey, now time.Time) error {
+	if _, exists := t.usage[usageKey(key)]; exists {
+		return nil
+	}
+	return t.UpdateUsage(ctx, ports.Usage{UsageKey: key, UpdatedAt: now})
+}
+
+func (t *tx) UpdateUsage(_ context.Context, u ports.Usage) error {
+	put(t, t.usage, usageKey(u.UsageKey), u)
+	return nil
+}
+
 func (t *tx) Intent(_ context.Context, tenantID, actionID string, _ bool) (staging.Intent, error) {
 	it, ok := t.intents[pairKey(tenantID, actionID)]
 	if !ok {
@@ -98,7 +120,8 @@ func (t *tx) DueIntents(_ context.Context, due lifecycle.Due, limit int) ([]stag
 			return it.State == staging.Approved && it.ExpiresAt.After(due.Now) && (it.NextRunAt == nil || passed(it.NextRunAt))
 		},
 		lifecycle.Overdue: func(it staging.Intent) bool {
-			return (it.State == staging.PendingApproval || it.State == staging.Approved) && passed(&it.ExpiresAt)
+			return (it.State == staging.PendingApproval || it.State == staging.Approved) && passed(&it.ExpiresAt) &&
+				len(ports.UsageKeysOf(it)) > 0 == due.Reserved
 		},
 		lifecycle.LeaseExpired: func(it staging.Intent) bool {
 			switch {

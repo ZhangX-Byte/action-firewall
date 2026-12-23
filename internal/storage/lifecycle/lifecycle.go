@@ -38,6 +38,10 @@ type Tx interface {
 	LockSlot(ctx context.Context, tenantID, key string) (actionID string, err error)
 	SetSlot(ctx context.Context, tenantID, key, actionID string, now time.Time) error
 
+	LockUsage(ctx context.Context, key ports.UsageKey) (u ports.Usage, found bool, err error)
+	CreateUsage(ctx context.Context, key ports.UsageKey, now time.Time) error // nothing if it exists
+	UpdateUsage(ctx context.Context, u ports.Usage) error
+
 	Intent(ctx context.Context, tenantID, actionID string, lock bool) (staging.Intent, error) // or ports.ErrNotFound
 	// DueIntents locks up to limit rows and skips those locked by others.
 	DueIntents(ctx context.Context, due Due, limit int) ([]staging.Intent, error)
@@ -71,6 +75,9 @@ var ErrTaken = errors.New("id is already used")
 type Due struct {
 	Kind DueKind
 	Now  time.Time
+	// Reserved chooses, for Overdue, between the rows with and those without limits
+	// in their reservations.
+	Reserved bool
 	// LegacyRecheck and LegacyExecution are, for LeaseExpired, the latest
 	// updated_at of a row without a lease.
 	LegacyRecheck, LegacyExecution time.Time
@@ -167,12 +174,16 @@ type effects struct {
 	late    bool
 }
 
-// update stores the changed row together with its effects.
-func update(ctx context.Context, tx Tx, after staging.Intent, now time.Time, fx effects) (staging.Intent, error) {
-	if err := tx.UpdateIntent(ctx, after); err != nil {
+// update stores the changed row together with what the change does to the usage
+// ledger and with its effects.
+func update(ctx context.Context, l *ledger, before, after staging.Intent, fx effects) (staging.Intent, error) {
+	if err := l.move(ctx, before, after); err != nil {
 		return staging.Intent{}, err
 	}
-	return announce(ctx, tx, after, now, fx)
+	if err := l.tx.UpdateIntent(ctx, after); err != nil {
+		return staging.Intent{}, err
+	}
+	return announce(ctx, l.tx, after, l.now, fx)
 }
 
 // announce writes the effects of a change whose row is stored. It reads the row
@@ -264,6 +275,9 @@ type change struct {
 	fx      effects
 	expires bool // the overdue rule applies
 	slot    bool // lock the idempotency slot first
+	// holds means that the reservations stay as they are, unless the action is
+	// overdue. Then their rows, for which submissions wait, need no lock.
+	holds bool
 	// bound replaces the answer to a Ref with another hash or policy version.
 	bound func(staging.Intent) error
 	// apply returns the new row, or ports.ErrConflict to report the current one.
@@ -276,19 +290,28 @@ func (a Actions) change(ctx context.Context, c change) (staging.Intent, error) {
 	var expired bool
 	err := a.DB.InTx(ctx, func(tx Tx) error {
 		row, expired = staging.Intent{}, false
-		s := step{tx: tx, now: now}
+		s, l := step{tx: tx, now: now}, &ledger{tx: tx, now: now}
+		// The slot and the usage rows are locked before the action. Which ones they
+		// are never changes, so it may be read without a lock.
+		it, err := tx.Intent(ctx, c.ref.TenantID, c.ref.ActionID, false)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(c.from, it.State) {
+			row = it
+			return conflict(it)
+		}
 		if c.slot {
-			// The key never changes, so it may be read before the slot is locked.
-			it, err := tx.Intent(ctx, c.ref.TenantID, c.ref.ActionID, false)
-			if err != nil {
-				return err
-			}
 			if s.holder, err = tx.LockSlot(ctx, it.TenantID, it.IdempotencyKey); err != nil {
 				return err
 			}
 		}
-		it, err := tx.Intent(ctx, c.ref.TenantID, c.ref.ActionID, true)
-		if err != nil {
+		if !c.holds || c.expires && overdue(it, now) {
+			if err := l.lock(ctx, nil, ports.UsageKeysOf(it)); err != nil {
+				return err
+			}
+		}
+		if it, err = tx.Intent(ctx, c.ref.TenantID, c.ref.ActionID, true); err != nil {
 			return err
 		}
 		s.before = it
@@ -298,7 +321,7 @@ func (a Actions) change(ctx context.Context, c change) (staging.Intent, error) {
 		}
 		if c.expires && overdue(it, now) {
 			expired = true
-			row, err = update(ctx, tx, expire(it, now), now, effects{fn: c.fx.fn})
+			row, err = update(ctx, l, it, expire(it, now), effects{fn: c.fx.fn})
 			return err
 		}
 		if c.bound != nil {
@@ -318,7 +341,7 @@ func (a Actions) change(ctx context.Context, c change) (staging.Intent, error) {
 		if err != nil {
 			return err
 		}
-		row, err = update(ctx, tx, after, now, c.fx)
+		row, err = update(ctx, l, it, after, c.fx)
 		return err
 	})
 	if err == nil && expired {
@@ -336,7 +359,8 @@ func conflictOnly(row staging.Intent, err error) (staging.Intent, error) {
 	return row, err
 }
 
-// batch changes every row that is due. A row that fails is skipped.
+// batch changes every row that is due. A row that fails is skipped. The change must
+// not touch reservations: their rows come before the intents in the lock order.
 func (a Actions) batch(ctx context.Context, due Due, limit int, fn ports.EffectsFunc, change func(staging.Intent) staging.Intent) ([]staging.Intent, error) {
 	var done []staging.Intent
 	var failed []error
@@ -349,7 +373,7 @@ func (a Actions) batch(ctx context.Context, due Due, limit int, fn ports.Effects
 		for _, it := range rows {
 			var stored staging.Intent
 			rowErr, err := tx.Savepoint(ctx, func() (err error) {
-				stored, err = update(ctx, tx, change(it), due.Now, effects{fn: fn})
+				stored, err = update(ctx, &ledger{tx: tx, now: due.Now}, it, change(it), effects{fn: fn})
 				return err
 			})
 			if err != nil {

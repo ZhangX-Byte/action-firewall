@@ -25,6 +25,8 @@ type sqlToken struct {
 	upper string // identifier in upper case, or the single byte of sqlTokOther
 	depth int
 	name  bool // MySQL reads this identifier as a name even if it spells a keyword
+	start int  // of a word, a quoted name and an opening parenthesis
+	end   int
 }
 
 func (t sqlToken) isWord(word string) bool { return t.kind == sqlTokIdent && t.upper == word }
@@ -89,12 +91,98 @@ func SQLMultiStmt(sql string) bool {
 	return analyzeSQL(sql).multiStmt
 }
 
-func analyzeSQL(src string) sqlAnalysis {
-	if len(src) == 0 || len(src) > maxSQLBytes {
-		return sqlAnalysis{op: "UNKNOWN"}
+// SQLText is what the lexer alone knows about a text. A parser that builds a tree
+// must come to the same result (ADR 0001 section 10).
+type SQLText struct {
+	Readable bool // false for everything the lexer refuses to interpret
+	Multiple bool // more than one statement
+	// Statement is the verb, for CREATE, ALTER, DROP and TRUNCATE with its object:
+	// SELECT, CREATE_TABLE. It is that of the statement behind WITH or an opening
+	// parenthesis. Unlike SQLOp it makes no judgement about the statement.
+	Statement string
+	Depth     int // deepest nesting of parentheses
+	Calls     []SQLCall
+}
+
+// SQLCall is a name in front of a parenthesis, which may also be a table with its
+// columns.
+type SQLCall struct {
+	Name   string // in lower case
+	Quoted bool   // in backticks
+	Spaced bool   // a space or a comment follows the name
+}
+
+// ReadSQL reads a text of at most 16 KiB.
+func ReadSQL(src string) SQLText {
+	if !isSQLText(src) {
+		return SQLText{}
 	}
+	tokens, lexErr, multiple := lexSQL(src)
+	text := SQLText{Readable: !lexErr && len(tokens) > 0, Multiple: multiple}
+	if !text.Readable || multiple {
+		return text
+	}
+	text.Statement = sqlStatement(tokens)
+	for i, tok := range tokens {
+		text.Depth = max(text.Depth, tok.depth)
+		if tok.kind != sqlTokLParen || i == 0 || tokens[i-1].end == 0 {
+			continue
+		}
+		name := tokens[i-1]
+		call := SQLCall{Name: strings.ToLower(src[name.start:name.end]), Spaced: name.end != tok.start}
+		switch name.kind {
+		case sqlTokQuotedIdent:
+			call.Quoted = true
+			call.Name = strings.ReplaceAll(call.Name[1:len(call.Name)-1], "``", "`")
+		case sqlTokIdent:
+		default:
+			continue
+		}
+		text.Calls = append(text.Calls, call)
+	}
+	return text
+}
+
+func sqlStatement(tokens []sqlToken) string {
+	for len(tokens) > 0 && tokens[0].kind == sqlTokLParen {
+		tokens = tokens[1:]
+	}
+	if len(tokens) == 0 || tokens[0].kind != sqlTokIdent || tokens[0].name {
+		return ""
+	}
+	first := tokens[0]
+	switch first.upper {
+	case "WITH":
+		for _, tok := range tokens {
+			if tok.kind == sqlTokIdent && !tok.name && tok.depth == first.depth {
+				switch tok.upper {
+				case "SELECT", "INSERT", "REPLACE", "UPDATE", "DELETE", "TABLE", "VALUES":
+					return tok.upper
+				}
+			}
+		}
+		return ""
+	case "TRUNCATE":
+		return "TRUNCATE_TABLE"
+	case "CREATE", "ALTER", "DROP":
+		for _, tok := range tokens[1:] {
+			switch tok.upper {
+			case "TEMPORARY", "UNIQUE", "FULLTEXT", "SPATIAL":
+				continue
+			}
+			return first.upper + "_" + tok.upper
+		}
+	}
+	return first.upper
+}
+
+func isSQLText(src string) bool {
 	// MySQL ends a line comment at a NUL byte, so what follows is not a comment.
-	if strings.IndexByte(src, 0) >= 0 || !utf8.ValidString(src) {
+	return len(src) > 0 && len(src) <= maxSQLBytes && strings.IndexByte(src, 0) < 0 && utf8.ValidString(src)
+}
+
+func analyzeSQL(src string) sqlAnalysis {
+	if !isSQLText(src) {
 		return sqlAnalysis{op: "UNKNOWN"}
 	}
 	tokens, lexErr, multiStmt := lexSQL(src)
@@ -371,6 +459,7 @@ func lexSQL(src string) ([]sqlToken, bool, bool) {
 			if sawTopSemicolon {
 				multiStmt = true
 			}
+			start := i
 			i++
 			closed := false
 			for i < n {
@@ -389,7 +478,7 @@ func lexSQL(src string) ([]sqlToken, bool, bool) {
 				return tokens, true, multiStmt
 			}
 			sawStmtToken = true
-			tokens = append(tokens, sqlToken{kind: sqlTokQuotedIdent, depth: depth})
+			tokens = append(tokens, sqlToken{kind: sqlTokQuotedIdent, depth: depth, start: start, end: i})
 			continue
 		}
 
@@ -399,7 +488,7 @@ func lexSQL(src string) ([]sqlToken, bool, bool) {
 				multiStmt = true
 			}
 			sawStmtToken = true
-			tokens = append(tokens, sqlToken{kind: sqlTokLParen, depth: depth})
+			tokens = append(tokens, sqlToken{kind: sqlTokLParen, depth: depth, start: i, end: i + 1})
 			depth++
 			i++
 			continue
@@ -452,6 +541,8 @@ func lexSQL(src string) ([]sqlToken, bool, bool) {
 				upper: strings.ToUpper(src[start:i]),
 				depth: depth,
 				name:  gluedToName(src, start, i),
+				start: start,
+				end:   i,
 			})
 			continue
 		}

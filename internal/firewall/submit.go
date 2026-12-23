@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,6 +82,7 @@ type request struct {
 	env      envelope.ActionEnvelope
 	key      string
 	hash     string
+	args     map[string]any // normalized
 	payload  json.RawMessage
 	counters []staging.CounterSpec
 }
@@ -111,9 +113,13 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (Submission, err
 		return s.replay(ctx, holder, wait), nil
 	}
 
-	snap, factMap, factErr := s.fetchFacts(ctx, req.reg, req.env)
+	snap, factMap, factErr := s.fetchFacts(ctx, req.reg, req.env, req.hash)
 	// Taken after the facts, which may be slow: every deadline counts from here.
 	now := s.clock()
+	limits, err := reservations(req.reg, req.env, req.args, now)
+	if err != nil {
+		return Submission{}, err
+	}
 	var eval policy.Result
 	var seen staging.DecisionContext
 	var evalTime time.Duration
@@ -138,13 +144,14 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (Submission, err
 			ExpiresAt:         now.Add(s.approvalTTL(req.reg)),
 		},
 		Counters: req.counters,
+		Limits:   limits,
 		Now:      now,
 		Decide: func(dc staging.DecisionContext) (staging.InitialDecision, error) {
 			seen = dc
 			start := time.Now()
-			eval = req.reg.Engine.Evaluate(ctx, policy.EvaluationInput{
-				Envelope: req.env, Facts: factMap, Counters: dc.Counters, IdempotencyKeySeen: &dc.KeySeen,
-			})
+			eval = req.reg.restrict(req.reg.Engine.Evaluate(ctx, policy.EvaluationInput{
+				Envelope: req.env, Facts: factMap, Counters: dc.Counters, IdempotencyKeySeen: &dc.KeySeen, Usage: dc.Usage,
+			}))
 			if dc.KeySeen {
 				eval = denyDuplicate(eval)
 			}
@@ -167,6 +174,11 @@ func (s *Service) Submit(ctx context.Context, in SubmitRequest) (Submission, err
 			if factErr != nil {
 				details["fact_error"] = factErr.Error()
 			}
+			told := slices.Clone(limits)
+			for i := range told {
+				told[i].Before = seen.Usage[told[i].Name]
+			}
+			explain(details, req.reg, told, eval, after)
 			fx := effect{events: []audit.Event{withEvaluation(s.event(after, "action.evaluated", now, details), eval)}}
 			if after.State == staging.PendingApproval {
 				fx.messages = s.approvalMessage(after)
@@ -227,9 +239,9 @@ func (s *Service) validate(ctx context.Context, in SubmitRequest) (request, erro
 	if err := in.Binding.Validate(); err != nil {
 		return request{}, err
 	}
-	reg, ok := s.actions[in.Action.Tool.Name]
-	if !ok {
-		return request{}, fmt.Errorf("%w: %q", ErrUnknownTool, in.Action.Tool.Name)
+	reg, err := s.Authorize(ctx, in.Binding, in.Action.Tool.Name, in.ActionID)
+	if err != nil {
+		return request{}, err
 	}
 	def := reg.Engine.Definition()
 	in.Action.Tool.Version = cmp.Or(in.Action.Tool.Version, def.Tool.Version)
@@ -272,7 +284,10 @@ func (s *Service) validate(ctx context.Context, in SubmitRequest) (request, erro
 	if def.Idempotency.Scope == envelope.ScopeSubject && tc.Subject == nil {
 		return request{}, &InvalidActionError{Code: "subject_required", Err: errors.New("idempotency scope requires a trusted subject")}
 	}
-	req := request{reg: reg}
+	if _, err := reservations(reg, env, args, now); err != nil {
+		return request{}, err // before anybody is asked for facts
+	}
+	req := request{reg: reg, args: args}
 	if req.key, err = env.IdempotencyKey(s.idempotencySecret, def); err != nil {
 		return request{}, err
 	}
@@ -313,8 +328,9 @@ func (s *Service) initialDecision(reg ActionRegistration, eval policy.Result, no
 	return staging.InitialDecision{State: staging.Rejected, FailureReason: nonEmpty(eval.Reason, "DENIED"), ResultPayload: encoded}, nil
 }
 
-// rulesFor are the constraints of the reviews that follow an evaluation. waived
-// are the quarantine rules a reviewer has already lifted for this action.
+// rulesFor are the constraints of the reviews that follow an evaluation, which has been
+// through restrict. waived are the quarantine rules a reviewer has already lifted for
+// this action.
 func rulesFor(reg ActionRegistration, eval policy.Result, waived []string) *staging.ApprovalRules {
 	rules := &staging.ApprovalRules{Routes: map[string]staging.RouteRule{}, DistinctApprovers: reg.DistinctApprovers,
 		QuarantineRuleIDs: quarantineRuleIDs(eval, waived)}
@@ -403,9 +419,11 @@ func (s *Service) approvalTTL(reg ActionRegistration) time.Duration {
 }
 
 // fetchFacts asks the provider of the tool and checks the answer.
-func (s *Service) fetchFacts(ctx context.Context, reg ActionRegistration, env envelope.ActionEnvelope) (facts.Snapshot, map[string]any, error) {
+func (s *Service) fetchFacts(ctx context.Context, reg ActionRegistration, env envelope.ActionEnvelope, actionHash string) (facts.Snapshot, map[string]any, error) {
 	requested := reg.Engine.Definition().Facts.Requested
-	if len(requested) == 0 {
+	// Whatever the inspector refuses is denied without facts. The provider may run the
+	// text it gets, for example to count the rows that a statement would change.
+	if len(requested) == 0 || reg.Engine.RefusesArguments(env.Action.Arguments) {
 		return facts.Snapshot{}, map[string]any{}, nil
 	}
 	q := facts.Query{
@@ -413,13 +431,16 @@ func (s *Service) fetchFacts(ctx context.Context, reg ActionRegistration, env en
 		Target:         env.Action.Target,
 		RequestedFacts: append([]string(nil), requested...),
 		ActionID:       env.ActionID,
+		ActionHash:     actionHash,
+		Tool:           env.Action.Tool,
+		Arguments:      env.Action.Arguments,
 	}
 	snap, err := facts.Fetch(ctx, reg.Facts, q)
 	if err != nil {
 		return facts.Snapshot{}, nil, err
 	}
 	snap, err = facts.Verify(q, snap, s.clock(), facts.Rules{
-		MaxAge:     s.factMaxAge,
+		MaxAge:     s.factMaxAgeOf(reg),
 		MaxSkew:    5 * time.Second,
 		RequireAll: true,
 	})

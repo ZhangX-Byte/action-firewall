@@ -21,8 +21,9 @@ func detached(ctx context.Context, timeout time.Duration) (context.Context, cont
 }
 
 // ExecutionBudget is the longest time an execution may take from the downstream
-// call until its result is stored. Servers size their timeouts from it.
-func (s *Service) ExecutionBudget() time.Duration { return s.executionTimeout + writeBackTimeout }
+// call until its result is stored. Servers size their timeouts from it, so all tools
+// have to be registered before.
+func (s *Service) ExecutionBudget() time.Duration { return s.longestTimeout() + writeBackTimeout }
 
 // ProcessingBudget is the longest time from the claim of an action until its result
 // is stored. A worker that has to stop may need all of it.

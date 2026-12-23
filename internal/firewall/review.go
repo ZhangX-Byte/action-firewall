@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -119,7 +120,7 @@ func (s *Service) Approve(ctx context.Context, cb ApprovalCallback) (ports.Appro
 		}
 		// Checked before anything is stored: a refused self-approval must not burn a
 		// token that a teammate can still use.
-		if isRequester(current, cb.ApprovedBy) && selfApprovalForbidden(current, claims.RouteID) {
+		if isRequester(current, cb.ApprovedBy) && s.ownApprovalForbidden(current, claims.RouteID) {
 			res = ports.ApproveResult{Intent: current}
 			return current, ErrSelfApprovalForbidden
 		}
@@ -129,7 +130,7 @@ func (s *Service) Approve(ctx context.Context, cb ApprovalCallback) (ports.Appro
 		res, err = s.store.GrantApproval(ctx, ports.GrantInput{
 			Ref: ref, RouteID: claims.RouteID, Round: claims.Round, ApprovedBy: cb.ApprovedBy,
 			TokenID: claims.TokenID, TokenHash: staging.TokenHash(cb.Token), TokenExpires: claims.ExpiresAt,
-			PermitUntil: now.Add(s.executionWindow), Now: now,
+			PermitUntil: now.Add(s.executionWindow), Now: now, DistinctApprovers: s.actions[current.ToolName].DistinctApprovers,
 			Effects: j.effects(func(after staging.Intent) effect {
 				return effect{events: []audit.Event{fingerprint(s.reviewed(after, "approval.granted", cb.ApprovedBy, now, map[string]any{
 					"route_id": claims.RouteID, "round": max(claims.Round, 1), "fully_approved": after.State == staging.Approved,
@@ -360,7 +361,27 @@ func (s *Service) Cancel(ctx context.Context, b identity.Binding, actionID strin
 // ---------------------------------------------------------------------------
 // Four eyes
 
-// selfApprovalForbidden tells whether the requester may approve a route. Rows
+// ownApprovalForbidden tells whether the requester may not approve a route. The rules
+// that were stored with the action count and those of its bundle now, which the policy
+// version does not cover: the stricter one wins.
+func (s *Service) ownApprovalForbidden(it staging.Intent, routeID string) bool {
+	return s.actions[it.ToolName].forbidsOwnApproval() || selfApprovalForbidden(it, routeID)
+}
+
+// standing drops the grants that the approval settings of the tool would refuse now.
+func (r ActionRegistration) standing(it staging.Intent, grants []staging.ApprovalGrant) []staging.ApprovalGrant {
+	var out []staging.ApprovalGrant
+	for _, g := range grants {
+		own := r.forbidsOwnApproval() && isRequester(it, g.ApprovedBy)
+		again := r.DistinctApprovers && slices.ContainsFunc(out, func(o staging.ApprovalGrant) bool { return staging.SamePrincipal(o.ApprovedBy, g.ApprovedBy) })
+		if !own && !again {
+			out = append(out, g)
+		}
+	}
+	return out
+}
+
+// selfApprovalForbidden reads the rules that were stored with the action. Rows
 // before v0.4 have no rules, only the evaluation. Unreadable means forbidden.
 func selfApprovalForbidden(it staging.Intent, routeID string) bool {
 	if len(it.ApprovalRules) == 0 {

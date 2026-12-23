@@ -167,10 +167,38 @@ export interface Attempt {
 export type ManualAction =
   | 'approve' | 'reject' | 'release_quarantine' | 'close_quarantine' | 'resolve_unknown' | 'resolve_not_applied';
 
+// What an action did to one limit of its tool. Only tools with limits have it.
+export interface LimitUse {
+  name: string;
+  dimension: LimitDimension;
+  window: LimitWindow;
+  principal: string;
+  window_start: string;
+  amount: number;
+  // The sum of all earlier actions in the window, as the policy was told.
+  before: number;
+  state: 'held' | 'settled' | 'released';
+}
+
+// What a parser found in the SQL argument of an action.
+export interface Inspection {
+  statement: string;
+  has_where: boolean;
+  where_is_constant: boolean;
+  has_limit: boolean;
+  has_subquery: boolean;
+  locks_rows: boolean;
+  tables?: string[];
+  functions?: string[];
+  bound_columns?: string[];
+}
+
 export interface IntentDetailResponse {
   intent: IntentSummary;
   approval_grants: GrantView[];
   attempts?: Attempt[];
+  limits?: LimitUse[];
+  inspection?: Inspection;
   // What the signed-in reviewer may do right now.
   manual_actions?: ManualAction[];
 }
@@ -193,9 +221,37 @@ export interface RuleSummary {
   require?: string[];
 }
 
+export type LimitDimension = 'actor' | 'subject' | 'target' | 'tenant';
+export type LimitWindow = 'hour' | 'day';
+
+export interface LimitRule {
+  name: string;
+  dimension: LimitDimension;
+  window: LimitWindow;
+  // "arguments.<name>"; without it every action counts 1.
+  sum?: string;
+  timezone?: string;
+}
+
+export interface InspectSettings {
+  kind: string;
+  argument: string;
+  allow_statements: string[];
+  allow_tables?: string[];
+  allow_functions?: string[];
+}
+
 export interface ActivePolicy extends PolicyMeta {
   rules: RuleSummary[];
   yaml: string;
+  // Since v0.5, and only for a tool from an action bundle.
+  limits?: LimitRule[];
+  inspect?: InspectSettings;
+  // A bundle that is shared with other tenants only says how many callers it lists.
+  access?: { tenants: string[]; callers?: string[]; caller_count?: number };
+  approval?: { distinct_approvers: boolean; allow_self_approval: boolean };
+  facts_protocol?: string;
+  executor_protocol?: string;
 }
 
 export interface ReplayDiffEntry {

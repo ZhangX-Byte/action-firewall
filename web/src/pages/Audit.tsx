@@ -7,6 +7,7 @@ import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
 import { CopyHash, formatTime, StatusBadge } from '../components/ui';
 import { ActionRecord, LiveState, ReconcileNote, ResolutionNote, RunningNote } from '../components/ActionRecord';
+import { ActionChecks } from '../components/Checks';
 import { movesByItself, nextRefresh } from '../execution';
 import { explainFailure } from '../i18n/explain';
 import type { AuditEvent, IntentDetailResponse } from '../types';
@@ -43,6 +44,7 @@ function SingleAction({ actionId }: { actionId: string }) {
       <ResolutionNote detail={detail} />
       <RunningNote detail={detail} status={status} onRefresh={resume} />
       <ReconcileNote detail={detail} status={status} onRefresh={resume} />
+      <ActionChecks detail={detail} />
       <ActionRecord detail={detail} />
     </section>
   );

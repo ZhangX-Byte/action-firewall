@@ -86,14 +86,17 @@ type install struct {
 	store   *mysql.Store
 	backend *demobackend.Backend
 	inbox   *inbox
+	url     string // of the downstream
 	env     []string
+	config  []string         // the arguments that name the tool
+	most    map[string]int64 // no sum of a limit may exceed it; nil without a bundle
 }
 
 // newInstall skips the test without a database. settings are NAME=value pairs that
-// all processes get.
-func newInstall(t *testing.T, settings ...string) *install {
+// all processes get. The tool is a bundle unless useFiles changes that.
+func newInstall(t *testing.T, r rules, settings ...string) *install {
 	t.Helper()
-	in := &install{t: t, dsn: mysqltest.Database(t, migrations)}
+	in := &install{t: t, dsn: mysqltest.Database(t, migrations), most: map[string]int64{}}
 	var err error
 	if in.db, err = mysql.Open(t.Context(), in.dsn); err != nil {
 		t.Fatal(err)
@@ -105,6 +108,7 @@ func newInstall(t *testing.T, settings ...string) *install {
 	in.backend = demobackend.New(factToken, []byte(credentialSecret))
 	downstream := httptest.NewServer(in.backend.Handler())
 	t.Cleanup(downstream.Close)
+	in.url = downstream.URL
 	in.inbox = newInbox(t, []byte(webhookSecret))
 
 	callers, approvers := map[string]any{}, map[string]any{}
@@ -118,8 +122,6 @@ func newInstall(t *testing.T, settings ...string) *install {
 		"ACTION_FIREWALL_DEMO_MODE=false", "ACTION_FIREWALL_AUTO_MIGRATE=false", "ACTION_FIREWALL_NOTIFY_CHANNELS=",
 		"ACTION_FIREWALL_IDEMPOTENCY_SECRET="+rand.Text()+rand.Text(), "ACTION_FIREWALL_APPROVAL_SECRET="+rand.Text()+rand.Text(),
 		"ACTION_FIREWALL_CREDENTIAL_SECRET="+credentialSecret, "ACTION_FIREWALL_FACT_TOKEN="+factToken,
-		"ACTION_FIREWALL_FACT_ENDPOINT="+downstream.URL+"/facts", "ACTION_FIREWALL_EXEC_ENDPOINT="+downstream.URL+"/execute",
-		"ACTION_FIREWALL_QUERY_ENDPOINT="+downstream.URL+"/query", "ACTION_FIREWALL_VERIFIES_CREDENTIAL=true",
 		"ACTION_FIREWALL_APPROVAL_WEBHOOK_URL="+in.inbox.url, "ACTION_FIREWALL_RESULT_WEBHOOK_URL="+in.inbox.url,
 		"ACTION_FIREWALL_WEBHOOK_SECRET="+webhookSecret,
 		"ACTION_FIREWALL_CALLER_TOKENS="+toJSON(callers), "ACTION_FIREWALL_APPROVER_TOKENS="+toJSON(approvers),
@@ -127,6 +129,7 @@ func newInstall(t *testing.T, settings ...string) *install {
 		"ACTION_FIREWALL_WORKER_POLL=100ms", "ACTION_FIREWALL_SWEEP_INTERVAL=500ms", "ACTION_FIREWALL_SYNC_WAIT=20s",
 	)
 	in.env = append(in.env, settings...)
+	in.deploy(r)
 	return in
 }
 
@@ -138,7 +141,7 @@ func toJSON(v any) string {
 	return string(raw)
 }
 
-const callerCount = 4
+const callerCount = 30
 
 func caller(i int) string            { return fmt.Sprintf("user_%d", i) }
 func callerToken(i int) string       { return fmt.Sprintf("caller-token-0123456789-%d", i) }
@@ -202,8 +205,8 @@ func (in *install) serve(role string, through *proxy, settings ...string) *proce
 		dsn = through.dsn(in.t, dsn)
 	}
 	env := append(append(in.env[:len(in.env):len(in.env)], "ACTION_FIREWALL_MYSQL_DSN="+dsn), settings...)
-	p := launch(in.t, role, env, "serve", "-role", role, "-addr", "127.0.0.1:0", "-audit", "off",
-		"-definition", root+"/examples/refund-demo/action-definition.yaml", "-policy", "testdata/policy.yaml")
+	args := append([]string{"serve", "-role", role, "-addr", "127.0.0.1:0", "-audit", "off"}, in.config...)
+	p := launch(in.t, role, env, args...)
 	eventually(in.t, 20*time.Second, role+" is ready", func() error {
 		_, rest, ok := strings.Cut(p.logs.String(), "listening on ")
 		address, _, complete := strings.Cut(rest, " ")
@@ -321,6 +324,19 @@ func (r refund) mustSubmit(t *testing.T, api *process, wait, status int) answer 
 
 func approve(ctx context.Context, api *process, id, approver, route string) (answer, error) {
 	return request(ctx, "POST", api.base+"/api/v1/intents/"+id+"/approve", approverToken(approver), "", fmt.Sprintf(`{"route_id":%q}`, route))
+}
+
+func (in *install) cancel(ctx context.Context, api *process, r refund, id string) (answer, error) {
+	return request(ctx, "POST", api.base+"/v2/actions/"+id+"/cancel", callerToken(r.by), "", "")
+}
+
+// review is a decision of a person of the finance route: reject or release-quarantine.
+func review(ctx context.Context, api *process, id, what string) (answer, error) {
+	body := `{"reason":"checked"}`
+	if what == "release-quarantine" {
+		body = `{"mode":"recheck","reason":"checked"}`
+	}
+	return request(ctx, "POST", api.base+"/api/v1/intents/"+id+"/"+what, approverToken("fin_1"), "", body)
 }
 
 // ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ import { credentialLiveUntil, currentGrants, GIVE_UP_AFTER, isFinal, isRunning, 
 import { fill, useI18n } from '../i18n';
 import { explainError, explainFailure } from '../i18n/explain';
 import { ActionRecord, LiveState, ReconcileNote, ResolutionNote, RunningNote } from '../components/ActionRecord';
+import { ActionChecks } from '../components/Checks';
 import { CopyHash, formatMoney, formatTime, StatusBadge } from '../components/ui';
 import type { IntentDetailResponse, IntentSummary, ManualAction, PolicyResult, ResolveOutcome, StatsResponse } from '../types';
 import { usePolling } from '../usePolling';
@@ -531,6 +532,8 @@ export function Inbox() {
                   </div>
                 </div>}
               </div>
+
+              <ActionChecks detail={detail!} className="p-5" />
 
               {/* Multi-route approval progress */}
               {intent.required_routes.length > 0 && (

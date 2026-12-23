@@ -29,6 +29,11 @@ x-gateway-environment: &gateway-environment
   ACTION_FIREWALL_CALLER_TOKENS: ${ACTION_FIREWALL_CALLER_TOKENS:-}
   ACTION_FIREWALL_APPROVER_TOKENS: ${ACTION_FIREWALL_APPROVER_TOKENS:-}
   ACTION_FIREWALL_ALLOWED_ORIGIN: ${ACTION_FIREWALL_ALLOWED_ORIGIN:-}
+  # Set it to a directory on this host; the volume below brings it into the containers.
+  # Without it the two files are used. A token variable that a bundle names has to be
+  # added to this list, and its endpoints are those that a container can reach: the
+  # examples need http://demo-backend:8090.
+  ACTION_FIREWALL_ACTIONS_DIR: ${ACTION_FIREWALL_ACTIONS_DIR:+/app/actions}
   ACTION_FIREWALL_POLICY_PATH: ${ACTION_FIREWALL_POLICY_PATH:-policies/refund.yaml}
   ACTION_FIREWALL_DEFINITION_PATH: ${ACTION_FIREWALL_DEFINITION_PATH:-examples/refund-demo/action-definition.yaml}
 
@@ -45,6 +50,10 @@ x-gateway: &gateway
       condition: service_healthy
   volumes:
     - audit_data:/app/data
+    - type: bind
+      source: ${ACTION_FIREWALL_ACTIONS_DIR:-./examples/actions}
+      target: /app/actions
+      read_only: true
   healthcheck:
     test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
     interval: 5s

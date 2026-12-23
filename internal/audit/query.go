@@ -143,6 +143,16 @@ func NewJSONLExporter(w io.Writer) *Exporter {
 	return &Exporter{write: func(ev Event) error { return enc.Encode(ev) }, flush: out.Flush}
 }
 
+// plainCell keeps a spreadsheet from running a value as a formula: a caller chooses
+// some of them, such as the name of a target or an actor. The apostrophe is the usual
+// mark for text. JSONL exports have the values unchanged.
+func plainCell(value string) string {
+	if value != "" && strings.ContainsRune("=+-@\t\r", rune(value[0])) {
+		return "'" + value
+	}
+	return value
+}
+
 // NewCSVExporter writes CSV suitable for audit workpapers, starting with a header.
 func NewCSVExporter(w io.Writer) *Exporter {
 	cw := csv.NewWriter(w)
@@ -154,13 +164,17 @@ func NewCSVExporter(w io.Writer) *Exporter {
 	})
 	return &Exporter{
 		write: func(ev Event) error {
-			return cw.Write([]string{
+			cells := []string{
 				ev.OccurredAt.UTC().Format("2006-01-02T15:04:05.999999Z07:00"),
 				ev.EventType, ev.TenantID, ev.ActionID, ev.ActorID, ev.SubjectID,
 				ev.AgentID, ev.TraceID, ev.Tool, ev.State, ev.Decision, ev.Reason,
 				strings.Join(ev.MatchedRules, ","), ev.TokenID, ev.TokenHash,
 				ev.PolicyVersion, ev.ActionHash, ev.FactHash, ev.EventHash,
-			})
+			}
+			for i, cell := range cells {
+				cells[i] = plainCell(cell)
+			}
+			return cw.Write(cells)
 		},
 		flush: func() error { cw.Flush(); return cw.Error() },
 	}

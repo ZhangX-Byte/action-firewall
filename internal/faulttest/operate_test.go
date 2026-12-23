@@ -35,7 +35,7 @@ func TestConcurrentMigration(t *testing.T) {
 				link := newProxy(t, dsn)
 				f := link.add(fault{at: "CREATE TABLE IF NOT EXISTS outbox_events", freeze: true})
 				first := migrate(link.dsn(t, dsn))
-				happens(t, "the last migration", f.hit)
+				happens(t, "the last statement of migration 005", f.hit)
 				running = append(running, migrate(dsn), migrate(dsn))
 				time.Sleep(200 * time.Millisecond) // they wait for the lock now, or will soon
 				first.kill()
@@ -64,8 +64,8 @@ func TestConcurrentMigration(t *testing.T) {
 			for _, f := range files {
 				want = append(want, f.Name())
 			}
-			if killed { // the first ones were recorded before the last one began
-				want = want[len(want)-1:]
+			if killed { // the ones before 005 were recorded already
+				want = want[slices.Index(want, "005_reliable_execution_mysql.sql"):]
 			}
 			if slices.Sort(applied); !slices.Equal(applied, want) {
 				t.Errorf("applied %v, want each of %v once", applied, want)
@@ -86,7 +86,7 @@ func TestConcurrentMigration(t *testing.T) {
 // one. The next worker does the rest.
 func TestGracefulStop(t *testing.T) {
 	t.Parallel()
-	in := newInstall(t, "ACTION_FIREWALL_EXECUTION_TIMEOUT=20s", "ACTION_FIREWALL_CREDENTIAL_TTL=40s")
+	in := newInstall(t, rules{}, "ACTION_FIREWALL_EXECUTION_TIMEOUT=20s", "ACTION_FIREWALL_CREDENTIAL_TTL=40s")
 	api := in.serve("api", nil)
 	hold := make(chan struct{})
 	in.backend.SetFault("order_running", demobackend.Fault{Hold: hold})
@@ -133,7 +133,7 @@ func TestGracefulStop(t *testing.T) {
 // message has to come again. This one runs everything in one process.
 func TestDeliveryAfterACrash(t *testing.T) {
 	t.Parallel()
-	in := newInstall(t)
+	in := newInstall(t, rules{})
 	got, hold := make(chan string, 1), make(chan struct{})
 	in.inbox.block = func(id string) <-chan struct{} {
 		select {

@@ -78,8 +78,8 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 // Ready reports whether the database answers and has the tables of this version.
 // It reads no rows.
 func (s *Store) Ready(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT i.reconcile_count, g.round, s.key_id, e.format_version, a.last_query_result, o.dead_at
-FROM action_intents i, approval_grants g, idempotency_slots s, audit_events e, execution_attempts a, outbox_events o LIMIT 0`)
+	rows, err := s.db.QueryContext(ctx, `SELECT i.reconcile_count, g.round, s.key_id, e.format_version, a.last_query_result, o.dead_at, u.settled
+FROM action_intents i, approval_grants g, idempotency_slots s, audit_events e, execution_attempts a, outbox_events o, usage_ledger u LIMIT 0`)
 	if err != nil {
 		return fmt.Errorf("check schema: %w", err)
 	}

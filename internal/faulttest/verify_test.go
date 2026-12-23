@@ -18,6 +18,7 @@ func (in *install) verify() {
 	in.t.Helper()
 	intents := in.allIntents()
 	in.verifyEffects(intents)
+	in.verifyLedger(intents)
 	in.verifyDeadlines()
 	for _, it := range intents {
 		in.verifyChain(it)
@@ -198,7 +199,8 @@ func (in *install) verifyMessages(intents []staging.Intent) {
 		in.t.Fatal(err)
 	}
 	for _, it := range intents {
-		if refused := it.State == staging.Rejected && it.Version == 0; !refused && it.State != staging.PendingApproval && !announced[it.ActionID+string(it.State)] {
+		// The caller of a submission is told at once if it is refused or quarantined.
+		if stopped := it.Version == 0 && (it.State == staging.Rejected || it.State == staging.Quarantined); !stopped && it.State != staging.PendingApproval && !announced[it.ActionID+string(it.State)] {
 			in.t.Errorf("nobody was told that %s is %s", it.ActionID, it.State)
 		}
 	}

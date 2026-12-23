@@ -27,7 +27,7 @@ target_type: database
 arguments:
   required: [amount]
   properties:
-    amount: {type: integer, minimum: 1}
+    amount: {type: integer, minimum: 1, maximum: 1000000}
 idempotency:
   key_arguments: [amount]
 facts:

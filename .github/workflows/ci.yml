@@ -61,6 +61,8 @@ jobs:
             echo "Applying $file"
             mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < "$file"
           done
+          # Packages are tested side by side, each with several pools of connections.
+          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password -e "SET GLOBAL max_connections = 400"
 
       - name: Check gofmt and go vet
         run: |
@@ -69,6 +71,9 @@ jobs:
 
       - name: Build the browser demo
         run: GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -o /dev/null ./cmd/action-firewall
+
+      - name: Check the example bundles
+        run: go run ./cmd/action-firewall bundle check examples/actions
 
       - name: Run full race tests against MySQL 8.4
         env:
@@ -96,7 +101,12 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Validate docker-compose.yml
-        run: docker compose --env-file .env.example config --quiet
+        run: |
+          docker compose --env-file .env.example config --quiet
+          ACTION_FIREWALL_ACTIONS_DIR=examples/actions docker compose --env-file .env.example config |
+            grep -q 'ACTION_FIREWALL_ACTIONS_DIR: /app/actions'
 
       - name: Build Docker image
-        run: docker build -t action-firewall:ci .
+        run: |
+          docker build -t action-firewall:ci .
+          docker run --rm action-firewall:ci bundle check examples/actions

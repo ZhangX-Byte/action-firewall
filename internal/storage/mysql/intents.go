@@ -135,6 +135,39 @@ func (s *Store) CountIntents(ctx context.Context, specs []staging.CounterSpec, t
 	return countIntents(ctx, s.db, specs, tenantID, actorID, subjectID, tool, now(ts), excludeActionID)
 }
 
+func (s *Store) ListUsage(ctx context.Context, f ports.UsageFilter) ([]ports.Usage, error) {
+	if err := f.Validate(); err != nil {
+		return nil, err
+	}
+	if !inASCII(f.ToolName, f.LimitName) {
+		return nil, nil
+	}
+	where, args := "tenant_id = ?", []any{f.TenantID}
+	for _, c := range [][2]string{{"tool_name", f.ToolName}, {"limit_name", f.LimitName}, {"principal", f.Principal}} {
+		if c[1] != "" {
+			where, args = where+" AND "+c[0]+" = ?", append(args, c[1])
+		}
+	}
+	if f.LimitName == "" {
+		where, args = where+" AND limit_name <> ?", append(args, ports.SubmissionsLimit)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT tenant_id, tool_name, limit_name, spec, principal, window_start, reserved, settled, updated_at
+FROM usage_ledger WHERE `+where+` ORDER BY window_start DESC, tool_name, limit_name, spec, principal LIMIT ?`, append(args, f.Limit)...)
+	if err != nil {
+		return nil, fmt.Errorf("list usage: %w", err)
+	}
+	defer rows.Close()
+	var out []ports.Usage
+	for rows.Next() {
+		var u ports.Usage
+		if err := rows.Scan(&u.TenantID, &u.ToolName, &u.LimitName, &u.Spec, &u.Principal, &u.WindowStart, &u.Reserved, &u.Settled, &u.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("list usage: %w", err)
+		}
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
 // SlotHolder returns the current holder of an idempotency slot and whether it
 // blocks execution for an intent other than selfActionID.
 func (s *Store) SlotHolder(ctx context.Context, tenantID, key, selfActionID string) (*staging.Intent, bool, error) {

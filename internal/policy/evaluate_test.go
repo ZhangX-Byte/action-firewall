@@ -8,6 +8,9 @@ import (
 	"time"
 
 	"action-firewall/internal/envelope"
+
+	"cel.dev/cel-go/common/types"
+	"cel.dev/cel-go/common/types/ref"
 )
 
 func genericDef() envelope.ActionDefinition {
@@ -101,6 +104,39 @@ func TestConflictPriorityEvaluatesAllRulesWithoutShortCircuit(t *testing.T) {
 		if !slices.Contains(res.Matched, want) {
 			t.Fatalf("matched rules %v missing %q", res.Matched, want)
 		}
+	}
+}
+
+// slowText stands for a process that is stopped in the middle of an evaluation, as a
+// container is that has used up its share of the CPU.
+type slowText struct {
+	types.String
+	pause time.Duration
+}
+
+func (s slowText) Equal(other ref.Val) ref.Val {
+	time.Sleep(s.pause)
+	return s.String.Equal(other)
+}
+
+func TestAPauseIsNoReasonToDeny(t *testing.T) {
+	engine, err := Compile([]byte(`
+tool: {name: adjust_budget, version: "1"}
+policies:
+  - {id: own, condition: 'facts["owner_id"] == context.actor.id', decision: allow, reason_code: OWN}
+`), genericDef())
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := sampleInput("actor_1", "actor_1", true, 100, 0, false)
+	in.Facts["owner_id"] = slowText{"actor_1", 100 * time.Millisecond}
+	if res := engine.Evaluate(context.Background(), in); res.Decision != Allow {
+		t.Errorf("a pause of 100ms gave %s %s", res.Decision, res.Reason)
+	}
+	ended, cancel := context.WithCancel(context.Background())
+	cancel()
+	if res := engine.Evaluate(ended, in); res.Decision != Deny || res.Reason != "EVALUATION_TIMEOUT" {
+		t.Errorf("without time: %s %s", res.Decision, res.Reason)
 	}
 }
 

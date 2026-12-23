@@ -180,7 +180,7 @@ export function LangToggle() {
       className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-border bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
       title={t.common.languageToggleAria}
     >
-      <Globe className="h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
+      <Globe className="hidden min-[480px]:block h-3.5 w-3.5 text-slate-400 shrink-0" aria-hidden="true" />
       <select
         aria-label={t.common.languageToggleAria}
         value={lang}

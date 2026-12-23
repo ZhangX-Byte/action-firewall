@@ -24,6 +24,7 @@ type proxy struct {
 
 	mu     sync.Mutex
 	faults []*fault
+	wrong  []string // breaches of the lock order
 	conns  map[net.Conn]bool
 }
 
@@ -68,6 +69,9 @@ func newProxy(t *testing.T, dsn string) *proxy {
 		_ = ln.Close()
 		p.cutAll()
 		p.all.Wait()
+		for _, statement := range p.wrong {
+			t.Errorf("locked after an action, against the lock order: %s", statement)
+		}
 	})
 	return p
 }
@@ -101,7 +105,11 @@ func (p *proxy) take(command, sent []byte) *fault {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	for i, f := range p.faults {
-		if bytes.Contains(command, []byte(f.at)) && !slices.ContainsFunc(f.sent, func(s string) bool { return !bytes.Contains(sent, []byte(s)) }) {
+		at := bytes.Contains(command, []byte(f.at))
+		if f.at == "COMMIT" { // not READ COMMITTED
+			at = string(command[1:]) == f.at
+		}
+		if at && !slices.ContainsFunc(f.sent, func(s string) bool { return !bytes.Contains(sent, []byte(s)) }) {
 			p.faults = slices.Delete(p.faults, i, i+1)
 			return f
 		}
@@ -172,6 +180,7 @@ func (p *proxy) serve(client net.Conn) {
 	}()
 
 	var sent []byte // by the current transaction
+	var ordered lockOrder
 	for {
 		packet, err := readPacket(client)
 		if err != nil {
@@ -183,7 +192,12 @@ func (p *proxy) serve(client net.Conn) {
 		command := packet[4:]
 		if packet[3] == 0 { // the packets of the login have other numbers
 			if strings.HasSuffix(string(command), "START TRANSACTION") {
-				sent = nil
+				sent, ordered = nil, lockOrder{}
+			}
+			if ordered.breaks(command) {
+				p.mu.Lock()
+				p.wrong = append(p.wrong, string(command[1:]))
+				p.mu.Unlock()
 			}
 			sent = append(append(sent, command...), '\n')
 			if f := p.take(command, sent); f != nil {
@@ -204,6 +218,23 @@ func (p *proxy) serve(client net.Conn) {
 			return
 		}
 	}
+}
+
+// lockOrder follows one transaction. A row of the ledger, or a slot, that is locked
+// after an action (ADR 0001 section 6) only leads to transactions that MySQL has to
+// repeat, so nothing else would tell.
+type lockOrder struct{ action bool }
+
+func (l *lockOrder) breaks(command []byte) bool {
+	const query, prepare = 0x03, 0x16
+	if len(command) == 0 || command[0] != query && command[0] != prepare || !bytes.Contains(command, []byte("FOR UPDATE")) {
+		return false
+	}
+	if bytes.Contains(command, []byte("FROM action_intents")) {
+		l.action = true
+		return false
+	}
+	return l.action && (bytes.Contains(command, []byte("FROM usage_ledger")) || bytes.Contains(command, []byte("FROM idempotency_slots")))
 }
 
 func readPacket(r io.Reader) ([]byte, error) {

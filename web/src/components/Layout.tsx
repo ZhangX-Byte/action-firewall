@@ -57,17 +57,18 @@ export function Layout() {
   return (
     <div className="min-h-screen flex flex-col bg-canvas">
       <header className="sticky top-0 z-30 border-b border-border bg-white/95 backdrop-blur">
-        <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-2.5 px-4 sm:px-6">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="flex items-center gap-2 shrink-0">
+        {/* What does not fit into one row goes to a second one. */}
+        <div className="mx-auto flex min-h-14 max-w-[1440px] flex-wrap items-center justify-between gap-x-2.5 gap-y-2 px-4 py-2 sm:px-6">
+          <div className="flex items-center gap-3 min-w-0 max-w-full">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-slate-900 text-white shrink-0">
                 <ShieldCheck className="h-4 w-4" />
               </div>
-              <span className="hidden min-[370px]:inline whitespace-nowrap text-sm font-semibold tracking-tight text-slate-900">
+              <span className="whitespace-nowrap text-sm font-semibold tracking-tight text-slate-900">
                 {t.common.brand}
               </span>
               <span className="hidden md:inline whitespace-nowrap rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                v{meta?.version || '0.4.0'}
+                v{meta?.version || '0.5.0'}
               </span>
               {meta?.shadow_mode && (
                 <span
@@ -109,7 +110,7 @@ export function Layout() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex min-w-0 max-w-full items-center gap-2">
             {meta?.demo_mode && meta.demo_workspaces && meta.demo_workspaces.length > 1 && activeWorkspace && (
               <div ref={wsMenuRef} className="relative shrink-0">
                 <button
@@ -117,20 +118,20 @@ export function Layout() {
                   disabled={loading}
                   aria-haspopup="listbox"
                   aria-expanded={wsOpen}
-                  aria-label={t.common.switchWorkspaceAria}
+                  aria-label={`${t.common.switchWorkspaceAria}: ${workspaceShort(activeWorkspace.id, activeWorkspace.label)}`}
                   title={`${workspaceFull(activeWorkspace.id, activeWorkspace.label)} (${activeWorkspace.id})`}
                   onClick={() => setWsOpen((v) => !v)}
                   className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-md border border-indigo-200 bg-indigo-50/70 px-2.5 py-1 text-xs font-semibold text-indigo-950 hover:bg-indigo-100/70 disabled:opacity-50"
                 >
                   <Building2 className="h-3.5 w-3.5 text-indigo-700 shrink-0" />
-                  <span>{workspaceShort(activeWorkspace.id, activeWorkspace.label)}</span>
+                  <span className="hidden min-[480px]:inline">{workspaceShort(activeWorkspace.id, activeWorkspace.label)}</span>
                   <ChevronDown className={`h-3 w-3 text-indigo-700 transition-transform ${wsOpen ? 'rotate-180' : ''}`} />
                 </button>
                 {wsOpen && (
                   <div
                     role="listbox"
                     aria-label={t.common.workspacesAria}
-                    className="absolute right-0 mt-1.5 w-64 rounded-lg border border-border bg-white p-1 shadow-lg z-40"
+                    className="absolute left-0 mt-1.5 w-64 rounded-lg border border-border bg-white p-1 shadow-lg z-40"
                   >
                     {meta.demo_workspaces.map((ws) => {
                       const selected = ws.id === activeWorkspace.id;
@@ -162,7 +163,7 @@ export function Layout() {
             )}
 
             {meta?.demo_mode && meta.demo_roles && meta.demo_roles.length > 0 ? (
-              <div className="inline-flex items-center gap-1.5 shrink-0 rounded-md border border-border bg-white px-2 py-1">
+              <div className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-white px-2 py-1">
                 <UserCheck className="h-3.5 w-3.5 text-indigo-600 shrink-0" />
                 <select
                   aria-label={t.common.switchRoleAria}
@@ -171,7 +172,7 @@ export function Layout() {
                   onChange={(e) => {
                     void switchDemoRole(e.target.value);
                   }}
-                  className="max-w-[122px] sm:max-w-[155px] bg-transparent text-xs font-medium text-slate-800 focus:outline-none cursor-pointer truncate"
+                  className="min-w-0 max-w-[122px] sm:max-w-[155px] bg-transparent text-xs font-medium text-slate-800 focus:outline-none cursor-pointer truncate"
                 >
                   {meta.demo_roles.map((r) => (
                     <option key={r.id} value={r.id}>
@@ -181,9 +182,9 @@ export function Layout() {
                 </select>
               </div>
             ) : (
-              <div className="inline-flex items-center gap-1.5 shrink-0 rounded-md border border-border bg-white px-2.5 py-1 text-xs text-slate-700">
+              <div title={meta?.approver.approver_id} className="inline-flex min-w-0 items-center gap-1.5 rounded-md border border-border bg-white px-2.5 py-1 text-xs text-slate-700">
                 <UserCheck className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                <span className="font-mono whitespace-nowrap">{meta?.approver.approver_id}</span>
+                <span className="truncate font-mono">{meta?.approver.approver_id}</span>
               </div>
             )}
 

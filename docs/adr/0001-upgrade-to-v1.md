@@ -31,8 +31,8 @@ disagree, one of them is a bug: fix it or amend this file in the same change.
 Existing package names stay; boundaries are enforced by an architecture test
 (`internal/archtest`) that runs `go list -deps`:
 
-- core: `staging`, `envelope`, `policy`, `redact`, `audit`, `facts`,
-  `executor`, `ports`, `firewall`, `worker`. Core must not import
+- core: `staging`, `envelope`, `policy`, `inspect`, `redact`, `audit`, `facts`,
+  `executor`, `ports`, `firewall`, `worker`, `bundle`. Core must not import
   `storage/*`, `api`, `mcp`, `webui`, `demobackend` or `cmd/*`.
 - `internal/ports` owns every persistence type and error that is currently
   declared in `internal/storage/mysql` (inputs, results, `ErrConflict`,
@@ -84,7 +84,9 @@ waives only the quarantine rules recorded for this action hash and policy
 version; a deny still rejects, and a required approval moves the action to
 PENDING_APPROVAL. The permit is bound to the action hash and policy version it was
 given for: if the policy has changed meanwhile, the recheck ends in REJECTED with
-`PERMIT_INVALIDATED`, and the caller may submit the action again. A recheck that
+`PERMIT_INVALIDATED` (`APPROVAL_INVALIDATED` if people approved the action,
+`QUARANTINE_RELEASE_INVALIDATED` if a reviewer released it), and the caller may submit
+the action again. A recheck that
 could not be done, for example because the fact provider is down, never executes: it
 ends in QUARANTINED with failure class `PRE_EXECUTION` and a `RECHECK_...` reason, and
 a reviewer decides. What the recheck reads from the store is read up to 4 times within
@@ -174,7 +176,10 @@ A host that disappears during a transaction does not close its connection, and M
 keeps the row locks of its session. Sweeps and claims skip locked rows, so such an
 action would have no owner (invariant 4). The gateway therefore sets `wait_timeout` to
 60s for its sessions, unless the DSN names another value, and closes its own idle
-connections after 20s.
+connections after 20s. The rows of the usage ledger can be held like that too: then
+the submissions of that principal, or of the whole tenant if a limit is by tenant, wait
+until then. The result of an execution cannot be stored either, so that action becomes
+UNKNOWN until a query, or a person if there is no query endpoint, resolves it.
 
 Safety comes from the version CAS, not from clocks. Leases only decide who may
 try next. They are never renewed: a worker that is slower than its lease loses the
@@ -330,6 +335,9 @@ Migration 006 (v0.5): `usage_ledger` PK `(tenant_id, tool_name, limit_name, spec
 principal, window_start)`: reserved, settled (signed 64 bit), updated_at; index on
 `window_start` for the later removal of old windows. Additive. v0.4 runs on the result
 but neither settles nor releases, so its actions stay reserved until their window ends.
+`principal` has the collation `utf8mb4_0900_bin`: `utf8mb4_bin` ignores trailing spaces
+and would merge two principals. All key columns compare by bytes, so that the order of
+the index is the one in which the program sorts keys. Readiness needs the table.
 
 Migration 007 (v0.6): `action_bundles`, `bundle_activations`,
 `bundle_shadow_stats`, `audit_anchors`.
@@ -346,14 +354,15 @@ Events without a stored intent (for example an invalid submission) are appended
 to the chain of the action id that was generated for the request.
 
 Every mutating store call accepts `ports.Effects` (audit events, outbox events,
-attempt changes, usage changes) built from the post-update intent and commits it
+attempt changes) built from the post-update intent and commits it
 in the same transaction. Lock order is fixed: idempotency slot(s) in key order ->
 usage rows in primary-key order -> intent row -> `approval_grants` ->
 `execution_attempts` -> `audit_events` -> `outbox_events`. The keys of usage rows
 must be known before the intent is locked. They come from the input or from the
 immutable `reservations` column, not from the effects callback, which runs later. This
-also holds for sweeps: they find their rows without a lock and then change each action
-in its own transaction if it has reservations.
+also holds for `ExpireOverdue`, the only sweep that releases: it finds the actions that
+have reservations, skipping locked ones, lets go of them and changes each in its own
+transaction, if it is still due by then. Usage changes are not part of the effects, see section 10.
 
 Every such call needs at least one audit event that names the resulting state;
 claims, expiries and deferred queries are no exception. Only the claim of a
@@ -410,6 +419,9 @@ missing.
 
 The console exports every match as a stream, without a limit. An error after the first
 byte breaks the connection, because a file that was cut off must not look complete.
+A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets an
+apostrophe in front: callers choose names, and a spreadsheet would run them as a formula.
+The JSONL export has the values unchanged.
 
 From v0.6 an hourly job writes a root hash over the chain heads of the previous
 hour to `audit_anchors` and to an `AnchorSink` (append-only directory intended
@@ -440,7 +452,8 @@ Their kinds are `approval` (payload: only the round; everything else is read and
 the tokens are issued at delivery, and an outdated round is dropped), `result` (sent
 when an action reaches a state that a worker or a person will not leave by itself:
 SUCCEEDED, FAILED, UNKNOWN, EXPIRED, REJECTED, QUARANTINED, unless the submission
-itself was refused) and `channel`. If the receiver of a stored message is not
+itself was refused or quarantined, which its answer tells; the channels of the rule are
+told then) and `channel`. If the receiver of a stored message is not
 configured any more, that counts as a failure to try again, since another process
 may know it. In inline mode the same messages go to the hook functions right after
 the commit, without a retry; an error is only logged.
@@ -557,6 +570,8 @@ limits:
 approval: { ttl: 30m, distinct_approvers: true }
 ```
 
+The argument that a limit sums needs `minimum` and `maximum` in the definition, see Limits.
+
 `internal/bundle` (core) reads and checks bundles and compiles their policies. The
 command turns endpoints into adapters. Without an actions directory the single
 definition and policy file work as before: `facts/v1`, the global executor and access
@@ -569,24 +584,93 @@ second document, no bundle at all, duplicate tools, a path that leaves the bundl
 directory (also through a symbolic link), a missing token variable, an unknown zone, an
 endpoint that is not an absolute http(s) URL or contains credentials, a timeout that
 contradicts section 3. `action-firewall bundle check DIR` does the same without a
-database; there a missing variable is only a note.
+database; there a missing variable is only a note, and so is an unknown notify channel
+if `ACTION_FIREWALL_NOTIFY_CHANNELS` is not set. It prints no endpoint.
+
+Nor may a tool be missing without a word: a subdirectory that has YAML files at any depth but
+no `bundle.yaml` is an error, and so is a `bundle.yaml` directly in `DIR`. Any other
+subdirectory without one is ignored with a warning, which `bundle check` prints as a note.
+Names that start with a dot are skipped silently, because Kubernetes keeps its files there.
+
+`serve` loads the bundles in every role, before it opens the database. API and workers
+need the same directory, like all other settings. Outside demo mode a token has at least
+16 bytes and is no public placeholder. The endpoints of the environment
+(`ACTION_FIREWALL_FACT_ENDPOINT`, `..._EXEC_ENDPOINT`, `..._QUERY_ENDPOINT`) then serve
+only the demo tools; without demo mode a warning names those that are set. An empty
+`ACTION_FIREWALL_ACTIONS_DIR` means that there is none, but an empty `--actions-dir` is an
+error. The built-in replay cases for the refund policy are not offered with a directory.
+
+A tool is open to everybody exactly if it was registered without a bundle
+(`firewall.Service.RegisterAction`). `RegisterBundle` always takes the access list, and a
+list that is missing permits nobody. Neither can replace the other.
+
+If a bundle is removed while an action waits, nothing can check the action any more. As
+section 3 says for every recheck that cannot be done, it ends in QUARANTINED
+`RECHECK_UNKNOWN_TOOL`: nothing is sent, and slot and reservations stay held. A person
+closes it, or releases it once the bundle is back. An UNKNOWN action stays UNKNOWN and is
+asked about when the bundle is back.
+
+`executor.timeout` counts for the call and its lease. Everything that has to outlast any
+execution (shutdown, HTTP timeouts, the lease of an execution of v0.3) uses the longest
+timeout of all tools and the process.
+
+All mistakes of all bundles are reported together. Only rules have to wait: they are
+compiled once definition, limits and `inspect` are right, and the report says so.
+
+What bounds an evaluation is the cost limit of its rules. The limit of time is only the last
+resort and 1 second, for every tool. With 50ms, as before v0.5, a container that paused
+because its CPU quota was used up denied good actions.
+
+- `definition`, `policy`, `access` and `executor` are required, `facts` exactly if the
+  definition requests facts. A file has at most 64 KiB.
+- A key without a value is a mistake in all three files. It would count as "not given",
+  so an `allow_tables` whose entries are all commented out would allow every table.
+- A bundle directory may be a symbolic link itself. Links inside it have to be relative
+  and must not leave it; Kubernetes mounts a ConfigMap like that.
+- Protocols have no default. `facts.protocol` is `facts/v1` or `facts/v2`, which
+  `send_arguments` needs. `executor.protocol` is `exec/v1`, the execution alone, or
+  `exec/v2`, which needs a `query_endpoint`; `verifies_credential` needs `exec/v2`.
+- `executor.timeout` is 1s to 10m, by default that of the process.
+- `token_env` is a name in capital letters. A message never repeats one that is not,
+  because it may be the token itself, nor an endpoint. Variables of the gateway
+  (`ACTION_FIREWALL_...`) are refused except `ACTION_FIREWALL_FACT_TOKEN`: whoever writes
+  a bundle must not be able to send the secrets of the gateway to an endpoint.
 
 ### Access
 
 `access.tenants` and `access.callers` are required and must not be empty; `"*"` is
-explicit. A caller is the agent id if there is an agent, otherwise the actor id.
-Whoever is not listed gets the answer for an unknown tool, and MCP does not list the
-tool. The refusal is audited as `action.access_denied`. The recheck looks again: an
-action whose caller has lost access ends in REJECTED `ACCESS_REVOKED`. Reading and
+explicit and stands alone. Entries are compared exactly, there are no patterns. A caller
+is the agent id if there is an agent, otherwise the actor id. Whoever is not listed gets
+the answer for an unknown tool, and MCP does not list the tool. The refusal is audited
+as `action.access_denied`. The recheck looks again: an action whose caller has lost
+access ends in REJECTED `ACCESS_REVOKED`, before anybody is asked for facts. Reading and
 cancelling one's own actions does not need access.
+
+The tool is looked up and access is checked before anything else of the request, so that no
+mistake in it can tell a forbidden tool from an unknown one. REST gives the same bytes for
+both, MCP the answer of the SDK for an unknown tool. The refusal of a forbidden tool writes
+an audit event, which takes time: somebody who measures may find out that a tool exists.
+MCP lists the tools of the caller of that request; without an identity only those without
+a bundle.
+
+An approver sees the policies whose `tenants` include the own tenant. Other bundles are
+unknown tools for validation and replay too.
 
 ### facts/v2
 
 The request has the fields of v1 plus `protocol`, `action_hash`, `tool` (`name`,
 `version`) and `arguments` with those of `send_arguments` that the action has. The
 answer must repeat `protocol` and `action_hash`; otherwise it does not count. All rules
-of v1 stay, `snapshot_hash` too. `max_age` is 2m by default and at most 10m. v1 stays
-byte-identical in both directions.
+of v1 stay, `snapshot_hash` too. `max_age` is 2m by default, at least 1s and at most 10m.
+v1 stays byte-identical in both directions. An endpoint sees no argument that
+`send_arguments` does not name. A query without an action hash is not sent, since any
+answer would match it. `facts.Handler` answers in the protocol of the request.
+
+An argument that `inspect` refuses is denied without asking for facts, at the submission and
+at the recheck, so an endpoint never sees such a statement. If the endpoint cannot be reached,
+the audit log says only that, or that it did not answer in time. The cause may name the
+endpoint and goes to the log of the process, without the URL. This holds for tools without a
+bundle too.
 
 ### Limits
 
@@ -596,20 +680,37 @@ the action itself. The rule adds its own amount:
 `usage["actor_day_amount"] + action.arguments["amount"] > 10000`.
 
 - `dimension` is actor, subject, target or tenant. The principal is `type/id`, so that a
-  user and a service of the same name differ. A missing subject refuses the submission
-  (`subject_required`). An identity that does not fit the column is refused, not cut.
+  user and a service of the same name differ; that of a tenant is `tenant/<id>`. A
+  missing subject refuses the submission (`subject_required`). An identity that does not
+  fit the column (255 characters) is refused, not cut.
 - `window` is hour or day, starting at the full hour or at midnight in `timezone` (IANA
-  name, default UTC), also on days when the clocks change.
-- `sum` names an integer argument that is required and has a minimum of 0 or more, so
-  that nobody can lower a sum. Without `sum` each action counts 1.
+  name, default UTC; `Local` is refused, since replicas could differ), also on days when
+  the clocks change. There is one day window per calendar date: it starts at the first
+  moment that shows the date, and a midnight that is repeated or skipped starts no
+  second one. An hour window starts at the latest full hour that the clock has shown, so
+  a change by half an hour makes one window longer.
+- `sum` is `arguments.<name>` of an integer argument that is required, has a minimum of 0
+  or more, so that nobody can lower a sum, and a maximum of at most 10^12. Without that
+  bound a single action near the end of an int64, which only has to wait for an approval,
+  would make every other submission under the same limit overflow. Without `sum` each
+  action counts 1.
+- `name` matches `[a-z][a-z0-9_]{0,63}`. A tool has at most 16 limits, because each one
+  is a row that submissions wait for.
 - A policy that names an unknown limit does not compile. A limit that no rule uses
-  protects nothing and is a startup error too.
-- A sum that would exceed an int64 denies with `LIMIT_OVERFLOW`.
+  protects nothing and is a startup error too. To check this, only a constant name in
+  brackets is allowed: `usage["name"]`, neither `usage.name` nor a computed one.
+- A sum that would exceed an int64 denies with `LIMIT_OVERFLOW`, a missing or negative
+  one with `MISSING_OR_INVALID_USAGE`.
+- What waits for an approval is reserved. With a limit by tenant or target one caller can
+  therefore use up what others need, until the actions are rejected or expire. A rule about
+  the single amount or a second limit by actor keeps that small.
 
 The submission locks the ledger rows in primary-key order after the slot, tells the
 policy their sums and reserves the amount if the action takes its idempotency slot.
 `reservations` keeps it: `{"counters":{...},"limits":[{"name","spec","principal",
-"window_start","amount","before"}]}`. This never changes. The amount is
+"window_start","amount","before"}]}`. This never changes. An action that does not take
+its slot stores its counters but no limits. An overdue holder of the slot releases its
+amount before the sums are read. The amount is
 
 - settled when the action becomes SUCCEEDED,
 - released exactly when the action releases its slot,
@@ -622,32 +723,68 @@ not hold up an action.
 The recheck tells the policy `before` again. Everything earlier was already counted and
 later actions saw this reservation, so the sum of what is permitted keeps to the rule,
 and a later submission cannot take a permit away from an earlier one. The window is
-that of the submission, also if an approval comes the next day.
+that of the submission, also if an approval comes the next day. A recheck without these
+sums, because `reservations` is unreadable or the limits are others now, is denied.
 
-`spec` is the start of the SHA-256 of dimension, window, sum and timezone and part of
-the key. A limit that is defined differently therefore starts at zero.
+In shadow mode an allowed action takes no slot and so reserves nothing. The sums are
+lower there than they would be, and a limit is reached later than without shadow mode.
+
+Everything that reserves, settles or releases in one row takes turns, up to the commit.
+One principal therefore gets a few hundred submissions per second at most, and a limit
+by tenant slows down the whole tenant. Claiming, approving and starting an action do not
+touch the ledger, unless they find the action overdue.
+
+`spec` is the first 16 hex digits of the SHA-256 of the JSON list
+`[dimension,window,sum,timezone]` and part of the key. A limit that is defined differently therefore starts at zero.
 
 Counters had a gap: two submissions at the same time could both miss each other. If a
 definition has counters, the submission also locks one ledger row per counted principal
-(`limit_name` `#submissions`, no sums) before it counts.
+(`limit_name` `#submissions`, no sums) before it counts, also if it is refused then. The
+principal of that row is `actor/<id>` or `subject/<id>`, because counters do not look at
+the type, `spec` is empty and `window_start` always 1970-01-01, or two submissions around
+midnight would not wait for each other. There is no row for a missing subject.
 
 ### SQL inspection
 
 `inspect` parses one string argument with the TiDB parser and denies before any rule
-runs:
+runs. The argument must be required. An `allow_tables` that is given but empty is an
+error, and `allow_functions` are written in lower case:
 
 | Reason | When |
 | --- | --- |
-| `SQL_UNPARSEABLE` | the parser refuses it, the lexer of v0.3.2 and the tree disagree about the statement, or it reads differently under `ANSI_QUOTES` with `NO_BACKSLASH_ESCAPES` |
+| `SQL_UNPARSEABLE` | the parser refuses it or warns that it left something out, the lexer of v0.3.2 refuses it (more than 16 KiB, `/*! */`, `/*+ */`, NUL, `\'`) or disagrees with the tree about the statement, it reads differently under `ANSI_QUOTES`, `NO_BACKSLASH_ESCAPES` and `PIPES_AS_CONCAT` (every `"text"`, `\n` in a string and `||`), a character beyond ASCII stands right before a backtick, or it is nested deeper than 100 parentheses or 1000 levels |
 | `SQL_MULTIPLE_STATEMENTS` | not exactly one statement |
-| `SQL_STATEMENT_NOT_ALLOWED` | not in `allow_statements` (SELECT, INSERT, REPLACE, UPDATE, DELETE, CREATE_TABLE, ALTER_TABLE, DROP_TABLE, TRUNCATE_TABLE, CREATE_INDEX, DROP_INDEX; nothing else can be allowed) |
-| `SQL_FILE_ACCESS` | `INTO OUTFILE`, `INTO DUMPFILE`, `LOAD_FILE` anywhere |
+| `SQL_STATEMENT_NOT_ALLOWED` | not in `allow_statements` (SELECT, INSERT, REPLACE, UPDATE, DELETE, CREATE_TABLE, ALTER_TABLE, DROP_TABLE, TRUNCATE_TABLE, CREATE_INDEX, DROP_INDEX; nothing else can be allowed), or a definition with a tablespace, a connection, a secondary engine or an engine attribute |
+| `SQL_FILE_ACCESS` | `INTO OUTFILE`, `LOAD_FILE`, `DATA DIRECTORY` or `INDEX DIRECTORY` anywhere, also if `allow_functions` has `load_file` (the parser does not know `INTO DUMPFILE`) |
 | `SQL_VARIABLE_NOT_ALLOWED` | a user or system variable is read or set |
 | `SQL_FUNCTION_NOT_ALLOWED` | a call that is neither on the built-in list of harmless functions nor in `allow_functions` |
 | `SQL_TABLE_NOT_ALLOWED` | a table outside `allow_tables` if that is given; otherwise one in `mysql`, `sys`, `information_schema` or `performance_schema` |
 
+If several reasons apply, the upper one in the table is given.
+
+The report holds for a connection with the character set utf8mb4, which the executor has to
+use. With gbk, gb18030 or big5 the server may take a backtick for the second half of the
+character before it. The name then goes on, and a WHERE can end up in a comment, so that
+combination is refused: a name in Chinese has to be written without backticks. Quotes and
+line ends are never such a half, and backslashes in strings are refused anyway. In these
+character sets other names may still be read differently, which gives an error or another
+column, but no other rows.
+
 Tables are compared exactly as written, `t` or `db.t`, because names may be case
-sensitive. Names of common table expressions count as tables.
+sensitive. Names of common table expressions count as tables. A name that contains a dot
+is refused, since it would look like `db.t`.
+
+`INSERT ... ON DUPLICATE KEY UPDATE` counts as `REPLACE`, in `allow_statements` and in
+`inspect.statement`: both overwrite the row that has the same key, which a rule about
+INSERT does not expect.
+
+The built-in list has aggregates, window functions and functions for text, numbers,
+dates, JSON, conversion and comparison. It leaves out everything that waits, locks, reads
+files, depends on the session, the user or the server, or is random, thus also
+`LAST_INSERT_ID`, `RAND`, `UUID` and `DATABASE`. A call with a schema counts as
+`schema.name`. MySQL calls a stored function of the same name if a built-in one is quoted
+or, for some, if a space stands before the parenthesis: `` `now`() ``, `COUNT (id)`. This is
+refused, and `allow_functions` does not change it.
 
 Rules then read `inspect.statement` (string), `inspect.has_where`,
 `inspect.where_is_constant`, `inspect.has_limit`, `inspect.has_subquery`,
@@ -655,16 +792,36 @@ Rules then read `inspect.statement` (string), `inspect.has_where`,
 `inspect.functions` and `inspect.bound_columns` (lists of strings). They exist only for
 a bundle with `inspect`.
 
+- `has_where` and `has_limit` are those of the statement itself, not of a subquery or of
+  the SELECT of an INSERT. A UNION has a WHERE if every arm has one.
+- `has_subquery` is true if there is any query besides the statement itself: a subquery, a
+  derived table, a common table expression, another arm of a UNION, the SELECT of an
+  INSERT or a CREATE TABLE.
+- `locks_rows` stands for `FOR UPDATE`, `FOR SHARE` and `LOCK IN SHARE MODE` anywhere.
+- `functions` has MySQL's main name of a function, `stddev_pop` for `STD`. Operators count:
+  `->` is `json_extract`, `+ INTERVAL` is `date_add`.
+
 `where_is_constant` finds obvious cases only (`1=1`, `id=id`, `... OR TRUE`). The safe
 way is to ask for the opposite: `bound_columns` are the columns, without qualifier, that
 every changed row must match by `=` or `IN` with literals. AND unites, OR intersects,
 everything else adds nothing. A zero, a boolean, NULL and a non-literal bind nothing,
-since MySQL compares a text column to 0 as a number and matches most rows. With several
-tables nothing is bound.
+since MySQL compares a text column to 0 as a number and matches most rows. An `IN` list
+binds only if it has nothing but strings or nothing but 64-bit integers: MySQL chooses one
+type for a whole list, and `id IN (18446744073709551615, 5.0)` finds -1. With several
+tables, a derived table or a common table expression nothing is bound. The names are in
+lower case, as MySQL ignores their case. A view counts as a table; whether its columns are
+what they seem is for `allow_tables` to decide. Triggers and cascading foreign keys are not
+seen either: the columns say which rows of the named table are touched, not what else changes. Literals bind without regard to the type of
+the column: `code = 5` also finds the texts `5a` and `05`, so a text key needs a rule about
+the argument as well.
+
+`table_count` is the number of different tables.
 
 The parser is linked into native builds only (`internal/inspect/mysqlsql`, build tag
-`!js`); the core knows an interface. A panic or too deep nesting denies. It refuses a
-few valid statements such as `HANDLER` and `JSON_TABLE`. `sql_op`, `sql_has_where` and
+`!js`); the core knows an interface. A panic, an unknown error or too deep nesting denies
+as `SQL_UNPARSEABLE`. It refuses a
+few valid statements such as `HANDLER`, `JSON_TABLE`, `SOUNDS LIKE`, `VALUES (...) AS new`
+and a leading `TABLE t` or `VALUES`. `sql_op`, `sql_has_where` and
 `sql_multi_stmt` stay for old policies. The dependency is pinned to
 `github.com/pingcap/tidb/pkg/parser v0.0.0-20261215194157-6cb54a255d00` (TiDB v26.3.30),
 because later ones raise the Go version of the module. A home-made parser would be
@@ -673,42 +830,237 @@ worse, and the lexer cannot see structure.
 ### Approval
 
 `approval.ttl` replaces `approval_ttl` of the definition; both with different values is
-an error. `distinct_approvers` asks for another person on every route of a round.
+an error. It is 1s to 7 days, wherever it is written. `distinct_approvers` asks for another
+person on every route of a round. Without `allow_self_approval: true` nobody approves an own
+action, whatever the policy says; with it, the policy decides.
+
+Both settings hold for actions that wait already, also for those submitted before the tool
+had a bundle. The rules stored with an action and the present settings of its tool apply
+together, so the stricter one wins; making a tool less strict helps only new rounds. An
+approval looks at both, and the recheck does not count grants that the present settings
+would refuse. If the policy then still asks for an approval, a new round starts for every
+route, and the event has the number of such grants as `void_approvals`.
+
+### What the console and the audit log show
+
+`GET /api/v1/policies/active` adds `limits`, `inspect`, `access`, `approval`
+{distinct_approvers, allow_self_approval}, `facts_protocol` and `executor_protocol`, but
+only for a bundle and only what it has. `access.tenants` is `["*"]` or the tenant of the
+approver, never another one. `access.callers` is given if it is `["*"]` or the bundle is for
+this tenant alone. The callers of a shared bundle may belong to others, so then there is only
+their number, `caller_count`. Endpoints and the names of token variables are never shown.
+
+The detail of an action adds `limits[]` {name, dimension, window, principal, window_start,
+amount, before, state} and `inspection`, the report of the last evaluation that has one.
+`state` is `held`, `settled` or `released`; for a refused action, which never held
+anything, it is `released`. An argument that the inspector refuses has no report, only its
+reason. Both come from `details.limits` and `details.inspection` of the events
+`action.evaluated` and `recheck.*`, because the row does not keep them. Without limits and
+inspection the fields are absent.
 
 ### Policy version
 
 `v2-` and the SHA-256 of the canonical JSON of policy, definition, limits and `inspect`,
 all decoded, so that formatting, comments and line endings do not matter. The order of
-rules does. A field that is added later must be left out when empty. Access, endpoints
-and timeouts are not part of it.
+rules does, that of limits and of the lists of `inspect` does not. Canonical JSON has
+sorted keys, no spaces and the escapes of `encoding/json`. A field that is added later
+must be left out when empty. Access, endpoints and timeouts are not part of it. The
+approval TTL is part of the definition, also if it is written in `bundle.yaml`. The other
+settings of `approval` are not part of it either; they apply at once, see Approval.
 
 An engine without limits and `inspect` also knows the v1 version of its files and
 accepts actions and grants that carry it. So an upgrade invalidates no approval as long
-as the files are the same. New actions get the v2 version.
+as the files are the same. New actions get the v2 version. An action keeps the version
+it was submitted with, also after a recheck by a newer process, so that its events and
+grants name one version. The other way does not work: a v0.4 worker rejects an action of
+v0.5 with `PERMIT_INVALIDATED`. Nothing is executed then, but all processes should be
+replaced together.
 
 ## 11. Governance (v0.6)
 
-- Policy lifecycle `DRAFT -> VALIDATED -> SHADOW -> APPROVED -> ACTIVE ->
-  RETIRED` stored in `action_bundles`; activation history in
-  `bundle_activations`. Only the **policy text** is publishable from the console.
-  Endpoints, credentials, access lists and idempotency settings stay in
-  deployed files.
-- Validation replays stored intents with their fact snapshots, reporting
-  loosened (`deny/approve -> allow`) and tightened changes separately plus the
-  number of rows skipped because of redaction. Every loosened change must be
-  acknowledged. Approval needs a different person than the author.
-- Replicas pick up activations by polling (5s) and swap engines atomically.
-- When a policy version changes, waiting actions are re-evaluated under the new
-  version: deny closes, allow proceeds, approve starts `round + 1` with new
-  tokens. Grants from an older round or version never count.
-- OIDC for callers and approvers (issuer, audience, JWKS cache, RS256/ES256,
-  `exp`/`nbf`, claim mapping, optional required `amr`), alongside static tokens.
-- Secret rotation: every HMAC secret accepts a current and a previous value with
-  a key id. Submissions lock and check the previous-key slot and the
-  current-key slot, in key order, in one transaction. Any hit is a duplicate.
-- `/metrics` (Prometheus text, separate listener), escalation at
-  `escalate_after`, reassignment of a route to a named approver, time-boxed
-  delegation.
+### Policy releases
+
+Only the policy text of a tool can be published from the console. Definition, limits,
+inspection, access, endpoints and secrets stay in deployed files. A policy is valid for
+all tenants, so publishing needs `policy_admin: true` on the approver identity, which no
+route implies. For everybody else the endpoints of this section answer 403.
+
+Migration 007 adds tables only:
+
+- `policy_heads` PK `tool_name`: `seq`, `release_id` (NULL: the policy file), updated_at.
+  Every process creates the missing rows of its tools with seq 0 at the start.
+- `policy_releases` PK `(tool_name, release_id)`: policy_version, policy text, `base`
+  (SHA-256 of the canonical definition, limits and inspection it was validated against),
+  state, author, reviewer, validation report, timestamps.
+- `policy_activations` PK `(tool_name, seq)`: release_id, activated_by, reason, activated_at.
+- `policy_versions` PK `(tool_name, policy_version)`: `current_since`, see below.
+- `policy_shadow_stats` PK `(tool_name, release_id, hour, active_decision, shadow_decision)`: count.
+
+States: `DRAFT -> VALIDATED -> SHADOW -> APPROVED -> ACTIVE -> RETIRED`, plus `REJECTED`.
+SHADOW may be skipped only with a reason, which is audited. A changed text is a new release.
+
+- **Files.** While the head has no release, every process uses its policy file, and a changed
+  file takes effect with the next start, exactly as in v0.5. After the first activation the
+  database decides: a policy file that differs from the active text is ignored, and the log
+  and the console say so. `action-firewall policy use-file TOOL -reason TEXT` goes back to
+  the files; it is an activation like any other, with its own seq and audit event.
+- **Deployment.** The active text is compiled against the deployed definition, limits and
+  inspection. If those changed and it still compiles, it is used, as an unchanged policy file
+  would be, and the changed `base` is audited once. If it does not compile, serve refuses to
+  start and names `policy use-file`.
+- **Validation** compiles the text and replays stored actions of the tool (newest first, at
+  most 2,000 or 7 days) with their stored facts, counters and usage. Rows with redacted,
+  truncated or missing input are skipped and counted, never guessed. The report lists loosened
+  changes (a weaker decision, a missing route, a lifted ban on own approval) and tightened
+  ones separately, with up to 100 examples each and the total. Loosened changes have to be
+  acknowledged by naming the hash of the report; a new validation needs a new one. Zero
+  replayed actions are no proof: that has to be acknowledged too.
+- **Shadow** evaluates the release next to the active policy on the same input. It never
+  changes an answer, asks nobody for anything, costs one evaluation and may lose statistics.
+- **Approval** needs another policy admin than the author (`staging.SamePrincipal`). The
+  validation must be younger than 24h and against the base of the process that is asked.
+- **Activation** by a policy admin takes the head row FOR UPDATE and stores head, activation,
+  both states and the audit event in one transaction. It names the seq it replaces; another
+  one is 409.
+- **Rollback** is the activation of a RETIRED release by one admin with a reason. It needs no
+  second person, because it has to work at night, but the same base; otherwise it goes through
+  a new draft.
+- **Replicas** poll every 5s and swap their engines atomically; one request works with one
+  engine from the beginning to the end. The poll is not the safety: StageIntent and
+  BeginExecution first lock the head row FOR SHARE, before every other lock, and compare its
+  seq with that of the engine that evaluated. If it differs nothing is stored, the process
+  loads the head and evaluates again. So no action is permitted or sent under a policy that
+  was replaced before the transaction began. A release that a process cannot compile makes
+  its tool unavailable there (503, and `readyz` says why); it never falls back to another policy.
+- The audit events of policies form chains of the tenant `~installation`, which no caller can
+  have, with the action id `policy:<tool>`.
+
+### Which policy version is current
+
+During a rolling restart processes with different files work side by side. If each of them
+evaluated the waiting actions of the other again, they would rewrite them forever and send a
+new approval request each time. So exactly one version of a tool is current: the one with the
+latest `current_since`. A process writes it for its own version when it starts and when it
+loads an activation. After a deployment that is the new version, after a return to old files
+the old one. A process whose version is not current goes on answering submissions, as in v0.5,
+but changes no waiting action that has a version it does not accept: a claim of such an action
+is given back for 5s (the action stays APPROVED and its execution window goes on), an approval
+or a release is refused with 409 `policy_changed`.
+
+### Waiting actions when the policy changes
+
+A process with the current version evaluates a waiting action with an outdated version again,
+with fresh facts and the counters and usage of its submission, without grants and without
+waivers: deny -> REJECTED, allow -> goes on (PENDING_APPROVAL -> APPROVED), approve -> a new
+round with the routes of the new policy, quarantine -> QUARANTINED. The row takes the new
+policy_version. The event `policy.reevaluated` has both versions. This replaces
+PERMIT_INVALIDATED and APPROVAL_INVALIDATED for a changed policy; a changed action hash still
+gives them.
+
+- APPROVED: at the recheck, before anything is sent. If the answer is allow the same recheck
+  goes on. PENDING_APPROVAL: by a worker sweep, at most 100 per run, oldest first. If the facts
+  cannot be fetched the action stays as it is and is tried again after a growing delay until it
+  expires; its deadline never moves. An approval of an outdated version is refused with 409
+  `policy_changed`, stores no grant and makes the sweep take this action next.
+- QUARANTINED: stays. Its release is evaluated under the current version and waives nothing of
+  the old one: the reviewer saw other rules. UNKNOWN and EXECUTING are not touched.
+- An approver never approves something else than was shown: the round changes with every new
+  evaluation that asks for approval, and so does the token.
+- If the limits of the tool are others now (`Intent.SeenUsage`), the reservations do not fit and
+  the action ends in REJECTED `PERMIT_INVALIDATED`.
+- `Engine.Accepts` decides what an outdated version is. Comments and layout are no change. Every
+  other change is one, also if only a notification channel differs.
+
+### Rotation of secrets
+
+Each of the four HMAC secrets has an optional `..._PREVIOUS`. The key id is the first 16 hex
+digits of HMAC-SHA-256(secret, "action-firewall/key-id/v1"). Nobody configures it.
+
+- Approval tokens, execution and query credentials and webhooks are signed with the current
+  secret and carry its key id: tokens inside, the others as header `X-AF-Key-Id`, which is
+  additive. Verification accepts both secrets. A receiver learns the new secret first.
+- `executor.secret_env` in a bundle names a credential secret of its own, with
+  `<name>_PREVIOUS`. Otherwise every downstream that checks credentials could forge them for
+  the tools of the others. Without the key the global secret is used, as before.
+- Idempotency: a submission derives the key with both secrets, locks both slots in key order,
+  treats the holder of either as the holder and takes both. So processes with the old, the
+  new or both secrets protect each other during a rolling restart. BeginExecution checks both.
+- The previous idempotency secret may be dropped only after `action-firewall secrets
+  rekey-slots`. It derives the new key of every old slot from the stored action, checks first
+  that the old secret gives the stored key, and points the new slot at the same action. It can
+  be interrupted, repeated and run next to live traffic, and ends with a count of what it could
+  not convert (exit code 1). Serve refuses to start if there are slots of an unknown key id,
+  unless ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS=true. Slots from before v0.6 have no
+  key id and nobody can prove which secret made them, since the key arguments may have changed
+  too. Serve tries the newest 20 and only warns if neither secret gives their key.
+
+### Sign-in with OIDC
+
+`ACTION_FIREWALL_OIDC_CONFIG` names a YAML file with a list of issuers: `issuer`, `audience`,
+`algorithms` (RS256, ES256 only), optional `jwks_url`, `clock_skew` (default 30s, at most 60s),
+`callers` (tenant or tenant_claim, principal_claim, principal_type, agent_claim, subject_claim),
+`approvers` (tenant or tenant_claim, principal_claim, roles_claim, roles: {name: {routes,
+policy_admin}}) and optional `required_amr`. Unknown keys are errors, like in a bundle.
+
+- Signature, key id, `iss`, `aud`, `exp`, `nbf` and `iat` are checked. `none`, HMAC and every
+  algorithm that is not listed are refused before a key is looked up; a key is used only with
+  its own type. A token counts for one use only: the audience of callers and that of approvers
+  differ, or serve refuses to start. So a caller cannot approve with the own token.
+- JWKS come over https only (http for loopback), of bounded size and time, without redirects to
+  another host. They are cached, fetched again for an unknown key id at most every 30s, and
+  kept for at most 24h while the issuer does not answer.
+- One issuer uses the same principal_claim for callers and approvers. Otherwise nobody could
+  tell that a requester approves the own action. Two issuers of one tenant share its ids: the
+  same id is the same person. The release notes say so.
+- Static tokens go on working next to it. An id that no column can hold is refused, never cut.
+- Migration 008 widens the columns of approvers, reviewers and resolvers to utf8mb4, 128
+  characters. It is additive for the code of v0.5.
+
+### Audit anchors
+
+Hash chains show a changed event, but not a chain that was cut at its end or removed. So a
+worker job, one at a time through a row lock, closes every full hour 10 minutes later. Its root
+is the SHA-256 of the previous root and the sorted lines `tenant, action, last seq, last hash` of
+every chain with an event in that hour. Table `audit_anchors` PK `hour`: chains, events, root,
+previous_root, closed_at. An hour without events has an anchor too. Events that commit later
+than that with an older time belong to the hour in which the anchor job first sees them.
+
+Each anchor also goes to an AnchorSink: an append-only JSONL directory
+(`ACTION_FIREWALL_ANCHOR_DIR`, for a WORM mount) or a signed webhook through the outbox
+(`ACTION_FIREWALL_ANCHOR_WEBHOOK_URL`). Without a sink, somebody who can write to the whole
+database can forge both; the log says so once. `audit verify` checks chains and anchors, and
+`-anchors DIR` compares with the external copy. A missing chain, a cut end and a rewritten
+chain are reported with their hour. Once a day a worker verifies what changed since the last
+run and all anchors.
+
+### Metrics
+
+`ACTION_FIREWALL_METRICS_ADDR` (off by default) serves Prometheus text on a listener of its own:
+submissions and decisions by tool, actions by state and the age of the oldest waiting one,
+executions with their duration, unknown results and reconciliations, expired leases, outbox
+backlog and dead messages, repeated transactions, time and result of the last audit
+verification, active policy release, shadow differences. No label holds a tenant, an actor or an
+action. `docs/operations/alerts.yml` has rules for what needs a person, and
+`docs/operations/runbook.md` says what to do about each.
+
+### Approval operations
+
+- `approval.escalate_after` and `approval.escalate_notify` (channels) in a bundle: one message
+  per round for an action that still waits.
+- Reassignment: an approver of a route names another approver of the same route. From then on
+  only that person decides this route in this round, or whoever a policy admin names. It never
+  gives anybody a right that they do not have.
+- Delegation: an approver lets another person decide one of their routes for at most 14 days
+  (`approval_delegations`), not further. The grant names both. An action whose requester is
+  either of them cannot be approved through it, and with distinct_approvers both count as used.
+  Both of them and policy admins can end it at once.
+- Both are audited, delegations in the chain `delegation:<id>` of their tenant.
+
+### Retention
+
+`ACTION_FIREWALL_OUTBOX_RETENTION` (default 30 days) removes delivered messages. Usage windows
+that ended more than 40 days ago are removed, but none that an action which still waits or is
+UNKNOWN has reserved in. The gateway never removes actions, slots, attempts or audit events.
 
 ## 12. Compatibility rules
 

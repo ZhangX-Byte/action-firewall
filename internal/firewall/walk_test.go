@@ -13,11 +13,15 @@ import (
 	"time"
 
 	"action-firewall/internal/audit"
+	"action-firewall/internal/bundle"
+	"action-firewall/internal/envelope"
 	"action-firewall/internal/executor"
 	"action-firewall/internal/facts"
+	"action-firewall/internal/policy"
 	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/memory"
+	"action-firewall/internal/storage/storetest"
 )
 
 var walkSeed = flag.Uint64("walk.seed", 0, "seed of TestRandomWalk; 0 picks one")
@@ -33,6 +37,14 @@ policies:
   - {id: small, condition: 'action.arguments["amount"] < 2', decision: allow, reason_code: SMALL}
 `
 
+// The limits of a walk with a bundle. No sum may ever exceed them.
+const walkLimits = `
+  - {id: hourly, condition: 'usage["actor_hour"] + action.arguments["amount"] > 7', decision: deny, reason_code: HOURLY}
+  - {id: daily, condition: 'usage["tenant_day"] + 1 > 5', decision: deny, reason_code: DAILY}
+`
+
+var walkMost = map[string]int64{"actor_hour": 7, "tenant_day": 5}
+
 // walk performs random operations of callers, reviewers, workers and crashes and
 // checks the invariants of ADR 0001 section 1 after every one.
 type walk struct {
@@ -41,6 +53,8 @@ type walk struct {
 	r    *rig
 	now  time.Time
 	mood string // decides the facts
+
+	bundled bool // with limits and an access list that changes
 
 	actions []string
 	claimed []staging.Intent
@@ -57,6 +71,7 @@ type walk struct {
 	log  []string
 
 	reached map[staging.State]int
+	refused map[string]int // why a bundle refused something
 }
 
 func TestRandomWalk(t *testing.T) {
@@ -68,10 +83,10 @@ func TestRandomWalk(t *testing.T) {
 		seed = uint64(time.Now().UnixNano())
 	}
 	t.Logf("seed %d; repeat with -walk.seed=%d", seed, seed)
-	const walks, steps = 40, 400
-	reached := map[staging.State]int{}
+	const walks, steps = 60, 400
+	reached, refused := map[staging.State]int{}, map[string]int{}
 	for i := range uint64(walks) {
-		w := newWalk(t, rand.New(rand.NewPCG(seed, i)), i%4 == 3)
+		w := newWalk(t, rand.New(rand.NewPCG(seed, i)), i%4 == 3, i%3 == 0)
 		for step := range steps {
 			w.step()
 			if w.check(); t.Failed() {
@@ -85,8 +100,16 @@ func TestRandomWalk(t *testing.T) {
 		for state, n := range w.reached {
 			reached[state] += n
 		}
+		for reason, n := range w.refused {
+			refused[reason] += n
+		}
 	}
-	t.Logf("states: %v", reached)
+	t.Logf("states: %v, refused by bundles: %v", reached, refused)
+	for _, reason := range []string{"HOURLY", "DAILY", "ACCESS_REVOKED", "no access"} {
+		if refused[reason] == 0 {
+			t.Errorf("no walk was refused because of %s", reason)
+		}
+	}
 	for _, s := range []staging.State{staging.PendingApproval, staging.Approved, staging.Rechecking, staging.Executing, staging.Succeeded, staging.Failed, staging.Rejected, staging.Expired, staging.Quarantined, staging.Unknown} {
 		if reached[s] == 0 {
 			t.Errorf("no walk reached %s", s)
@@ -94,10 +117,10 @@ func TestRandomWalk(t *testing.T) {
 	}
 }
 
-func newWalk(t *testing.T, rnd *rand.Rand, inline bool) *walk {
+func newWalk(t *testing.T, rnd *rand.Rand, inline, bundled bool) *walk {
 	w := &walk{t: t, rnd: rnd, now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), mood: "calm",
 		effects: map[string]int{}, landing: map[string]string{}, inFlight: map[string]func(){}, sent: map[string]bool{},
-		fail: map[string]int{}, last: map[string]staging.Intent{}, reached: map[staging.State]int{}}
+		fail: map[string]int{}, last: map[string]staging.Intent{}, reached: map[staging.State]int{}, refused: map[string]int{}, bundled: bundled}
 	w.r = newRig(t, w, factFunc(w.facts), func(c *Config) {
 		if !inline {
 			queuedMode(c)
@@ -110,7 +133,23 @@ func newWalk(t *testing.T, rnd *rand.Rand, inline bool) *walk {
 	def := w.r.svc.actions["run_change"].Engine.Definition()
 	def.Facts.Requested = []string{"mood"}
 	w.r.useDefinition(t, def, walkPolicy, w, nil)
+	if bundled {
+		w.r.useBundle(t, walkPolicy+walkLimits, policy.Options{Limits: []staging.Limit{
+			{Name: "actor_hour", Dimension: staging.DimensionActor, Window: staging.WindowHour, Sum: "arguments.amount", Timezone: "Asia/Kolkata"},
+			{Name: "tenant_day", Dimension: staging.DimensionTenant, Window: staging.WindowDay},
+		}}, w, nil)
+	}
 	return w
+}
+
+// setAccess is what a restart with another access list does.
+func (w *walk) setAccess(callers ...string) {
+	reg := w.r.svc.actions["run_change"]
+	b := *reg.bundle
+	b.Access = bundle.Access{Tenants: []string{"acme"}, Callers: callers}
+	reg.bundle = &b
+	w.r.svc.actions["run_change"] = reg
+	w.note("access %v", callers)
 }
 
 func (w *walk) facts(_ context.Context, q facts.Query) (facts.Snapshot, error) {
@@ -145,6 +184,7 @@ func (w *walk) Execute(_ context.Context, r executor.Request) (json.RawMessage, 
 		w.t.Errorf("%s is sent on facts %q, but they are %q", id, it.FactSourceVersion, w.mood)
 	}
 	w.checkPermit(it)
+	w.checkBundle(it, r.Envelope)
 
 	slot := it.IdempotencyKey
 	apply := func() {
@@ -225,6 +265,43 @@ func (w *walk) checkPermit(it staging.Intent) {
 	}
 }
 
+// checkBundle is what a bundle promises at the moment an effect would happen.
+func (w *walk) checkBundle(it staging.Intent, env envelope.ActionEnvelope) {
+	if !w.bundled {
+		return
+	}
+	caller := env.TrustedContext.Actor.ID
+	if env.TrustedContext.Agent != nil {
+		caller = env.TrustedContext.Agent.ID
+	}
+	if access := w.r.svc.actions["run_change"].bundle.Access; !access.Permits("acme", caller) {
+		w.t.Errorf("%s of %s is sent, but access have %v", it.ActionID, caller, access.Callers)
+	}
+	seen, err := staging.ParseReservations(it.Reservations)
+	if err != nil || len(seen.Limits) != len(walkMost) {
+		w.t.Errorf("%s is sent with the reservations %s", it.ActionID, it.Reservations)
+	}
+	for _, r := range seen.Limits {
+		if r.Before+r.Amount > walkMost[r.Name] {
+			w.t.Errorf("%s is sent although %s allows %d: %+v", it.ActionID, r.Name, walkMost[r.Name], r)
+		}
+	}
+}
+
+// checkLedger compares the ledger with the actions and with what the rules allow.
+func (w *walk) checkLedger() {
+	storetest.CheckLedger(w.t, w.r.store.Store, "acme")
+	rows, err := w.r.store.ListUsage(context.Background(), ports.UsageFilter{TenantID: "acme", Limit: ports.MaxBatch})
+	if err != nil {
+		w.t.Fatal(err)
+	}
+	for _, row := range rows {
+		if row.Sum() > walkMost[row.LimitName] {
+			w.t.Errorf("more is permitted than the rules allow: %+v", row)
+		}
+	}
+}
+
 func (w *walk) note(format string, args ...any) {
 	w.log = append(w.log, fmt.Sprintf(format+"\n", args...))
 }
@@ -249,12 +326,15 @@ func pick[T any](rnd *rand.Rand, of []T) T { return of[rnd.IntN(len(of))] }
 func (w *walk) step() {
 	ctx, svc := context.Background(), w.r.svc
 	person := pick(w.rnd, []string{"alice", "bob", "carol"})
-	switch op := w.rnd.IntN(20); op {
+	switch op := w.rnd.IntN(21); op {
 	case 0, 1, 2, 3:
 		req := rigRequest(fmt.Sprint("db", w.rnd.IntN(4)), fmt.Sprint(1+w.rnd.IntN(3)))
 		req.ActionID = fmt.Sprintf("act_%03d", len(w.log))
 		if w.rnd.IntN(8) == 0 {
 			req.Binding.Actor.ID = "mallory"
+		}
+		if w.rnd.IntN(4) == 0 {
+			req.Binding.Agent = &envelope.Principal{Type: "agent", ID: "bot"}
 		}
 		if w.rnd.IntN(10) == 0 {
 			w.fail["StageIntent"] = 1
@@ -263,6 +343,11 @@ func (w *walk) step() {
 		sub, err := svc.Submit(ctx, req)
 		delete(w.fail, "StageIntent")
 		w.note("submit %s %s amount %s -> %s replayed=%v %v", req.ActionID, req.Action.Target.ID, req.Action.Arguments, sub.Intent.State, sub.Replayed, err)
+		if errors.Is(err, ErrUnknownTool) {
+			w.refused["no access"]++
+		} else if w.bundled {
+			w.refused[sub.Evaluation.Reason]++
+		}
 		if sub.Replayed && (w.effectsTotal() != before || sub.Intent.ActorID != req.Binding.Actor.ID) {
 			w.t.Error("a replay had an effect or showed the action of somebody else")
 		}
@@ -331,6 +416,10 @@ func (w *walk) step() {
 		w.mood = pick(w.rnd, []string{"calm", "calm", "calm", "tense", "risky", "deny", "broken"})
 		w.note("mood %s", w.mood)
 	case 19:
+		if w.bundled {
+			w.setAccess(pick(w.rnd, [][]string{{"*"}, {"*"}, {"*"}, {"alice"}, {"bot", "mallory"}})...)
+		}
+	case 20:
 		w.advance(pick(w.rnd, []time.Duration{time.Second, 20 * time.Second, time.Minute, 6 * time.Minute, 40 * time.Minute}))
 	}
 }
@@ -397,6 +486,7 @@ func sortedKeys[V any](m map[string]V) []string {
 // check compares every action with the last look at it.
 func (w *walk) check() {
 	ctx := context.Background()
+	changed := false
 	open := map[string]string{} // slot -> action that may still have an effect
 	for _, id := range w.actions {
 		it := w.stored(id)
@@ -441,7 +531,11 @@ func (w *walk) check() {
 		if known && before.Version == it.Version {
 			continue
 		}
+		changed = true
 		w.reached[it.State]++
+		if it.FailureReason == "ACCESS_REVOKED" {
+			w.refused["ACCESS_REVOKED"]++
+		}
 
 		// 6: the last event names the state, and the chain is intact.
 		chain, err := w.r.store.AuditChain(ctx, "acme", id, 0, 1000)
@@ -466,6 +560,9 @@ func (w *walk) check() {
 		if state != string(it.State) {
 			w.t.Errorf("%s is %s, but its history ends with %s", id, it.State, state)
 		}
+	}
+	if changed {
+		w.checkLedger()
 	}
 }
 

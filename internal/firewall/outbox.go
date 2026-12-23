@@ -368,7 +368,7 @@ func (s *Service) sendApproval(ctx context.Context, m ports.OutboxEvent, round u
 		ActionHash: it.ActionHash, PolicyVersion: it.PolicyVersion, ExpiresAt: it.ExpiresAt,
 	}
 	for _, route := range it.RequiredRoutes {
-		body.Routes = append(body.Routes, ApprovalRoute{RouteID: route, Token: tokens[route], SelfApprovalForbidden: selfApprovalForbidden(it, route)})
+		body.Routes = append(body.Routes, ApprovalRoute{RouteID: route, Token: tokens[route], SelfApprovalForbidden: s.ownApprovalForbidden(it, route)})
 	}
 	return true, post(ctx, s.approvalWebhook, m.ID, body)
 }

@@ -17,6 +17,7 @@ import (
 	"action-firewall/internal/audit"
 	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
+	"action-firewall/internal/storage/storetest"
 )
 
 // stress lets many callers do everything at once to few actions. Time is a
@@ -106,9 +107,17 @@ func (x *stress) submit() {
 	in.Intent.NonceHash = randomHex(x.T, 32)
 	in.Intent.ExpiresAt = at.Add(5 * time.Second)
 	in.Effects = versioned(nil)
+	in.Intent.ActorID = fmt.Sprintf("actor_%d", rand.IntN(8))
+	if rand.IntN(3) == 0 { // TestUsageUnderLoad has more of this
+		in.Counters = []staging.CounterSpec{{Name: "recent", Dimension: staging.DimensionActor, Window: time.Minute}}
+		in.Limits = []staging.LimitReservation{{Name: "amount", Spec: "s1", Principal: "user/" + in.Intent.ActorID, WindowStart: at.Truncate(10 * time.Minute), Amount: rand.Int64N(10)}}
+	}
 	in.Decide = func(dc staging.DecisionContext) (staging.InitialDecision, error) {
 		if dc.KeySeen {
 			return staging.InitialDecision{State: staging.Rejected, FailureReason: "DUPLICATE"}, nil
+		}
+		if len(dc.Usage) != len(in.Limits) || dc.Usage["amount"] > mostAmount {
+			return staging.InitialDecision{State: staging.Rejected, FailureReason: "TOO_MUCH"}, nil
 		}
 		return allowed(dc)
 	}
@@ -358,6 +367,9 @@ func (x *stress) check(db *sql.DB) {
 	}
 }
 
+// mostAmount is reached at times: succeeded actions use it up.
+const mostAmount = 300
+
 // TestStoreUnderLoad runs for two seconds, or for ACTION_FIREWALL_STRESS.
 func TestStoreUnderLoad(t *testing.T) {
 	db := NewMigratedDB(t)
@@ -381,6 +393,7 @@ func TestStoreUnderLoad(t *testing.T) {
 	}
 	wg.Wait()
 	x.check(db)
+	storetest.CheckLedger(t, x.s, "tenant_a")
 	t.Log(fmt.Sprint(x.calls), "repeated transactions:", x.s.repeats.Load())
 	for _, call := range []string{"submit", "approve", "claim", "begin", "settle", "expire", "cancel", "reconcile", "deliver"} {
 		if x.calls[call] == 0 {

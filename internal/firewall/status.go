@@ -100,7 +100,7 @@ func (s *Service) OpenReviews(it staging.Intent, grants []staging.ApprovalGrant,
 		if !now.Before(it.ExpiresAt) {
 			return Reviews{}
 		}
-		return Reviews{Approve: openRoutes(it, grants, person, requester), Reject: true}
+		return Reviews{Approve: s.openRoutes(it, grants, person, requester), Reject: true}
 	case staging.Quarantined:
 		return Reviews{Release: !requester, Close: true}
 	case staging.Unknown:
@@ -109,7 +109,7 @@ func (s *Service) OpenReviews(it staging.Intent, grants []staging.ApprovalGrant,
 	return Reviews{}
 }
 
-func openRoutes(it staging.Intent, grants []staging.ApprovalGrant, person string, requester bool) []string {
+func (s *Service) openRoutes(it staging.Intent, grants []staging.ApprovalGrant, person string, requester bool) []string {
 	var rules staging.ApprovalRules
 	if len(it.ApprovalRules) > 0 {
 		var err error
@@ -118,13 +118,13 @@ func openRoutes(it staging.Intent, grants []staging.ApprovalGrant, person string
 		}
 	}
 	current := it.CurrentGrants(grants)
-	if rules.DistinctApprovers && slices.ContainsFunc(current, func(g staging.ApprovalGrant) bool { return staging.SamePrincipal(g.ApprovedBy, person) }) {
+	if (rules.DistinctApprovers || s.actions[it.ToolName].DistinctApprovers) && slices.ContainsFunc(current, func(g staging.ApprovalGrant) bool { return staging.SamePrincipal(g.ApprovedBy, person) }) {
 		return nil
 	}
 	var open []string
 	for _, route := range it.RequiredRoutes {
 		granted := slices.ContainsFunc(current, func(g staging.ApprovalGrant) bool { return g.RouteID == route })
-		if !granted && !(requester && selfApprovalForbidden(it, route)) {
+		if !granted && !(requester && s.ownApprovalForbidden(it, route)) {
 			open = append(open, route)
 		}
 	}

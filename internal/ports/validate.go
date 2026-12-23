@@ -66,7 +66,7 @@ func (in ReplayQuery) Validate() error {
 }
 
 func (in StageInput) Validate() error {
-	return firstOf(change(in.Now, in.Effects), check(in.Decide != nil, "Decide is required"))
+	return firstOf(change(in.Now, in.Effects), check(in.Decide != nil, "Decide is required"), in.checkLimits())
 }
 
 // CheckDecision checks what the Decide callback of StageIntent returned. held

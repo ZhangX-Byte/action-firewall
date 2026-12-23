@@ -24,6 +24,7 @@ import (
 	actionfirewall "action-firewall"
 	"action-firewall/internal/api"
 	"action-firewall/internal/audit"
+	"action-firewall/internal/bundle"
 	"action-firewall/internal/demobackend"
 	"action-firewall/internal/envelope"
 	"action-firewall/internal/executor"
@@ -45,6 +46,7 @@ type serverConfig struct {
 	MigrationsDir    string
 	PolicyPath       string
 	DefinitionPath   string
+	Bundles          []bundle.Bundle // replace the two files
 	AuditPath        string
 	FactEndpoint     string
 	FactToken        string
@@ -72,6 +74,7 @@ func runServe(args []string, out io.Writer) error {
 	addr := flags.String("addr", envOr("PORT", ":8080"), "HTTP listen address")
 	defPath := flags.String("definition", envOr("ACTION_FIREWALL_DEFINITION_PATH", "examples/refund-demo/action-definition.yaml"), "action definition YAML")
 	polPath := flags.String("policy", envOr("ACTION_FIREWALL_POLICY_PATH", "policies/refund.yaml"), "policy YAML")
+	actionsFlag := flags.String("actions-dir", os.Getenv("ACTION_FIREWALL_ACTIONS_DIR"), "directory of action bundles, instead of -definition and -policy")
 	auditPath := flags.String("audit", envOr("ACTION_FIREWALL_AUDIT_PATH", "audit.jsonl"), "JSONL copy of the audit log, or off")
 	migrationsDir := flags.String("migrations", envOr("ACTION_FIREWALL_MIGRATIONS_DIR", "migrations"), "SQL migrations directory")
 	defaultShadow := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_MODE"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_MODE") == "1"
@@ -83,11 +86,15 @@ func runServe(args []string, out io.Writer) error {
 		}
 		return err
 	}
+	actionsDir, err := actionsDirectory(flags, *actionsFlag)
+	if err != nil {
+		return err
+	}
 	listenAddr := strings.TrimSpace(*addr)
 	if listenAddr != "" && !strings.Contains(listenAddr, ":") {
 		listenAddr = ":" + listenAddr
 	}
-	demoMode := strings.EqualFold(os.Getenv("ACTION_FIREWALL_DEMO_MODE"), "true") || os.Getenv("ACTION_FIREWALL_DEMO_MODE") == "1"
+	demoMode := demoModeSet()
 	autoMigrate := strings.EqualFold(os.Getenv("ACTION_FIREWALL_AUTO_MIGRATE"), "true") || os.Getenv("ACTION_FIREWALL_AUTO_MIGRATE") == "1"
 
 	role, err := parseRole(*roleFlag)
@@ -113,10 +120,10 @@ func runServe(args []string, out io.Writer) error {
 	}
 
 	factEndpoint := os.Getenv("ACTION_FIREWALL_FACT_ENDPOINT")
-	factToken := envOr("ACTION_FIREWALL_FACT_TOKEN", "")
-	if demoMode && factToken == "" {
-		factToken = "demo-fact-token-0123456789"
+	if actionsDir != "" && !demoMode {
+		factEndpoint = "" // each bundle has its own
 	}
+	factToken := demoFactToken(demoMode)
 	if err := validateFactToken(factToken, factEndpoint, demoMode); err != nil {
 		return err
 	}
@@ -128,6 +135,14 @@ func runServe(args []string, out io.Writer) error {
 	times, err := loadTiming()
 	if err != nil {
 		return err
+	}
+	fromBundles := bundleSettings{Timing: times, Demo: demoMode, FactToken: factToken, Channels: channelNames(notifyChannels, demoMode)}
+	var bundles []bundle.Bundle
+	if actionsDir != "" {
+		if bundles, err = loadBundles(actionsDir, fromBundles); err != nil {
+			return err
+		}
+		warnIgnored(demoMode)
 	}
 	approvalWebhook, resultWebhook, err := loadWebhooks(demoMode)
 	if err != nil {
@@ -146,6 +161,7 @@ func runServe(args []string, out io.Writer) error {
 		MigrationsDir:    *migrationsDir,
 		PolicyPath:       *polPath,
 		DefinitionPath:   *defPath,
+		Bundles:          bundles,
 		AuditPath:        *auditPath,
 		FactEndpoint:     factEndpoint,
 		FactToken:        factToken,
@@ -224,7 +240,7 @@ func runServe(args []string, out io.Writer) error {
 			ShadowNotify: cfg.ShadowNotify,
 		})
 	} else if cfg.DemoMode {
-		notifyDispatcher, err = notify.NewPreviewDispatcher([]string{"team-db-alerts", "team-ci-alerts"})
+		notifyDispatcher, err = notify.NewPreviewDispatcher(demoChannels)
 		if err != nil {
 			return fmt.Errorf("configure demo preview notify channels: %w", err)
 		}
@@ -261,7 +277,12 @@ func runServe(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	if err := registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.Downstream, cfg.DemoMode); err != nil {
+	if len(cfg.Bundles) > 0 {
+		err = registerBundles(svc, cfg.Bundles, fromBundles)
+	} else {
+		err = registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.Downstream, cfg.DemoMode)
+	}
+	if err != nil {
 		return err
 	}
 	if cfg.DemoMode {
@@ -340,6 +361,10 @@ func newConsole(cfg serverConfig, svc *firewall.Service, ready func(context.Cont
 		auth := roundAuth{callerAuth, approverAuth, handler}
 		callers, approvers = auth, auth
 	}
+	fixtures := loadBuiltinFixture
+	if len(cfg.Bundles) > 0 {
+		fixtures = bundleFixtures(svc)
+	}
 	uiHandler, err := webui.Handler()
 	if err != nil {
 		return nil, fmt.Errorf("init web ui: %w", err)
@@ -354,7 +379,7 @@ func newConsole(cfg serverConfig, svc *firewall.Service, ready func(context.Cont
 		AllowedOrigin: cfg.AllowedOrigin,
 		UI:            uiHandler,
 		Readiness:     ready,
-		Fixtures:      loadBuiltinFixture,
+		Fixtures:      fixtures,
 	})
 	if err != nil {
 		return nil, err
@@ -793,6 +818,11 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 		},
 	}
 	return callers, approvers, roles
+}
+
+func demoModeSet() bool {
+	value := os.Getenv("ACTION_FIREWALL_DEMO_MODE")
+	return strings.EqualFold(value, "true") || value == "1"
 }
 
 func loadTokenMaps(demoMode bool) (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole, error) {
@@ -1362,11 +1392,20 @@ func validateFactToken(token, endpoint string, demoMode bool) error {
 		}
 		return nil
 	}
-	if len(token) < 16 {
-		return fmt.Errorf("ACTION_FIREWALL_FACT_TOKEN must be at least 16 bytes (got %d)", len(token))
+	if err := checkFactToken(token, demoMode); err != nil {
+		return fmt.Errorf("ACTION_FIREWALL_FACT_TOKEN %w", err)
 	}
-	if isPublicOrPlaceholder(token) {
-		return errors.New("ACTION_FIREWALL_FACT_TOKEN must not use a public demo or placeholder value in non-demo mode")
+	return nil
+}
+
+func checkFactToken(token string, demoMode bool) error {
+	switch {
+	case demoMode:
+		return nil
+	case len(token) < 16:
+		return fmt.Errorf("must be at least 16 bytes (got %d)", len(token))
+	case isPublicOrPlaceholder(token):
+		return errors.New("must not use a public demo or placeholder value in non-demo mode")
 	}
 	return nil
 }

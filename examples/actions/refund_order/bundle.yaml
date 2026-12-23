@@ -1,0 +1,55 @@
+# Refunds with an amount limit per person and day.
+#
+#   action-firewall bundle check examples/actions
+#   action-firewall serve --actions-dir examples/actions
+#
+# Every key is checked at startup, and a mistake stops the start.
+apiVersion: actionfirewall/v1
+kind: ActionBundle
+
+# Both files have to be inside this directory.
+definition: definition.yaml
+policy: policy.yaml
+
+# Who may use the tool. For everybody else it does not exist. A caller is the id of the
+# agent, or that of the actor if there is no agent. "*" stands for all; name your
+# tenants here. The demo backend gives its tenants a new name at every reset, so this
+# example cannot.
+access:
+  tenants: ["*"]
+  callers: [support-agent]
+
+# Where the facts come from. facts/v2 tells the endpoint which action it is asked for,
+# and its answer has to repeat that. It sees no argument that is not listed here.
+facts:
+  protocol: facts/v2
+  endpoint: "http://127.0.0.1:8090/facts" # http://demo-backend:8090 in docker-compose.yml
+  token_env: ACTION_FIREWALL_FACT_TOKEN # the name of the variable, never the token
+  max_age: 30s
+  send_arguments: [amount, currency]
+
+# Where a permitted refund is sent. exec/v2 can be asked what became of a request whose
+# answer was lost. verifies_credential is a promise of that service: it applies nothing
+# once the credential has expired. Do not set it for one that does not check.
+executor:
+  protocol: exec/v2
+  endpoint: "http://127.0.0.1:8090/execute"
+  query_endpoint: "http://127.0.0.1:8090/query"
+  timeout: 10s
+  verifies_credential: true
+
+# policy.yaml reads this sum as usage["actor_day_amount"]: what the same actor has
+# refunded or reserved since midnight in Shanghai, without the refund in question.
+# Refunds that wait for an approval count, refunds that failed do not.
+limits:
+  - name: actor_day_amount
+    dimension: actor
+    window: day
+    sum: arguments.amount
+    timezone: Asia/Shanghai
+
+# Nobody approves an own refund. Only allow_self_approval: true would leave that to the
+# policy.
+approval:
+  ttl: 30m
+  distinct_approvers: true

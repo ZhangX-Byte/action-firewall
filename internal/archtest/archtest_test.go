@@ -17,7 +17,7 @@ const (
 	root   = "../.."
 )
 
-var core = []string{"staging", "envelope", "policy", "redact", "audit", "facts", "executor", "ports", "firewall", "worker"}
+var core = []string{"staging", "envelope", "policy", "redact", "audit", "facts", "executor", "inspect", "ports", "firewall", "worker", "bundle"}
 
 // forbidden import paths, each with everything below it.
 var forbidden = []string{
@@ -26,13 +26,15 @@ var forbidden = []string{
 	module + "/internal/mcp",
 	module + "/internal/webui",
 	module + "/internal/demobackend",
+	module + "/internal/inspect/mysqlsql",
+	"github.com/pingcap",
 	module + "/cmd",
 }
 
 func TestCoreDoesNotImportAdapters(t *testing.T) {
 	trackSources(t)
 	for _, platform := range [][]string{nil, {"GOOS=js", "GOARCH=wasm"}} {
-		graph := importGraph(t, platform)
+		graph := importGraph(t, platform, "./internal/...")
 		for _, name := range core {
 			pkg := module + "/internal/" + name
 			if _, ok := graph[pkg]; !ok {
@@ -42,6 +44,20 @@ func TestCoreDoesNotImportAdapters(t *testing.T) {
 			if chain := findViolation(graph, pkg); chain != nil {
 				t.Errorf("%v: core package reaches a forbidden one: %s", platform, strings.Join(chain, " -> "))
 			}
+		}
+	}
+}
+
+// The SQL parser would add 21 MB to the browser demo.
+func TestTheBrowserDemoHasNoParser(t *testing.T) {
+	trackSources(t)
+	graph := importGraph(t, []string{"GOOS=js", "GOARCH=wasm"}, "./cmd/action-firewall")
+	if graph[module+"/internal/policy"] == nil {
+		t.Fatal("the graph is incomplete")
+	}
+	for pkg := range graph {
+		if strings.HasPrefix(pkg, "github.com/pingcap") || pkg == module+"/internal/inspect/mysqlsql" {
+			t.Errorf("the js/wasm build contains %s", pkg)
 		}
 	}
 }
@@ -86,9 +102,9 @@ func findViolation(graph map[string][]string, pkg string) []string {
 	return nil
 }
 
-func importGraph(t *testing.T, env []string) map[string][]string {
+func importGraph(t *testing.T, env []string, pattern string) map[string][]string {
 	t.Helper()
-	cmd := exec.Command("go", "list", "-deps", "-f", `{{.ImportPath}}{{range .Imports}} {{.}}{{end}}`, "./internal/...")
+	cmd := exec.Command("go", "list", "-deps", "-f", `{{.ImportPath}}{{range .Imports}} {{.}}{{end}}`, pattern)
 	cmd.Dir = root
 	cmd.Env = append(os.Environ(), env...)
 	var stderr strings.Builder
@@ -111,14 +127,16 @@ func importGraph(t *testing.T, env []string) map[string][]string {
 // otherwise repeat an old "ok" after an import was added.
 func trackSources(t *testing.T) {
 	t.Helper()
-	err := filepath.WalkDir(filepath.Join(root, "internal"), func(path string, d fs.DirEntry, err error) error {
-		if err != nil || d.IsDir() || filepath.Ext(path) != ".go" {
+	for _, dir := range []string{"internal", "cmd"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || filepath.Ext(path) != ".go" {
+				return err
+			}
+			_, err = os.ReadFile(path)
 			return err
+		})
+		if err != nil {
+			t.Fatal(err)
 		}
-		_, err = os.ReadFile(path)
-		return err
-	})
-	if err != nil {
-		t.Fatal(err)
 	}
 }

@@ -146,7 +146,7 @@ func (f demoFacts) Fetch(ctx context.Context, q facts.Query) (facts.Snapshot, er
 		c.Hash = snap.SnapshotHash
 		c.Values = make(map[string]any)
 		for _, key := range []string{
-			"owner_id", "return_received", "currency", "paid_amount", "refunded_amount",
+			"owner_id", "return_received", "currency", "paid_amount", "refunded_amount", "amount_refundable",
 			"legacy_available_minor", "new_available_minor", "in_monthly_payee_list", "account_frozen",
 			"environment", "database_write_allowed", "row_estimate_available", "estimated_rows",
 			"ci_passed", "security_scan_passed", "touches_sensitive_path", "ai_authored", "changed_lines", "recent_merges_1h",

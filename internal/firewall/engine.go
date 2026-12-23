@@ -140,7 +140,13 @@ func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *rec
 	if err := json.Unmarshal(it.ActionPayload, &r.env); err != nil {
 		return fail("RECHECK_ENVELOPE_ERROR", err)
 	}
-	snap, factMap, err := s.fetchFacts(ctx, r.reg, r.env)
+	if tc := r.env.TrustedContext; !r.reg.permits(it.TenantID, tc.Agent, tc.Actor) {
+		// Before anything is asked or sent on behalf of this caller.
+		r.eval = r.versioned(it, policy.Result{Decision: policy.Deny, PolicyVersion: r.reg.Engine.Version(), Reason: "ACCESS_REVOKED", Matched: []string{}})
+		r.details = map[string]any{"shadow": s.shadowMode, "shadow_mode": s.shadowMode, "would_decide": string(r.eval.Decision)}
+		return r, nil
+	}
+	snap, factMap, err := s.fetchFacts(ctx, r.reg, r.env, it.ActionHash)
 	if err != nil {
 		return fail("RECHECK_FACT_PROVIDER_ERROR", err)
 	}
@@ -169,10 +175,17 @@ func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *rec
 	if err != nil {
 		return fail("RECHECK_GRANT_QUERY_ERROR", err)
 	}
-	var grants []policy.ApprovalGrant
-	for _, g := range it.CurrentGrants(stored) {
-		grants = append(grants, policy.ApprovalGrant{RouteID: g.RouteID, ActionHash: g.ActionHash, PolicyVersion: g.PolicyVersion})
+	current := it.CurrentGrants(stored)
+	for _, g := range current {
 		r.approvers = append(r.approvers, g.ApprovedBy)
+	}
+	given := len(current)
+	if r.reg.Engine.Accepts(it.PolicyVersion) { // else all of them are invalid
+		current = r.reg.standing(it, current)
+	}
+	var grants []policy.ApprovalGrant
+	for _, g := range current {
+		grants = append(grants, policy.ApprovalGrant{RouteID: g.RouteID, ActionHash: g.ActionHash, PolicyVersion: g.PolicyVersion})
 	}
 	if it.QuarantineReviewedBy != "" {
 		r.approvers = append(r.approvers, it.QuarantineReviewedBy)
@@ -180,7 +193,9 @@ func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *rec
 	}
 
 	start := time.Now()
-	in := policy.EvaluationInput{Envelope: r.env, Facts: factMap, Counters: counters, IdempotencyKeySeen: &blockedByOther}
+	// Without the sums of the submission the engine denies.
+	usage, _ := it.SeenUsage(r.reg.Engine.Limits())
+	in := policy.EvaluationInput{Envelope: r.env, Facts: factMap, Counters: counters, IdempotencyKeySeen: &blockedByOther, Usage: usage}
 	r.eval = r.evaluate(ctx, it, in, grants)
 	if r.eval.Decision == policy.Approve && len(grants) > 0 {
 		// A new round starts. Grants of this one will not count in it, so it has to
@@ -190,6 +205,7 @@ func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *rec
 	if blockedByOther {
 		r.eval = denyDuplicate(r.eval)
 	}
+	r.eval = r.versioned(it, r.reg.restrict(r.eval))
 	if len(r.approvers) > 0 { // a direct permit was already counted when it was given
 		s.recordEval(it.TenantID, r.eval.Decision, time.Since(start))
 	}
@@ -202,7 +218,26 @@ func (s *Service) recheck(ctx context.Context, it staging.Intent) (recheck, *rec
 		"shadow_mode":  s.shadowMode,
 		"would_decide": string(r.eval.Decision),
 	}
+	if void := given - len(current); void > 0 {
+		r.details["void_approvals"] = void
+	}
 	return r, nil
+}
+
+// versioned keeps the version an action was submitted with, if the engine accepts it.
+// Its grants and the stored evaluation are recognized by it.
+func (r recheck) versioned(it staging.Intent, eval policy.Result) policy.Result {
+	if r.reg.Engine.Accepts(it.PolicyVersion) {
+		eval.PolicyVersion = it.PolicyVersion
+	}
+	return eval
+}
+
+// explain adds the limits and the inspection of the recheck to its audit event.
+func (r recheck) explain(after staging.Intent) map[string]any {
+	reserved, _ := staging.ParseReservations(after.Reservations)
+	explain(r.details, r.reg, reserved.Limits, r.eval, after)
+	return r.details
 }
 
 // evaluate binds the evaluation to the action and the policy version that were
@@ -215,7 +250,7 @@ func (r recheck) evaluate(ctx context.Context, it staging.Intent, in policy.Eval
 	if len(grants) > 0 {
 		return engine.Recheck(ctx, in, grants)
 	}
-	if hash, err := in.Envelope.ActionHash(); err != nil || hash != it.ActionHash || engine.Version() != it.PolicyVersion {
+	if hash, err := in.Envelope.ActionHash(); err != nil || hash != it.ActionHash || !engine.Accepts(it.PolicyVersion) {
 		return policy.Result{Decision: policy.Deny, PolicyVersion: engine.Version(), Reason: "PERMIT_INVALIDATED", Matched: []string{}}
 	}
 	return engine.Evaluate(ctx, in)
@@ -269,7 +304,7 @@ func (s *Service) refuse(ctx context.Context, it staging.Intent, r recheck) (Sub
 	}
 	j := s.journal(now)
 	in.Effects = j.effects(func(after staging.Intent) effect {
-		fx := effect{events: []audit.Event{withEvaluation(s.event(after, eventType, now, r.details), r.eval)}}
+		fx := effect{events: []audit.Event{withEvaluation(s.event(after, eventType, now, r.explain(after)), r.eval)}}
 		if after.State == staging.PendingApproval {
 			fx.messages = s.approvalMessage(after)
 		} else {
@@ -343,10 +378,10 @@ func (s *Service) begin(ctx context.Context, it staging.Intent, r recheck) (exec
 	run := execution{startedAt: now, credentialExpires: now.Add(s.credentialTTL), begun: s.journal(now)}
 	run.it, err = s.store.BeginExecution(ctx, ports.BeginInput{
 		Ref: ports.RefOf(it), WorkerID: s.workerID, ExecutorID: s.executorID, AttemptID: attemptID,
-		Lease: s.executionTimeout + ports.ExecutionLeaseMargin, Evaluation: encoded, Facts: r.facts, Now: now,
+		Lease: s.timeoutOf(r.reg) + ports.ExecutionLeaseMargin, Evaluation: encoded, Facts: r.facts, Now: now,
 		Effects: run.begun.effects(func(after staging.Intent) effect {
 			return effect{
-				events:  []audit.Event{withEvaluation(s.event(after, "recheck.allowed", now, r.details), r.eval)},
+				events:  []audit.Event{withEvaluation(s.event(after, "recheck.allowed", now, r.explain(after)), r.eval)},
 				attempt: &ports.AttemptChange{Start: &ports.AttemptStart{WorkerID: s.workerID, CredentialExpiresAt: run.credentialExpires}},
 			}
 		}),
@@ -406,7 +441,7 @@ func (s *Service) callDownstream(ctx context.Context, run execution, r recheck) 
 	if now.Sub(run.startedAt) > maxStartDelay {
 		return notSent("EXECUTION_START_DELAYED")
 	}
-	ctx, cancel := detached(ctx, s.executionTimeout)
+	ctx, cancel := detached(ctx, s.timeoutOf(r.reg))
 	defer cancel()
 	outcome = executor.Run(ctx, r.reg.Executor, executor.Request{
 		Envelope:          r.env,

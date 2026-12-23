@@ -164,6 +164,30 @@ settings and secrets**. Apply migrations once before they start, with
 `action-firewall migrate`. Give a process 90 seconds to stop; it finishes what it has
 begun and logs the exact figure for its settings.
 
+### Your own tools
+
+An **action bundle** is a directory with everything the gateway needs for one tool: its
+arguments, its rules, who may use it, and the services that supply facts and execute it.
+
+```sh
+action-firewall bundle check examples/actions    # needs no database
+action-firewall serve --actions-dir examples/actions
+```
+
+Beyond the rules themselves a bundle can have
+
+- **limits**, such as at most 10,000 per person and day. Actions that wait for an approval
+  count, so nobody gets around a limit by submitting many at once;
+- an **SQL gate** for tools that take MySQL statements. A real parser refuses second
+  statements, other tables, files, variables and unknown functions. Rules can then allow
+  only statements that name their rows, such as `WHERE id = 42`. It reads text and does not
+  know how many rows are affected, so it adds to the rights of the database user and does not
+  replace them.
+
+[**Action bundles**](docs/action-bundles.md) is the reference, with every key, the protocols
+for your services, an example that runs and a checklist. Without `--actions-dir` the gateway has
+one tool, from `-definition` and `-policy`.
+
 ### API for callers
 
 | Request | Answer |
@@ -230,8 +254,11 @@ chain or a whole chain were deleted, or that someone recomputed a whole chain.
 - `internal/policy`: bounded CEL policy compiler and evaluator (`deny >
   quarantine > approve > allow`, no first-match short circuit, post-approval
   recheck grants).
+- `internal/bundle`: reads and checks action bundles.
+- `internal/inspect`: what rules can know about an SQL statement; the MySQL parser is in
+  `mysqlsql` and only part of native builds.
 - `internal/staging`: `Action Intent` state machine, single-use signed approval
-  tokens, and predefined time-window counter specifications.
+  tokens, limits, and predefined time-window counter specifications.
 - `internal/firewall`: every step an action goes through, from submit to
   reconciliation.
 - `internal/worker`: decides when those steps run (claims, polls, sweeps, message

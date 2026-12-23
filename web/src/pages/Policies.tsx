@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
+import { BundleSettings } from '../components/Checks';
 import { StatusBadge } from '../components/ui';
 import type { ActivePolicy, ReplayReport } from '../types';
 
@@ -94,6 +95,8 @@ export function Policies() {
   };
 
   const activePolicy = policies.find((item) => item.tool === selectedTool);
+  // The server has replay cases only for its built-in policies, never for a bundle.
+  const isBundle = !!activePolicy?.access;
 
   return (
     <div className="space-y-4">
@@ -117,7 +120,7 @@ export function Policies() {
         )}
       </div>
 
-      {meta?.demo_mode && selectedTool === 'refund_order' && (
+      {meta?.demo_mode && selectedTool === 'refund_order' && !isBundle && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950">
           <button type="button" disabled={busy || !/500\b/.test(draftYAML)}
             className="rounded-md bg-indigo-700 px-3 py-2 font-medium text-white disabled:opacity-50"
@@ -180,7 +183,7 @@ export function Policies() {
                 }}
                 className="max-w-full rounded border border-border bg-white px-2 py-1 text-[11px] text-slate-700"
               >
-                <option value={selectedTool || 'refund_order'}>{P.builtinPrefix} {selectedTool || 'refund_order'}</option>
+                <option value={selectedTool || 'refund_order'}>{isBundle ? P.noBuiltinCases : `${P.builtinPrefix} ${selectedTool || 'refund_order'}`}</option>
                 {uploadedJSONL && <option value="upload">{P.filePrefix} {uploadName}</option>}
               </select>
               <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50">
@@ -195,7 +198,7 @@ export function Policies() {
               </label>
               <button
                 type="button"
-                disabled={busy || !draftYAML.trim()}
+                disabled={busy || !draftYAML.trim() || (isBundle && !uploadedJSONL)}
                 onClick={() => void onReplay()}
                 className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
               >
@@ -268,6 +271,8 @@ export function Policies() {
           )}
         </section>
       </div>
+
+      {activePolicy && <BundleSettings policy={activePolicy} />}
 
       {activePolicy && activePolicy.rules && activePolicy.rules.length > 0 && (
         <section className="rounded-lg border border-border bg-white shadow-sm overflow-hidden">

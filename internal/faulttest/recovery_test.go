@@ -15,7 +15,7 @@ import (
 // action to the right end.
 func TestRecovery(t *testing.T) {
 	t.Parallel()
-	in := newInstall(t)
+	in := newInstall(t, rules{})
 	apiLink, workerLink := newProxy(t, in.dsn), newProxy(t, in.dsn)
 	api := in.serve("api", apiLink)
 

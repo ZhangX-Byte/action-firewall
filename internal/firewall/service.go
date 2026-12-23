@@ -6,6 +6,7 @@
 // store call that carries its audit events and messages:
 //
 //	submit.go     validate, evaluate, commit
+//	bundle.go     what a bundle adds: access, limits, settings per tool
 //	engine.go     claim, recheck, begin, send, settle
 //	review.go     approvals, quarantine, cancellation, manual resolution
 //	reconcile.go  ask the downstream about unknown results
@@ -31,6 +32,7 @@ import (
 	"time"
 
 	"action-firewall/internal/audit"
+	"action-firewall/internal/bundle"
 	"action-firewall/internal/envelope"
 	"action-firewall/internal/executor"
 	"action-firewall/internal/facts"
@@ -54,6 +56,10 @@ type ActionRegistration struct {
 	PolicyYAML []byte
 	// DistinctApprovers demands a different person for each route of a round.
 	DistinctApprovers bool
+	// bundle has everything that only bundles can say: access, timeout, maximum age of
+	// facts, approval settings. nil means as in v0.4, which includes that everybody has
+	// access. Only RegisterBundle sets it.
+	bundle *bundle.Bundle
 }
 
 type AuditErrorHandler func(audit.Event, error)
@@ -235,7 +241,11 @@ func (s *Service) RegisterAction(reg ActionRegistration) error {
 	if name == StatusToolName {
 		return fmt.Errorf("tool name %q is reserved", name)
 	}
-	if _, exists := s.actions[name]; !exists {
+	old, exists := s.actions[name]
+	if exists && old.bundle != nil && reg.bundle == nil {
+		return fmt.Errorf("tool %q belongs to a bundle", name) // it would lose its access list
+	}
+	if !exists {
 		s.order = append(s.order, name)
 	}
 	s.actions[name] = reg

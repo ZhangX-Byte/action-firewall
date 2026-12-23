@@ -2,9 +2,13 @@ package policy
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"slices"
 
 	"action-firewall/internal/envelope"
+	"action-firewall/internal/inspect"
+	"action-firewall/internal/staging"
 )
 
 // Evaluate evaluates every rule (no first-match short circuit) and returns
@@ -26,7 +30,7 @@ func (e *Engine) Recheck(ctx context.Context, in EvaluationInput, grants []Appro
 		return invalid
 	}
 	for _, g := range grants {
-		if g.ActionHash != actionHash || g.PolicyVersion != e.version || g.RouteID == "" {
+		if g.ActionHash != actionHash || !e.Accepts(g.PolicyVersion) || g.RouteID == "" {
 			return invalid
 		}
 	}
@@ -41,11 +45,11 @@ func (e *Engine) RecheckAfterQuarantineRelease(ctx context.Context, in Evaluatio
 	grants []ApprovalGrant, waivedRuleIDs []string) Result {
 	invalid := Result{Decision: Deny, PolicyVersion: e.version, Reason: "QUARANTINE_RELEASE_INVALIDATED", Matched: []string{}}
 	currentHash, err := in.Envelope.ActionHash()
-	if err != nil || actionHash == "" || currentHash != actionHash || policyVersion != e.version {
+	if err != nil || actionHash == "" || currentHash != actionHash || !e.Accepts(policyVersion) {
 		return invalid
 	}
 	for _, g := range grants {
-		if g.ActionHash != currentHash || g.PolicyVersion != e.version || g.RouteID == "" {
+		if g.ActionHash != currentHash || !e.Accepts(g.PolicyVersion) || g.RouteID == "" {
 			return invalid
 		}
 	}
@@ -83,8 +87,32 @@ func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []A
 		"counters":             in.Counters,
 		"idempotency_key_seen": *in.IdempotencyKeySeen,
 	}
+	// Before the time limit starts: a parser cannot be interrupted.
+	if e.inspector != nil {
+		report, refusal := e.inspect(args)
+		if refusal != "" {
+			return deny(string(refusal))
+		}
+		res.Inspection = &report
+		for _, v := range inspectVariables {
+			vars[v.name] = v.value(report)
+		}
+	}
+	if len(e.limits) > 0 {
+		for _, l := range e.limits {
+			before, told := in.Usage[l.Name]
+			amount, err := l.Amount(args)
+			if !told || before < 0 || err != nil {
+				return deny("MISSING_OR_INVALID_USAGE")
+			}
+			if _, ok := staging.AddUsage(before, amount); !ok {
+				return deny("LIMIT_OVERFLOW")
+			}
+		}
+		vars[usageVariable] = in.Usage
+	}
 	notifyByDecision := map[Decision][]string{}
-	ctx, cancel := context.WithTimeout(parent, Budget)
+	ctx, cancel := context.WithTimeout(parent, maxDuration)
 	defer cancel()
 	for _, r := range e.rules {
 		if ctx.Err() != nil {
@@ -148,6 +176,46 @@ func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []A
 		res.NotifyChannels = chs
 	}
 	return res
+}
+
+// RefusesArguments tells in advance that the inspector will deny these arguments, so that
+// nobody else has to see them. Everything else is left to the evaluation.
+func (e *Engine) RefusesArguments(raw json.RawMessage) bool {
+	if e.inspector == nil {
+		return false
+	}
+	args, err := e.definition.Arguments.Normalize(raw)
+	if err != nil {
+		return true
+	}
+	_, refusal := e.inspect(args)
+	return refusal != ""
+}
+
+// inspect asks the inspector and trusts it as little as possible: whatever is not
+// a clear yes is a refusal.
+func (e *Engine) inspect(args map[string]any) (report inspect.Report, refusal inspect.Refusal) {
+	defer func() {
+		if recover() != nil {
+			refusal = inspect.Unparseable
+		}
+	}()
+	text, _ := args[e.inspected.Argument].(string)
+	report, err := e.inspector.Inspect(text)
+	switch {
+	case err != nil:
+		if !errors.As(err, &refusal) || refusal == "" {
+			refusal = inspect.Unparseable
+		}
+	case !slices.Contains(e.inspected.AllowStatements, report.Statement):
+		refusal = inspect.StatementNotAllowed
+	}
+	for _, list := range []*[]string{&report.Tables, &report.Functions, &report.BoundColumns} {
+		if *list == nil {
+			*list = []string{} // not null in JSON
+		}
+	}
+	return report, refusal
 }
 
 func grantContains(grants []ApprovalGrant, route string) bool {

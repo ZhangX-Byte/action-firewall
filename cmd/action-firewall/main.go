@@ -45,10 +45,14 @@ var (
 	buildDate = "unknown"
 )
 
-const usage = `Usage: action-firewall demo|serve|migrate|audit verify|eval|bench|replay|version [flags]
+const usage = `Usage: action-firewall demo|serve|bundle check|migrate|audit verify|eval|bench|replay|version [flags]
   demo     Run the zero-dependency in-memory trial mode (no Docker/MySQL required, not for production).
   serve    Run the Action Firewall daemon backed by MySQL 8.4 (/healthz, /readyz, /mcp, /v1, /v2, /api/v1). With -role api or
            -role worker a process only answers requests or only executes actions; both need the same settings.
+           -actions-dir DIR loads the bundles DIR/*/bundle.yaml instead of one -definition and -policy.
+  bundle check DIR
+           Check the bundles of a directory like serve does, but without a database. A variable for a token that is not set
+           is only a note.
   migrate  Apply the SQL migrations and exit, for a deployment job (-migrations).
   audit verify
            Recompute the audit hash chains of all tenants or of one (-tenant, -action). Exit code 1 means that a chain is
@@ -76,6 +80,8 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		return runMigrate(args[1:], out)
 	case "audit":
 		return runAudit(args[1:], out)
+	case "bundle":
+		return runBundle(args[1:], out)
 	}
 	if cmd != "eval" && cmd != "bench" && cmd != "replay" {
 		return errors.New(usage)
@@ -229,6 +235,10 @@ func readBounded(path string, maxBytes int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxBytes+1))
 }
 
+// benchmarkTarget is what 95% of the evaluations have to stay below. An evaluation that
+// takes longer is slow, but not refused.
+const benchmarkTarget = 50 * time.Millisecond
+
 func benchmark(ctx context.Context, enc *json.Encoder, engine *policy.Engine, compileTime time.Duration,
 	cases []policy.EvaluationInput, n int) error {
 	for _, in := range cases {
@@ -257,11 +267,11 @@ func benchmark(ctx context.Context, enc *json.Encoder, engine *policy.Engine, co
 		"compile_us": compileTime.Microseconds(), "p50_us": percentile(50),
 		"p95_us": percentile(95), "p99_us": percentile(99), "evaluation_errors": overruns,
 		"max_cel_cost": peakCost, "cost_limit": policy.TotalCostLimit,
-		"rule_cost_limit": policy.RuleCostLimit, "budget_ms": policy.Budget.Milliseconds(),
+		"rule_cost_limit": policy.RuleCostLimit, "budget_ms": benchmarkTarget.Milliseconds(),
 	}); err != nil {
 		return err
 	}
-	if overruns > 0 || percentile(95) >= float64(policy.Budget.Microseconds()) {
+	if overruns > 0 || percentile(95) >= float64(benchmarkTarget.Microseconds()) {
 		return errors.New("benchmark exceeded the policy evaluation budget")
 	}
 	return nil
