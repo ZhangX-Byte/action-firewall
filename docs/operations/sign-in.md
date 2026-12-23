@@ -195,10 +195,10 @@ action-firewall refused an OIDC token  issuer=https://login.example.com  reason=
 | `a required authentication method is missing in amr` | The person has signed in without the second factor, or the provider does not send `amr` |
 | `the email is not verified` | The account at the provider |
 | `the claim "..." has no configured role` | The person has none of the names below `approvers.roles`. Compare them letter by letter |
-| `the claim "..." is missing or not a list of names` | The mapper of the roles: the claim has to be at the top level of the token |
+| `the claim "..." is missing or not a list of names` | If it happens to one person: they have no role at all, and the provider then leaves the claim out, as Keycloak does. If it happens to everybody: the mapper of the roles, the claim has to be at the top level of the token |
 | `the claim "..." is missing or cannot be an id` | The claim for the tenant, the person or the agent is not in the token, or has characters that an id must not have, see [Every key](#every-key) |
 | `the issuer has refused it: invalid_grant` | The code was too old or used twice. If it happens always, compare the redirect address |
-| `its token endpoint says invalid_client` (or another code) | `client_id`, the secret, the scopes, and whether the client may use the authorization code flow |
+| `its token endpoint says invalid_client` (or another code, Keycloak says `unauthorized_client`) | `client_id`, the secret, the scopes, and whether the client may use the authorization code flow |
 | `its access_token is not a signed token`, `its answer has no access_token` | Use `sign_in.token: id_token`, or let the provider issue signed access tokens for your audience |
 | `the answer comes from another issuer` | `issuer` has to be equal to the parameter `iss` that the provider sends back |
 | `discovery document: ...` | The document of the provider at `/.well-known/openid-configuration` |
