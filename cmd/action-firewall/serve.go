@@ -108,6 +108,10 @@ func runServe(args []string, out io.Writer) error {
 		return err
 	}
 	shadowNotify := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY") == "1"
+	sweepEvery, err := sweepInterval()
+	if err != nil {
+		return err
+	}
 
 	cfg := serverConfig{
 		Addr:             listenAddr,
@@ -291,11 +295,13 @@ func runServe(args []string, out io.Writer) error {
 	if cfg.DemoMode {
 		handler = guardDemo(handler)
 	}
-	httpSrv := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	httpSrv := newHTTPServer(handler, svc.ExecutionBudget())
+	httpSrv.Addr = cfg.Addr
+	sweeperDone := make(chan struct{})
+	go func() {
+		defer close(sweeperDone)
+		svc.RunSweeper(ctx, sweepEvery)
+	}()
 	go func() {
 		fmt.Fprintf(out, "action-firewall v%s listening on %s (demo_mode=%v, shadow_mode=%v)\n", api.Version, cfg.Addr, cfg.DemoMode, cfg.ShadowMode)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -305,11 +311,13 @@ func runServe(args []string, out io.Writer) error {
 	}()
 
 	<-ctx.Done()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutdownCancel()
-	err = httpSrv.Shutdown(shutdownCtx)
+	cancel() // a second signal ends the process without waiting
+	err = shutdown(httpSrv, svc, svc.ExecutionBudget()+shutdownMargin)
+	<-sweeperDone
 	if notifyDispatcher != nil {
-		_ = notifyDispatcher.Close(shutdownCtx)
+		notifyCtx, notifyCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer notifyCancel()
+		_ = notifyDispatcher.Close(notifyCtx)
 	}
 	return err
 }

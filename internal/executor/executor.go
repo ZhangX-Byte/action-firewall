@@ -13,8 +13,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -83,7 +85,7 @@ func Run(ctx context.Context, ex Executor, req Request) Outcome {
 	if ex == nil {
 		return Outcome{State: staging.Failed, FailureClass: staging.FailurePreExecution, FailureReason: "EXECUTOR_UNAVAILABLE"}
 	}
-	result, err := ex.Execute(ctx, req)
+	result, err := execute(ctx, ex, req)
 	if err == nil {
 		if len(result) == 0 || !json.Valid(result) {
 			result = json.RawMessage(`{}`)
@@ -113,6 +115,19 @@ func Run(ctx context.Context, ex Executor, req Request) Outcome {
 	// Errors we cannot classify are treated as ambiguous: never assume the
 	// side effect did not happen.
 	return Outcome{State: staging.Unknown, FailureClass: staging.FailureDownstreamTimeout, FailureReason: "DOWNSTREAM_AMBIGUOUS", Result: errBody}
+}
+
+// execute turns a panic into an unclassified error. The request may already be
+// out, so the result is unknown, and it still has to be stored.
+func execute(ctx context.Context, ex Executor, req Request) (result json.RawMessage, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			slog.Error("action-firewall executor panicked", "tenant_id", req.Envelope.TrustedContext.TenantID,
+				"action_id", req.Envelope.ActionID, "panic", redact.Text(fmt.Sprint(p)), "stack", string(debug.Stack()))
+			result, err = nil, fmt.Errorf("%w: executor panicked", ErrAmbiguousResult)
+		}
+	}()
+	return ex.Execute(ctx, req)
 }
 
 func uncertain(err error) bool {
@@ -163,10 +178,20 @@ func (h HTTPExecutor) Execute(ctx context.Context, r Request) (json.RawMessage, 
 	if r.FactSourceVersion != "" {
 		req.Header.Set("If-Match", r.FactSourceVersion)
 	}
-	client := h.Client
-	if client == nil {
-		client = &http.Client{Timeout: 10 * time.Second}
+	// Because of the Idempotency-Key header, net/http would repeat the request
+	// after a lost connection. Without GetBody it cannot: the downstream may
+	// already have acted, and only a person may decide to send it again.
+	req.GetBody = nil
+
+	var client http.Client
+	if h.Client != nil {
+		client = *h.Client
+	} else if _, bounded := ctx.Deadline(); !bounded {
+		client.Timeout = 10 * time.Second
 	}
+	// The endpoint was registered, a redirect target was not: following one could
+	// repeat the action elsewhere and show the credential to another host.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrUnknownResult, err)
@@ -197,6 +222,8 @@ func (h HTTPExecutor) Execute(ctx context.Context, r Request) (json.RawMessage, 
 			err:  fmt.Errorf("%w: HTTP %d lacks structured confirmation", ErrAmbiguousResult, res.StatusCode),
 			body: validJSONOrNil(data),
 		}
+	case res.StatusCode >= 300 && res.StatusCode < 400:
+		return nil, fmt.Errorf("%w: HTTP %d redirect not followed", ErrAmbiguousResult, res.StatusCode)
 	case res.StatusCode == http.StatusConflict:
 		return nil, fmt.Errorf("%w: HTTP 409", ErrVersionConflict)
 	case res.StatusCode >= 400 && res.StatusCode < 500 && res.StatusCode != http.StatusRequestTimeout:

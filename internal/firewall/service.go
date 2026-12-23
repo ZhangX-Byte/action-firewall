@@ -29,11 +29,6 @@ import (
 	"action-firewall/internal/storage/mysql"
 )
 
-var (
-	ErrUnknownTool           = errors.New("tool is not registered with the firewall")
-	ErrSelfApprovalForbidden = errors.New("SELF_APPROVAL_FORBIDDEN")
-)
-
 // Store is the persistence contract required by the orchestrator. *mysql.Store
 // is the production implementation.
 type Store interface {
@@ -101,13 +96,16 @@ type Config struct {
 	RequestTTL         time.Duration
 	DefaultApprovalTTL time.Duration
 	CredentialTTL      time.Duration
-	FactMaxAge         time.Duration
-	ShadowMode         bool
-	ApprovalHook       ApprovalHook
-	Notifier           Notifier
-	ChannelNotifier    *notify.Dispatcher
-	OnAuditError       AuditErrorHandler
-	Now                func() time.Time
+	// ExecutionTimeout bounds one downstream call. It does not depend on the
+	// request that triggered it. Default 30s.
+	ExecutionTimeout time.Duration
+	FactMaxAge       time.Duration
+	ShadowMode       bool
+	ApprovalHook     ApprovalHook
+	Notifier         Notifier
+	ChannelNotifier  *notify.Dispatcher
+	OnAuditError     AuditErrorHandler
+	Now              func() time.Time
 }
 
 type Service struct {
@@ -120,6 +118,7 @@ type Service struct {
 	requestTTL         time.Duration
 	defaultApprovalTTL time.Duration
 	credentialTTL      time.Duration
+	executionTimeout   time.Duration
 	factMaxAge         time.Duration
 	shadowMode         bool
 	approvalHook       ApprovalHook
@@ -127,6 +126,7 @@ type Service struct {
 	channelNotifier    *notify.Dispatcher
 	onAuditError       AuditErrorHandler
 	now                func() time.Time
+	running            inflight
 
 	order   []string
 	actions map[string]ActionRegistration
@@ -165,6 +165,7 @@ func New(cfg Config) (*Service, error) {
 		requestTTL:         positiveOr(cfg.RequestTTL, 30*time.Second),
 		defaultApprovalTTL: positiveOr(cfg.DefaultApprovalTTL, 30*time.Minute),
 		credentialTTL:      positiveOr(cfg.CredentialTTL, time.Minute),
+		executionTimeout:   positiveOr(cfg.ExecutionTimeout, defaultExecutionTimeout),
 		factMaxAge:         cfg.FactMaxAge,
 		shadowMode:         cfg.ShadowMode,
 		approvalHook:       cfg.ApprovalHook,
@@ -366,6 +367,7 @@ func encodeRedactedFactSnapshot(snap facts.Snapshot) json.RawMessage {
 // Submit validates, evaluates, stages and (when allowed) executes an action.
 // When approval is required it returns immediately with PENDING_APPROVAL.
 func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, error) {
+	defer s.running.begin()()
 	if err := req.Binding.Validate(); err != nil {
 		return Submission{}, err
 	}
@@ -406,11 +408,11 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 		s.appendNonBlockingAudit(s.baseEvent(ts, "action.invalid", env, "", "", "", policy.Result{
 			Decision: policy.Deny, Reason: "INVALID_ACTION", PolicyVersion: reg.Engine.Version(),
 		}, map[string]any{"error": err.Error()}))
-		return Submission{}, err
+		return Submission{}, &InvalidActionError{Code: invalidActionCode(env.Action, def), Err: err}
 	}
 	normArgs, err := def.Arguments.Normalize(env.Action.Arguments)
 	if err != nil {
-		return Submission{}, err
+		return Submission{}, &InvalidActionError{Code: "invalid_arguments", Err: err}
 	}
 	canonicalArgs, err := json.Marshal(normArgs)
 	if err != nil {
@@ -418,6 +420,9 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 	}
 	env.Action.Arguments = canonicalArgs
 
+	if def.Idempotency.Scope == envelope.ScopeSubject && tc.Subject == nil {
+		return Submission{}, &InvalidActionError{Code: "subject_required", Err: errors.New("idempotency scope requires a trusted subject")}
+	}
 	idemKey, err := env.IdempotencyKey(s.idempotencySecret, def)
 	if err != nil {
 		return Submission{}, err
@@ -443,6 +448,8 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 	}
 
 	var eval policy.Result
+	// Taken after the fact fetch: the sweeper measures an execution from here.
+	claimedAt := s.now().UTC()
 	intent, dc, err := s.store.CreateIntent(ctx, mysql.CreateIntentInput{
 		Intent: staging.Intent{
 			TenantID:          tc.TenantID,
@@ -461,7 +468,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 			ExpiresAt:         ts.Add(approvalTTL),
 		},
 		Counters: counterSpecs,
-		Now:      ts,
+		Now:      claimedAt,
 		Decide: func(dc staging.DecisionContext) (staging.InitialDecision, error) {
 			seen := dc.KeySeen
 			evalStart := time.Now()
@@ -543,12 +550,7 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 	if err := s.audit.Append(s.baseEvent(ts, "action.evaluated", env, actionHash, factSnap.SnapshotHash,
 		string(intent.State), eval, details)); err != nil {
 		if intent.State == staging.Executing {
-			_, _ = s.store.Transition(ctx, mysql.TransitionInput{
-				TenantID: intent.TenantID, ActionID: intent.ActionID,
-				From: staging.Executing, To: staging.Failed, ExpectedVersion: intent.Version,
-				ActionHash: intent.ActionHash, PolicyVersion: intent.PolicyVersion,
-				FailureClass: staging.FailurePreExecution, FailureReason: "AUDIT_UNAVAILABLE", Now: ts,
-			})
+			s.abortUnsent(ctx, intent, "AUDIT_UNAVAILABLE")
 		}
 		return Submission{}, fmt.Errorf("audit unavailable (fail-closed): %w", err)
 	}
@@ -581,12 +583,12 @@ func (s *Service) Submit(ctx context.Context, req SubmitRequest) (Submission, er
 		s.dispatchChannels(eval, intent, env, ts)
 		return sub, nil
 	case staging.Executing:
-		finalIntent, out, auditWarn, err := s.runExecutor(ctx, reg, intent, env, nil)
+		finalIntent, out, auditWarn, err := s.runExecutor(ctx, reg, intent, env, nil, claimedAt)
 		if err != nil {
 			return Submission{}, err
 		}
 		sub.Intent = finalIntent
-		sub.Executed = true
+		sub.Executed = finalIntent.FailureClass != staging.FailurePreExecution
 		sub.ExecutionResult = out
 		sub.AuditError = auditWarn
 		s.dispatchChannels(eval, finalIntent, env, s.now().UTC())
@@ -667,8 +669,7 @@ func (s *Service) Approve(ctx context.Context, cb ApprovalCallback) (mysql.Appro
 	// Enforce self-approval prohibition BEFORE inserting approval_grants or
 	// consuming the single-use approval token so a rejected self-approval never
 	// burns a valid token that a teammate can still use.
-	if isSelfApprovalDisallowed(current.ResultPayload, claims.RouteID) &&
-		samePrincipalID(cb.ApprovedBy, current.ActorID) {
+	if isSelfApprovalDisallowed(current.ResultPayload, claims.RouteID) && isRequester(current, cb.ApprovedBy) {
 		s.appendNonBlockingAudit(audit.WithTokenFingerprint(audit.Event{
 			OccurredAt: ts, EventType: "approval.self_approval_blocked",
 			TenantID: cb.TenantID, ActionID: cb.ActionID, ActorID: cb.ApprovedBy,
@@ -725,6 +726,7 @@ func (s *Service) Approve(ctx context.Context, cb ApprovalCallback) (mysql.Appro
 // ApproveAndExecute records an approval and, once every required route is
 // satisfied, immediately runs the independent recheck and downstream execution.
 func (s *Service) ApproveAndExecute(ctx context.Context, cb ApprovalCallback) (Submission, error) {
+	defer s.running.begin()()
 	res, err := s.Approve(ctx, cb)
 	if err != nil {
 		return Submission{ActionID: cb.ActionID, Intent: res.Intent}, err
@@ -767,6 +769,11 @@ func (s *Service) Reject(ctx context.Context, tenantID, actionID, rejectedBy, re
 // hash & policy version check, CEL re-evaluation, downstream execution with a
 // scoped one-time credential and result notification.
 func (s *Service) ExecuteApproved(ctx context.Context, tenantID, actionID string) (Submission, error) {
+	defer s.running.begin()()
+	// The approval is already recorded and nobody else would pick it up, so a
+	// caller that leaves must not strand it halfway.
+	ctx, cancel := detached(ctx, recheckTimeout)
+	defer cancel()
 	ts := s.now().UTC()
 	intent, err := s.store.GetIntent(ctx, tenantID, actionID)
 	if err != nil {
@@ -803,18 +810,33 @@ func (s *Service) ExecuteApproved(ctx context.Context, tenantID, actionID string
 //   - mode == "recheck": moves it to RECHECKING, re-fetches authoritative facts,
 //     and re-evaluates all CEL rules. Quarantine rules are waived ONLY for this
 //     intent's bound action_hash + policy_version; any deny rule STILL rejects.
+//     The requester may close their own action but never release it.
 func (s *Service) ReleaseQuarantine(ctx context.Context, tenantID, actionID, mode, reviewedBy, reason string) (Submission, error) {
+	defer s.running.begin()()
 	ts := s.now().UTC()
 	intent, err := s.store.GetIntent(ctx, tenantID, actionID)
 	if err != nil {
 		return Submission{}, err
 	}
 	if mode != "reject" && mode != "recheck" {
-		return Submission{ActionID: actionID, Intent: intent}, fmt.Errorf("invalid quarantine disposition mode %q (expected reject or recheck)", mode)
+		return Submission{ActionID: actionID, Intent: intent}, fmt.Errorf("%w: quarantine disposition mode %q (expected reject or recheck)", mysql.ErrInvalidInput, mode)
 	}
 	target := staging.Rejected
 	if mode == "recheck" {
+		if isRequester(intent, reviewedBy) {
+			s.appendNonBlockingAudit(audit.Event{
+				OccurredAt: ts, EventType: "quarantine.self_review_blocked",
+				TenantID: tenantID, ActionID: actionID, ActorID: reviewedBy,
+				Tool: intent.ToolName, State: string(intent.State), Reason: ErrSelfReviewForbidden.Error(),
+				PolicyVersion: intent.PolicyVersion, ActionHash: intent.ActionHash,
+			})
+			return Submission{ActionID: actionID, Intent: intent}, ErrSelfReviewForbidden
+		}
 		target = staging.Rechecking
+		// From here on the action is claimed; see ExecuteApproved.
+		var cancel context.CancelFunc
+		ctx, cancel = detached(ctx, recheckTimeout)
+		defer cancel()
 	}
 	reason = redact.Text(reason)
 	updated, err := s.store.ReviewQuarantine(ctx, mysql.ReviewQuarantineInput{
@@ -1024,30 +1046,27 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 		if err != nil {
 			return s.quarantineRecheckFailure(ctx, intent, env, "RECHECK_ATTEMPT_ID_ERROR", err, ts)
 		}
+		claimedAt := s.now().UTC()
 		executing, err := s.store.Transition(ctx, mysql.TransitionInput{
 			TenantID: tenantID, ActionID: actionID, From: staging.Rechecking, To: staging.Executing,
 			ExpectedVersion: intent.Version, ActionHash: intent.ActionHash, PolicyVersion: intent.PolicyVersion,
 			Result: evalJSON, ExecutorID: s.executorID, AttemptID: attemptID,
-			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, FactSnapshot: factSnapJSON, Now: ts,
+			FactSnapshotHash: factSnap.SnapshotHash, FactSourceVersion: factSnap.SourceVersion, FactSnapshot: factSnapJSON, Now: claimedAt,
 		})
 		if err != nil {
 			return Submission{}, err
 		}
 		if err := s.audit.Append(s.baseEvent(ts, "recheck.allowed", env, executing.ActionHash,
 			factSnap.SnapshotHash, string(executing.State), eval, recheckDetails)); err != nil {
-			_, _ = s.store.Transition(ctx, mysql.TransitionInput{
-				TenantID: tenantID, ActionID: actionID, From: staging.Executing, To: staging.Failed,
-				ExpectedVersion: executing.Version, ActionHash: executing.ActionHash, PolicyVersion: executing.PolicyVersion,
-				FailureClass: staging.FailurePreExecution, FailureReason: "AUDIT_UNAVAILABLE", Now: ts,
-			})
+			s.abortUnsent(ctx, executing, "AUDIT_UNAVAILABLE")
 			return Submission{}, fmt.Errorf("audit unavailable (fail-closed): %w", err)
 		}
-		finalIntent, out, auditWarn, err := s.runExecutor(ctx, reg, executing, env, approvers)
+		finalIntent, out, auditWarn, err := s.runExecutor(ctx, reg, executing, env, approvers, claimedAt)
 		if err != nil {
 			return Submission{}, err
 		}
 		sub.Intent = finalIntent
-		sub.Executed = true
+		sub.Executed = finalIntent.FailureClass != staging.FailurePreExecution
 		sub.ExecutionResult = out
 		sub.AuditError = auditWarn
 		s.dispatchChannels(eval, finalIntent, env, s.now().UTC())
@@ -1107,6 +1126,9 @@ func (s *Service) recheckAndApply(ctx context.Context, reg ActionRegistration, i
 
 func (s *Service) quarantineRecheckFailure(ctx context.Context, intent staging.Intent,
 	env envelope.ActionEnvelope, reason string, cause error, ts time.Time) (Submission, error) {
+	// The recheck may have failed because its own time ran out.
+	ctx, cancel := detached(ctx, writeBackTimeout)
+	defer cancel()
 	quarantined, txErr := s.store.Transition(ctx, mysql.TransitionInput{
 		TenantID:        intent.TenantID,
 		ActionID:        intent.ActionID,
@@ -1149,87 +1171,17 @@ func (s *Service) quarantineRecheckFailure(ctx context.Context, intent staging.I
 		Envelope:       env,
 		Intent:         quarantined,
 		AuditError:     auditWarn,
-	}, fmt.Errorf("%s: %w", reason, cause)
+	}, fmt.Errorf("%w: %s: %w", ErrRecheckFailed, reason, cause)
 }
 
-func (s *Service) runExecutor(ctx context.Context, reg ActionRegistration, intent staging.Intent,
-	env envelope.ActionEnvelope, approvers []string) (staging.Intent, json.RawMessage, string, error) {
-	if s.shadowMode {
-		return staging.Intent{}, nil, "", errors.New("refusing to invoke downstream executor in shadow mode")
-	}
-	ts := s.now().UTC()
-	scope := executor.CredentialScope{
-		TenantID:   intent.TenantID,
-		ActionID:   intent.ActionID,
-		AttemptID:  intent.ExecutionAttemptID,
-		Tool:       intent.ToolName,
-		Target:     env.Action.Target,
-		ActionHash: intent.ActionHash,
-		ExpiresAt:  ts.Add(s.credentialTTL),
-	}
-	cred, err := executor.IssueCredential(s.credentialSecret, scope)
-	if err != nil {
-		return staging.Intent{}, nil, "", err
-	}
-	outcome := executor.Run(ctx, reg.Executor, executor.Request{
-		Envelope:          env,
-		ActionHash:        intent.ActionHash,
-		IdempotencyKey:    intent.IdempotencyKey,
-		FactSourceVersion: intent.FactSourceVersion,
-		AttemptID:         intent.ExecutionAttemptID,
-		Credential:        cred,
-	})
-	doneTs := s.now().UTC()
-	finalIntent, err := s.store.Transition(ctx, mysql.TransitionInput{
-		TenantID:        intent.TenantID,
-		ActionID:        intent.ActionID,
-		From:            staging.Executing,
-		To:              outcome.State,
-		ExpectedVersion: intent.Version,
-		ActionHash:      intent.ActionHash,
-		PolicyVersion:   intent.PolicyVersion,
-		FailureClass:    outcome.FailureClass,
-		FailureReason:   outcome.FailureReason,
-		Result:          outcome.Result,
-		Now:             doneTs,
-	})
-	if err != nil {
-		return staging.Intent{}, nil, "", err
-	}
-	auditWarn := s.appendNonBlockingAudit(audit.Event{
-		OccurredAt:    doneTs,
-		EventType:     "action.executed",
-		TenantID:      finalIntent.TenantID,
-		ActionID:      finalIntent.ActionID,
-		ActorID:       env.TrustedContext.Actor.ID,
-		SubjectID:     principalID(env.TrustedContext.Subject),
-		AgentID:       principalID(env.TrustedContext.Agent),
-		TraceID:       env.TrustedContext.TraceID,
-		Tool:          finalIntent.ToolName,
-		State:         string(finalIntent.State),
-		Reason:        finalIntent.FailureReason,
-		PolicyVersion: finalIntent.PolicyVersion,
-		ActionHash:    finalIntent.ActionHash,
-		FactHash:      finalIntent.FactSnapshotHash,
-		Details: map[string]any{
-			"approvers":           approvers,
-			"executor_id":         finalIntent.ExecutorID,
-			"attempt_id":          finalIntent.ExecutionAttemptID,
-			"execution_scope":     scope,
-			"fact_source_version": finalIntent.FactSourceVersion,
-			"failure_class":       finalIntent.FailureClass,
-		},
-	})
-	s.notify(ctx, finalIntent, env, approvers, outcome.Result, doneTs)
-	return finalIntent, outcome.Result, auditWarn, nil
-}
-
+// appendNonBlockingAudit returns a code when the event was lost. The code ends
+// up in API responses, so the error itself only goes to onAuditError.
 func (s *Service) appendNonBlockingAudit(ev audit.Event) string {
 	if err := s.audit.Append(ev); err != nil {
 		if s.onAuditError != nil {
 			s.onAuditError(ev, err)
 		}
-		return err.Error()
+		return "audit_append_failed"
 	}
 	return ""
 }
@@ -1352,15 +1304,25 @@ func extractQuarantineRuleIDs(resultPayload json.RawMessage) []string {
 	return out
 }
 
+// isSelfApprovalDisallowed reads the restriction from the stored evaluation.
+// Stores redact values under names such as "secret_ops", which turns the bool
+// into a string, so anything but a readable "not restricted" means forbidden.
 func isSelfApprovalDisallowed(resultPayload json.RawMessage, routeID string) bool {
-	if len(resultPayload) == 0 || routeID == "" {
-		return false
+	var stored struct {
+		Decision   policy.Decision            `json:"decision"`
+		Restricted map[string]json.RawMessage `json:"self_approval_disallowed"`
 	}
-	var prev policy.Result
-	if err := json.Unmarshal(resultPayload, &prev); err != nil {
-		return false
+	if err := json.Unmarshal(resultPayload, &stored); err != nil || stored.Decision == "" {
+		return true
 	}
-	return prev.SelfApprovalDisallowed[routeID]
+	value, listed := stored.Restricted[routeID]
+	return listed && string(value) != "false"
+}
+
+// isRequester reports whether id is the person an action was submitted by or
+// on behalf of.
+func isRequester(intent staging.Intent, id string) bool {
+	return samePrincipalID(id, intent.ActorID) || samePrincipalID(id, intent.SubjectID)
 }
 
 func samePrincipalID(a, b string) bool {

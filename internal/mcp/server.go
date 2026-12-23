@@ -232,7 +232,10 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolInput) (*mcp.CallToolResult, ToolOutput, error) {
 		binding, err := bind(ctx, req)
 		if err != nil {
-			return nil, ToolOutput{}, errors.New("unauthenticated request")
+			return nil, ToolOutput{}, toolError(map[string]string{"error": "unauthorized"})
+		}
+		if binding.TraceID == "" {
+			binding.TraceID = firewall.NewTraceID()
 		}
 		sub, err := svc.Submit(ctx, firewall.SubmitRequest{
 			Binding: binding,
@@ -245,7 +248,7 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 			},
 		})
 		if err != nil {
-			return nil, ToolOutput{}, safeMCPError(err)
+			return nil, ToolOutput{}, submitError(def.Tool.Name, binding.TraceID, err)
 		}
 		out := ToolOutput{
 			Status:         string(sub.Intent.State),
@@ -268,15 +271,23 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 	})
 }
 
-func safeMCPError(err error) error {
-	switch {
-	case errors.Is(err, identity.ErrUnauthenticated):
-		return errors.New("unauthenticated request")
-	case errors.Is(err, firewall.ErrUnknownTool):
-		return errors.New("tool is not registered")
-	default:
-		return errors.New("action submission failed")
+// submitError answers with the codes of the REST endpoint. The cause of an
+// internal failure is only logged.
+func submitError(tool, traceID string, err error) error {
+	kind, code := firewall.ClassifySubmitError(err)
+	body := map[string]string{"error": code}
+	if kind == firewall.ErrorInternal {
+		firewall.LogInternalError("mcp "+tool, traceID, err)
+		body["trace_id"] = traceID
 	}
+	return toolError(body)
+}
+
+// toolError carries a JSON body as text: the SDK turns a handler error into a
+// tool result with isError set and the error text as its content.
+func toolError(body map[string]string) error {
+	text, _ := json.Marshal(body)
+	return errors.New(string(text))
 }
 
 func resolveBinding(ctx context.Context, req *mcp.CallToolRequest, opts Options) (identity.Binding, error) {

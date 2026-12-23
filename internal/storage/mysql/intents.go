@@ -13,6 +13,7 @@ import (
 
 	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
+	"action-firewall/internal/storage/columns"
 )
 
 const maxFactSnapshotBytes = 16 << 10
@@ -237,7 +238,7 @@ INSERT INTO action_intents (
   expires_at, version, created_at, updated_at
 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
 			it.TenantID, it.ActionID, it.ActorID, nullString(it.SubjectID), it.ToolName, it.IdempotencyKey, nullString(it.NonceHash),
-			it.ActionHash, it.PolicyVersion, string(decision.State), nullString(failureClass), nullString(redact.Text(decision.FailureReason)),
+			it.ActionHash, it.PolicyVersion, string(decision.State), nullString(failureClass), nullString(columns.FailureReason(decision.FailureReason)),
 			string(it.ActionPayload), string(routes), nullJSON(redact.JSON(decision.ResultPayload)),
 			nullString(it.FactSnapshotHash), nullString(it.FactSourceVersion), nullJSON(sanitizeFactSnapshot(it.FactSnapshot)),
 			nullString(decision.ExecutorID), nullString(decision.AttemptID), utc(it.ExpiresAt), ts, ts)
@@ -407,7 +408,7 @@ func (s *Store) Transition(ctx context.Context, in TransitionInput) (staging.Int
 			add("failure_class", in.FailureClass)
 		}
 		if in.FailureReason != "" {
-			add("failure_reason", redact.Text(in.FailureReason))
+			add("failure_reason", columns.FailureReason(in.FailureReason))
 		}
 	}
 	if len(in.Result) > 0 {
@@ -559,7 +560,7 @@ UPDATE action_intents SET state = ?, failure_class = 'MANUAL_RECONCILED', failur
   result_payload = COALESCE(?, result_payload), manual_resolved_by = ?, manual_resolved_at = ?,
   manual_resolve_evidence_ref = ?, version = version + 1, updated_at = ?
 WHERE tenant_id = ? AND action_id = ? AND state = 'UNKNOWN' AND version = ? AND action_hash = ? AND policy_version = ?`,
-		string(in.To), nullString(redact.Text(in.Reason)), nullJSON(redact.JSON(in.Result)), in.ResolvedBy, ts,
+		string(in.To), nullString(columns.FailureReason(in.Reason)), nullJSON(redact.JSON(in.Result)), in.ResolvedBy, ts,
 		evidenceRef, ts,
 		in.TenantID, in.ActionID, in.ExpectedVersion, in.ActionHash, in.PolicyVersion)
 	if err != nil {
@@ -593,10 +594,7 @@ func (s *Store) ReviewQuarantine(ctx context.Context, in ReviewQuarantineInput) 
 	if in.ActionHash == "" || in.PolicyVersion == "" {
 		return staging.Intent{}, errors.New("quarantine review requires action hash and policy version binding")
 	}
-	reason := redact.Text(strings.TrimSpace(in.Reason))
-	if len(reason) > 256 {
-		reason = reason[:256]
-	}
+	reason := columns.ReviewReason(strings.TrimSpace(in.Reason))
 	ts := now(in.Now)
 	var failureClass string
 	var failureReason string

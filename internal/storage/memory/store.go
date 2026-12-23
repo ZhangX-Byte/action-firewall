@@ -20,6 +20,7 @@ import (
 
 	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
+	"action-firewall/internal/storage/columns"
 	"action-firewall/internal/storage/mysql"
 )
 
@@ -321,7 +322,7 @@ func (s *Store) CreateIntent(_ context.Context, in mysql.CreateIntentInput) (sta
 
 	it.State = decision.State
 	it.FailureClass = failureClass
-	it.FailureReason = redact.Text(decision.FailureReason)
+	it.FailureReason = columns.FailureReason(decision.FailureReason)
 	it.RequiredRoutes = routes
 	if len(decision.ResultPayload) > 0 {
 		it.ResultPayload = redact.JSON(decision.ResultPayload)
@@ -395,7 +396,7 @@ func (s *Store) Transition(_ context.Context, in mysql.TransitionInput) (staging
 			it.FailureClass = in.FailureClass
 		}
 		if in.FailureReason != "" {
-			it.FailureReason = redact.Text(in.FailureReason)
+			it.FailureReason = columns.FailureReason(in.FailureReason)
 		}
 	}
 	if len(in.Result) > 0 {
@@ -535,12 +536,9 @@ func (s *Store) Reject(_ context.Context, in mysql.RejectInput) (staging.Intent,
 	if in.ActionHash == "" || in.PolicyVersion == "" {
 		return staging.Intent{}, errors.New("rejection requires action hash and policy version binding")
 	}
-	reason := redact.Text(strings.TrimSpace(in.Reason))
+	reason := columns.FailureReason(strings.TrimSpace(in.Reason))
 	if reason == "" {
 		reason = "APPROVAL_REJECTED"
-	}
-	if len(reason) > 128 {
-		reason = reason[:128]
 	}
 	ts := now(in.Now)
 
@@ -586,10 +584,7 @@ func (s *Store) ReviewQuarantine(_ context.Context, in mysql.ReviewQuarantineInp
 	if in.ActionHash == "" || in.PolicyVersion == "" {
 		return staging.Intent{}, errors.New("quarantine review requires action hash and policy version binding")
 	}
-	reason := redact.Text(strings.TrimSpace(in.Reason))
-	if len(reason) > 256 {
-		reason = reason[:256]
-	}
+	reason := columns.ReviewReason(strings.TrimSpace(in.Reason))
 	ts := now(in.Now)
 
 	s.mu.Lock()
@@ -657,7 +652,7 @@ func (s *Store) ResolveUnknown(_ context.Context, in mysql.ResolveUnknownInput) 
 	it.State = in.To
 	it.FailureClass = staging.FailureManualReconciled
 	if in.Reason != "" {
-		it.FailureReason = redact.Text(in.Reason)
+		it.FailureReason = columns.FailureReason(in.Reason)
 	}
 	if len(in.Result) > 0 {
 		it.ResultPayload = redact.JSON(in.Result)

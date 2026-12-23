@@ -180,7 +180,7 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	}()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.jsonl")
-	bin := filepath.Join(dir, "firewall")
+	bin := filepath.Join(dir, exeName("firewall"))
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
@@ -192,7 +192,7 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() }()
+	defer stopProcess(cmd)
 	client := http.Client{Timeout: 5 * time.Second}
 	base := "http://" + addr
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {

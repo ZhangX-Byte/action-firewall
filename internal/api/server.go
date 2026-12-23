@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"action-firewall/internal/audit"
 	"action-firewall/internal/envelope"
@@ -29,7 +30,7 @@ import (
 	"action-firewall/internal/storage/mysql"
 )
 
-const Version = "0.3.1"
+const Version = "0.3.2"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -304,18 +305,15 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if binding.TraceID == "" {
+		binding.TraceID = firewall.NewTraceID()
+	}
 	sub, err := s.opts.Service.Submit(r.Context(), firewall.SubmitRequest{
 		Binding: binding,
 		Action:  action,
 	})
 	if err != nil {
-		status, code := http.StatusBadRequest, "submission_failed"
-		if errors.Is(err, firewall.ErrUnknownTool) {
-			status, code = http.StatusNotFound, "unknown_tool"
-		} else if errors.Is(err, mysql.ErrConflict) || errors.Is(err, mysql.ErrReplay) {
-			status, code = http.StatusConflict, "conflict"
-		}
-		writeJSON(w, status, map[string]any{"error": code})
+		writeSubmitError(w, r, binding.TraceID, err)
 		return
 	}
 
@@ -418,7 +416,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request, approver ide
 func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
 	counts, err := s.opts.Service.Store().CountByState(r.Context(), approver.TenantID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
+		writeStoreError(w, r, err)
 		return
 	}
 	byState := make(map[string]int64, len(counts))
@@ -545,7 +543,7 @@ func (s *Server) handleListIntents(w http.ResponseWriter, r *http.Request, appro
 		Offset:   offset,
 	})
 	if err != nil {
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
 	views := make([]intentSummary, 0, len(items))
@@ -559,12 +557,12 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 	actionID := r.PathValue("action_id")
 	it, err := s.opts.Service.Store().GetIntent(r.Context(), approver.TenantID, actionID)
 	if err != nil {
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
 	grants, err := s.opts.Service.Store().ListGrants(r.Context(), approver.TenantID, actionID)
 	if err != nil {
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
 	gv := make([]grantView, 0, len(grants))
@@ -620,7 +618,7 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 		var err error
 		token, err = s.opts.Service.IssueApprovalToken(r.Context(), approver.TenantID, actionID, body.RouteID)
 		if err != nil {
-			writeStoreError(w, err)
+			writeStoreError(w, r, err)
 			return
 		}
 	}
@@ -631,7 +629,7 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 		Token:      token,
 	})
 	if err != nil {
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -658,7 +656,7 @@ func (s *Server) handleReject(w http.ResponseWriter, r *http.Request, approver i
 	// Verify the caller is authorized for at least one required route (or manages the tenant).
 	current, err := s.opts.Service.Store().GetIntent(r.Context(), approver.TenantID, actionID)
 	if err != nil {
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
 	if !approver.CanManage && !approver.CanApproveRoute("*") {
@@ -679,7 +677,7 @@ func (s *Server) handleReject(w http.ResponseWriter, r *http.Request, approver i
 	}
 	it, err := s.opts.Service.Reject(r.Context(), approver.TenantID, actionID, approver.ApproverID, redact.Text(strings.TrimSpace(body.Reason)))
 	if err != nil {
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"intent": toIntentSummary(it, true)})
@@ -701,7 +699,7 @@ func (s *Server) handleReleaseQuarantine(w http.ResponseWriter, r *http.Request,
 	}
 	sub, err := s.opts.Service.ReleaseQuarantine(r.Context(), approver.TenantID, actionID, body.Mode, approver.ApproverID, redact.Text(body.Reason))
 	if err != nil {
-		if sub.Intent.State == staging.Quarantined {
+		if errors.Is(err, firewall.ErrRecheckFailed) {
 			// Fallback quarantined on recheck error — return 502 with safe message.
 			writeJSON(w, http.StatusBadGateway, map[string]any{
 				"error":  "recheck_failed",
@@ -709,7 +707,7 @@ func (s *Server) handleReleaseQuarantine(w http.ResponseWriter, r *http.Request,
 			})
 			return
 		}
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -750,7 +748,7 @@ func (s *Server) handleResolveUnknown(w http.ResponseWriter, r *http.Request, ap
 		redact.Text(strings.TrimSpace(body.EvidenceRef)),
 	)
 	if err != nil {
-		writeStoreError(w, err)
+		writeStoreError(w, r, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"intent": toIntentSummary(it, true)})
@@ -900,7 +898,7 @@ func (s *Server) handleAuditSearch(w http.ResponseWriter, r *http.Request, appro
 	q := auditQueryFromRequest(r, approver.TenantID)
 	events, total, err := s.opts.ReadAudit(q)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "audit_read_failed"})
+		writeUnavailable(w, r, firewall.NewTraceID(), err)
 		return
 	}
 	sanitized := make([]audit.Event, 0, len(events))
@@ -922,7 +920,7 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request, appro
 	q.Offset = 0
 	events, _, err := s.opts.ReadAudit(q)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "audit_export_failed"})
+		writeUnavailable(w, r, firewall.NewTraceID(), err)
 		return
 	}
 	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
@@ -1041,10 +1039,38 @@ func decodeStrictJSON(r io.Reader, limit int64, dst any) error {
 	return nil
 }
 
-func writeStoreError(w http.ResponseWriter, err error) {
+func writeSubmitError(w http.ResponseWriter, r *http.Request, traceID string, err error) {
+	kind, code := firewall.ClassifySubmitError(err)
+	status := http.StatusBadRequest
+	switch kind {
+	case firewall.ErrorInvalid:
+	case firewall.ErrorUnauthenticated:
+		status = http.StatusUnauthorized
+		w.Header().Set("WWW-Authenticate", `Bearer realm="action-firewall"`)
+	case firewall.ErrorUnknownTool:
+		status = http.StatusNotFound
+	case firewall.ErrorConflict:
+		status = http.StatusConflict
+	default:
+		writeUnavailable(w, r, traceID, err)
+		return
+	}
+	writeJSON(w, status, map[string]any{"error": code})
+}
+
+// writeUnavailable answers an internal failure. The cause is only logged; the
+// trace id lets an operator find it.
+func writeUnavailable(w http.ResponseWriter, r *http.Request, traceID string, err error) {
+	firewall.LogInternalError(r.Method+" "+r.URL.Path, traceID, err)
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable", "trace_id": traceID})
+}
+
+func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, firewall.ErrSelfApprovalForbidden):
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "SELF_APPROVAL_FORBIDDEN"})
+	case errors.Is(err, firewall.ErrSelfReviewForbidden):
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "SELF_REVIEW_FORBIDDEN"})
 	case errors.Is(err, mysql.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
 	case errors.Is(err, mysql.ErrTokenReused):
@@ -1072,7 +1098,7 @@ func writeStoreError(w http.ResponseWriter, err error) {
 	case errors.Is(err, mysql.ErrInvalidInput):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_input"})
 	default:
-		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal_error"})
+		writeUnavailable(w, r, firewall.NewTraceID(), err)
 	}
 }
 
@@ -1085,8 +1111,11 @@ func sanitizeDiagnostic(err error) string {
 	if strings.Contains(msg, "/") || strings.Contains(msg, `\`) || strings.Contains(strings.ToLower(msg), "open ") {
 		return "policy compilation failed"
 	}
-	if len(msg) > 256 {
-		msg = msg[:256]
+	if cut := 256; len(msg) > cut {
+		for !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut]
 	}
 	return msg
 }

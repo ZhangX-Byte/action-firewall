@@ -239,3 +239,115 @@ func TestSQLLexerAdversarialCases(t *testing.T) {
 		})
 	}
 }
+
+// Every statement below runs on MySQL (or MariaDB) with a side effect that a
+// naive lexer hides behind a comment, a string or a glued token.
+func TestSQLOpDeniesMySQLSideEffectBypasses(t *testing.T) {
+	tests := []struct{ name, sql string }{
+		{"double minus without whitespace is arithmetic", "SELECT 1--1 INTO OUTFILE '/tmp/x'"},
+		{"double minus before a non-ASCII space", "SELECT 1 --\u00a0INTO OUTFILE '/tmp/x'"},
+		{"plain double minus arithmetic", "SELECT 5--1"},
+		{"into user variable", "SELECT 1 INTO @x"},
+		{"into quoted user variable", "SELECT 1 INTO @`x`"},
+		{"into table", "SELECT * INTO backup FROM users"},
+		{"into quoted table", "SELECT * INTO `backup` FROM users"},
+		{"into in a subquery", "SELECT (SELECT 1 INTO @x)"},
+		{"into before from", "SELECT id INTO OUTFILE '/tmp/x' FROM users"},
+		{"into split by comments", "SELECT 1 INTO/**/OUTFILE '/tmp/x'"},
+		{"into on a union table arm", "SELECT 1 UNION TABLE t INTO OUTFILE '/tmp/x'"},
+		{"into on a union parenthesized arm", "SELECT 1 UNION (SELECT 2) INTO OUTFILE '/tmp/x'"},
+		{"exponent glued to into", "SELECT 1e1INTO OUTFILE '/tmp/x'"},
+		{"signed exponent glued to into", "SELECT 1e-1INTO OUTFILE '/tmp/x'"},
+		{"decimal exponent glued to into", "SELECT 1.5E1INTO OUTFILE '/tmp/x'"},
+		{"leading dot exponent glued to into", "SELECT .1e1INTO OUTFILE '/tmp/x'"},
+		{"decimal glued to into", "SELECT 1.5INTO OUTFILE '/tmp/x'"},
+		{"integer glued to into", "SELECT 1INTO OUTFILE '/tmp/x'"},
+		{"hex literal glued to into", "SELECT 0x4gINTO OUTFILE '/tmp/x'"},
+		{"exponent glued to for update", "SELECT * FROM t WHERE a = 1e1FOR UPDATE"},
+		{"null escape glued to into", `SELECT \NINTO OUTFILE '/tmp/x'`},
+		{"user variable assignment", "SELECT @x := 1"},
+		{"mariadb executable comment", "SELECT 1 /*M! INTO OUTFILE '/tmp/x' */"},
+		{"mariadb executable comment lower case", "SELECT 1 /*m!100100 INTO OUTFILE '/tmp/x' */"},
+		{"tidb executable comment", "SELECT 1 /*T! INTO OUTFILE '/tmp/x' */"},
+		{"optimizer hint", "SELECT /*+ SET_VAR(sql_mode='ANSI_QUOTES') */ 1"},
+		{"backslash before closing double quote", `SELECT "a\"; DROP TABLE users; -- "`},
+		{"backslash before inner double quote", `SELECT "a\"b"`},
+		{"NUL ends a line comment", "SELECT 1 -- c\x00 INTO OUTFILE '/tmp/x'"},
+		{"NUL ends a hash comment", "SELECT 1 # c\x00 INTO OUTFILE '/tmp/x'"},
+		{"control character between tokens", "SELECT 1 \x01 FROM t"},
+		{"delete character between tokens", "SELECT 1 \x7f FROM t"},
+		{"invalid UTF-8", "SELECT 1 \xff FROM t"},
+		{"semicolon inside parentheses", "SELECT (1; DROP TABLE users)"},
+		{"explain analyze", "EXPLAIN ANALYZE SELECT * FROM t"},
+		{"explain analyze with format", "EXPLAIN ANALYZE FORMAT=TREE DELETE FROM t"},
+		{"explain format analyze", "EXPLAIN FORMAT=TREE ANALYZE SELECT 1"},
+		{"describe analyze", "DESCRIBE ANALYZE SELECT 1"},
+		{"desc analyze", "desc /* x */ analyze SELECT 1"},
+		{"explain evaluates user variable assignment", "EXPLAIN SELECT 1 WHERE @x := 1"},
+		{"explain into user variable", "EXPLAIN FORMAT=JSON INTO @plan SELECT 1"},
+		{"handler", "HANDLER t OPEN"},
+		{"table statement", "TABLE t INTO OUTFILE '/tmp/x'"},
+		{"values statement", "VALUES ROW(1) INTO OUTFILE '/tmp/x'"},
+		{"leading parenthesis", "(SELECT 1) INTO OUTFILE '/tmp/x'"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := SQLOp(tc.sql); got != "UNKNOWN" {
+				t.Errorf("SQLOp(%q) = %q, want UNKNOWN", tc.sql, got)
+			}
+		})
+	}
+}
+
+func TestSQLOpKeepsOrdinaryStatements(t *testing.T) {
+	tests := []struct{ sql, want string }{
+		{"SELECT 1 -- INTO OUTFILE '/tmp/x'", "SELECT"},
+		{"SELECT 1 --", "SELECT"},
+		{"SELECT 1 --\n", "SELECT"},
+		{"SELECT 1 --\tnote\n + 2", "SELECT"},
+		{"SELECT 1 # INTO OUTFILE '/tmp/x'", "SELECT"},
+		{"SELECT 1 /* INTO OUTFILE '/tmp/x' */", "SELECT"},
+		{"SELECT 'INTO OUTFILE' AS note, \"INTO @x\", `into` FROM t", "SELECT"},
+		{`SELECT "a\\", "say ""hi""", 'C:\\'`, "SELECT"},
+		{"SELECT 5 - -1, 1.5, .5, 1., 1e3, 1.5E-3, 0x41, 0b01 FROM t", "SELECT"},
+		{"SELECT * FROM 2024_orders WHERE into_date > 1 AND shop.2024_total >= 1e3", "SELECT"},
+		{"SELECT @x, @@version, `id` FROM t WHERE name = :name AND id = ?", "SELECT"},
+		{"SELECT \u59d3\u540d AS \u540d\u5b57 FROM \u7528\u6237 WHERE \u59d3\u540d = '\u5f20\u4e09'", "SELECT"},
+		{"INSERT INTO audit_log (id) VALUES (1)", "INSERT"},
+		{"EXPLAIN SELECT * FROM t", "EXPLAIN"},
+		{"EXPLAIN INSERT INTO t VALUES (1)", "EXPLAIN"},
+		{"EXPLAIN FORMAT=JSON FOR CONNECTION 5", "EXPLAIN"},
+		{"DESCRIBE `analyze`", "DESCRIBE"},
+	}
+	for _, tc := range tests {
+		if got := SQLOp(tc.sql); got != tc.want {
+			t.Errorf("SQLOp(%q) = %q, want %q", tc.sql, got, tc.want)
+		}
+	}
+}
+
+// MySQL reads WHERE as a plain name when it is glued to '.', '@', '$' or a
+// non-ASCII letter, so these statements touch every row.
+func TestSQLHasWhereIgnoresNamesSpelledWhere(t *testing.T) {
+	for _, sql := range []string{
+		"DELETE FROM users ORDER BY @where DESC",
+		"UPDATE users AS \u00e9where SET admin = 1",
+		"UPDATE users AS where$1 SET admin = 1",
+		"UPDATE users SET admin = a$1where + 1",
+		"UPDATE users SET admin = users.where + 1",
+		"UPDATE users SET admin = where.admin + 1",
+	} {
+		if SQLHasWhere(sql) {
+			t.Errorf("SQLHasWhere(%q) = true, want false", sql)
+		}
+	}
+	for _, sql := range []string{
+		"DELETE FROM users WHERE(id = 1)",
+		"DELETE FROM `users`WHERE id = 1",
+		"UPDATE users SET name = '\u5f20\u4e09'WHERE id = 1",
+	} {
+		if !SQLHasWhere(sql) {
+			t.Errorf("SQLHasWhere(%q) = false, want true", sql)
+		}
+	}
+}

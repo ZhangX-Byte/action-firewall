@@ -27,7 +27,7 @@ function LoginScreen() {
             </div>
             <div>
               <h1 className="text-sm font-semibold text-slate-900">{t.common.brand}</h1>
-              <p className="text-xs text-slate-500">{t.common.consoleSubtitle} · v0.3.1</p>
+              <p className="text-xs text-slate-500">{t.common.consoleSubtitle} · v0.3.2</p>
             </div>
           </div>
           <LangToggle />

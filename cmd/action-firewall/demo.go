@@ -369,10 +369,7 @@ func runDemo(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
-	httpSrv := &http.Server{
-		Handler:           rt.handler,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	httpSrv := newHTTPServer(rt.handler, rt.svc.ExecutionBudget())
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -398,7 +395,6 @@ func runDemo(args []string, out io.Writer) error {
 	}()
 
 	<-ctx.Done()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutdownCancel()
-	return httpSrv.Shutdown(shutdownCtx)
+	cancel() // a second signal ends the process without waiting
+	return shutdown(httpSrv, rt.svc, rt.svc.ExecutionBudget()+shutdownMargin)
 }

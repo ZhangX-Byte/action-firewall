@@ -33,6 +33,8 @@ services:
 
   action-firewall:
     build: .
+    # Shutdown waits up to 50s for running executions, then 5s for notifications.
+    stop_grace_period: 60s
     ports:
       - "127.0.0.1:${PORT:-8080}:8080"
     depends_on:
@@ -51,6 +53,7 @@ services:
       ACTION_FIREWALL_EXEC_ENDPOINT: ${ACTION_FIREWALL_EXEC_ENDPOINT:-}
       ACTION_FIREWALL_SHADOW_MODE: ${ACTION_FIREWALL_SHADOW_MODE:-false}
       ACTION_FIREWALL_SHADOW_NOTIFY: ${ACTION_FIREWALL_SHADOW_NOTIFY:-false}
+      ACTION_FIREWALL_SWEEP_INTERVAL: ${ACTION_FIREWALL_SWEEP_INTERVAL:-}
       ACTION_FIREWALL_CONSOLE_URL: ${ACTION_FIREWALL_CONSOLE_URL:-}
       ACTION_FIREWALL_NOTIFY_CHANNELS: ${ACTION_FIREWALL_NOTIFY_CHANNELS:-}
       ACTION_FIREWALL_IDEMPOTENCY_SECRET: ${ACTION_FIREWALL_IDEMPOTENCY_SECRET:-demo-idempotency-secret-0123456789abcdef}

@@ -17,7 +17,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -225,7 +224,7 @@ func TestServeSecretMatrix(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		bin := filepath.Join(t.TempDir(), "action-firewall")
+		bin := filepath.Join(t.TempDir(), exeName("action-firewall"))
 		buildCmd := exec.Command("go", "build", "-o", bin, ".")
 		buildCmd.Dir = filepath.Join(repoRoot, "cmd", "action-firewall")
 		if out, err := buildCmd.CombinedOutput(); err != nil {
@@ -260,21 +259,7 @@ func TestServeSecretMatrix(t *testing.T) {
 		if err := cmd.Start(); err != nil {
 			t.Fatalf("start serve failed: %v", err)
 		}
-		t.Cleanup(func() {
-			if cmd.Process != nil {
-				_ = cmd.Process.Signal(syscall.SIGINT)
-				done := make(chan struct{})
-				go func() {
-					_ = cmd.Wait()
-					close(done)
-				}()
-				select {
-				case <-done:
-				case <-time.After(5 * time.Second):
-					_ = cmd.Process.Kill()
-				}
-			}
-		})
+		t.Cleanup(func() { stopProcess(cmd) })
 
 		client := &http.Client{Timeout: 2 * time.Second}
 		readyURL := fmt.Sprintf("http://%s/readyz", addr)
@@ -365,7 +350,7 @@ func TestServeShadowModeZeroExecution(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bin := filepath.Join(t.TempDir(), "action-firewall")
+	bin := filepath.Join(t.TempDir(), exeName("action-firewall"))
 	buildCmd := exec.Command("go", "build", "-o", bin, ".")
 	buildCmd.Dir = filepath.Join(repoRoot, "cmd", "action-firewall")
 	if out, err := buildCmd.CombinedOutput(); err != nil {
@@ -405,21 +390,7 @@ func TestServeShadowModeZeroExecution(t *testing.T) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start shadow serve failed: %v", err)
 	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Signal(syscall.SIGINT)
-			done := make(chan struct{})
-			go func() {
-				_ = cmd.Wait()
-				close(done)
-			}()
-			select {
-			case <-done:
-			case <-time.After(5 * time.Second):
-				_ = cmd.Process.Kill()
-			}
-		}
-	})
+	t.Cleanup(func() { stopProcess(cmd) })
 
 	client := &http.Client{Timeout: 3 * time.Second}
 	baseURL := "http://" + addr

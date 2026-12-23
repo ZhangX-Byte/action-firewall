@@ -116,6 +116,10 @@ func ApplyMigration(ctx context.Context, db *sql.DB, script string) error {
 		return err
 	}
 	defer conn.Close()
+	return applyMigration(ctx, conn, script)
+}
+
+func applyMigration(ctx context.Context, conn *sql.Conn, script string) error {
 	for _, stmt := range splitStatements(script) {
 		if _, err := conn.ExecContext(ctx, stmt); err != nil {
 			return fmt.Errorf("migration statement %.60q: %w", stmt, err)

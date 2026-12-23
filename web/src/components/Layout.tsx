@@ -67,7 +67,7 @@ export function Layout() {
                 {t.common.brand}
               </span>
               <span className="hidden md:inline whitespace-nowrap rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                v{meta?.version || '0.3.1'}
+                v{meta?.version || '0.3.2'}
               </span>
               {meta?.shadow_mode && (
                 <span

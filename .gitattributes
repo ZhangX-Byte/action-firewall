@@ -1,0 +1,14 @@
+# Policy versions and migration checksums are derived from file contents, so
+# every checkout must produce identical bytes on every platform.
+* text=auto eol=lf
+
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.webp binary
+*.ico  binary
+*.woff binary
+*.woff2 binary
+*.wasm binary
+*.gz   binary
