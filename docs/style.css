@@ -204,16 +204,17 @@ code, pre { font-family: var(--mono); letter-spacing: 0; }
 @keyframes breathe { 50% { box-shadow: 0 0 0 4px rgb(37 99 235 / 9%); } }
 h1 {
   margin-block: 25px 20px;
-  font-size: 7.95cqi;
+  font-size: 8.9cqi;
   letter-spacing: -.059em;
   line-height: 1.13;
   font-weight: 640;
 }
 h1 span, h1 em { display: block; }
 h1 em { color: var(--meta); }
-h1:lang(zh), h1:lang(ja), h1:lang(ko) { font-size: 5.7cqi; letter-spacing: -.035em; line-height: 1.35; }
-h1:lang(zh) { font-size: 7.24cqi; word-break: keep-all; }
-h1:lang(ko) { font-size: 6.3cqi; }
+h1:lang(zh), h1:lang(ja), h1:lang(ko) { letter-spacing: -.035em; line-height: 1.28; }
+h1:lang(zh) { font-size: 9.3cqi; word-break: keep-all; }
+h1:lang(ja) { font-size: 8cqi; }
+h1:lang(ko) { font-size: 8.1cqi; }
 .hero-sub { max-width: 55ch; font-size: clamp(15px, 3cqi, 18px); line-height: 1.68; letter-spacing: -.016em; }
 .hero-actions { display: flex; gap: 10px; margin-top: 32px; flex-wrap: wrap; }
 
@@ -727,8 +728,6 @@ pre {
 @media (max-width: 520px) {
   .nav-demo { display: none; }
   .proof-strip > * { font-size: 10px; }
-  h1:lang(en) { font-size: 11.4cqi; }
-  h1:lang(ko) span, h1:lang(ja) span { font-size: 7.25cqi; }
   h2 { font-size: clamp(21px, 6vw, 27px); }
   #fit h2:lang(zh) { font-size: min(6.3vw, 27px); }
   .hero-actions .btn { min-height: 42px; }
