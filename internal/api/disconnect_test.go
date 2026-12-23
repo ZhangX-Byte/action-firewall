@@ -18,6 +18,7 @@ import (
 	"action-firewall/internal/firewall"
 	"action-firewall/internal/identity"
 	"action-firewall/internal/policy"
+	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/memory"
 	"action-firewall/internal/storage/mysql"
@@ -198,7 +199,7 @@ func TestClientDisconnectKeepsTheResult(t *testing.T) {
 				if err := svc.Drain(drainCtx); err != nil {
 					t.Fatal(err)
 				}
-				items, _, err := store.ListIntents(context.Background(), mysql.ListIntentsFilter{TenantID: tenant, Limit: 10})
+				items, _, err := store.ListIntents(context.Background(), ports.ListIntentsFilter{TenantID: tenant, Limit: 10})
 				if err != nil || len(items) != 1 {
 					t.Fatalf("intents = %d, err = %v", len(items), err)
 				}

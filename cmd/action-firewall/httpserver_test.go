@@ -21,6 +21,7 @@ import (
 	"action-firewall/internal/policy"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/memory"
+	"action-firewall/internal/worker"
 )
 
 func TestHTTPServerLimits(t *testing.T) {
@@ -145,9 +146,8 @@ func (f executorFunc) Execute(ctx context.Context, r executor.Request) (json.Raw
 	return f(ctx, r)
 }
 
-// The client is gone, so the HTTP server has nothing left to wait for. Shutdown
-// still has to wait for the execution.
-func TestShutdownWaitsForExecutionsWithoutAClient(t *testing.T) {
+func changeEngine(t *testing.T) *policy.Engine {
+	t.Helper()
 	def, err := envelope.LoadActionDefinition([]byte(`
 tool: {name: run_change, version: "1"}
 target_type: database
@@ -165,6 +165,24 @@ policies:
 	if err != nil {
 		t.Fatal(err)
 	}
+	return engine
+}
+
+func changeRequest(actionID string) firewall.SubmitRequest {
+	return firewall.SubmitRequest{
+		ActionID: actionID,
+		Binding:  identity.Binding{TenantID: "t1", Actor: envelope.Principal{Type: "user", ID: "alice"}},
+		Action: envelope.UntrustedAction{
+			Tool: envelope.ToolRef{Name: "run_change"}, Target: envelope.TargetRef{Type: "database", ID: "db_" + actionID},
+			Arguments: json.RawMessage(`{"amount":1}`),
+		},
+	}
+}
+
+// The client is gone, so the HTTP server has nothing left to wait for. Shutdown
+// still has to wait for the execution.
+func TestShutdownWaitsForExecutionsWithoutAClient(t *testing.T) {
+	engine := changeEngine(t)
 	store := memory.New()
 	svc, err := firewall.New(firewall.Config{Store: store, Audit: &audit.Memory{}, IdempotencySecret: []byte(strings.Repeat("s", 32))})
 	if err != nil {
@@ -181,24 +199,17 @@ policies:
 	}
 	ctx, disconnect := context.WithCancel(context.Background())
 	go func() {
-		_, _ = svc.Submit(ctx, firewall.SubmitRequest{
-			ActionID: "act_1",
-			Binding:  identity.Binding{TenantID: "t1", Actor: envelope.Principal{Type: "user", ID: "alice"}},
-			Action: envelope.UntrustedAction{
-				Tool: envelope.ToolRef{Name: "run_change"}, Target: envelope.TargetRef{Type: "database", ID: "db1"},
-				Arguments: json.RawMessage(`{"amount":1}`),
-			},
-		})
+		_, _ = svc.Submit(ctx, changeRequest("act_1"))
 	}()
 	<-started
 	disconnect()
 
 	srv := newHTTPServer(http.NotFoundHandler(), svc.ExecutionBudget())
-	if err := shutdown(srv, svc, 50*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+	if err := shutdown(srv, svc, nil, 50*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("shutdown did not report the running execution: %v", err)
 	}
 	done := make(chan error, 1)
-	go func() { done <- shutdown(srv, svc, time.Minute) }()
+	go func() { done <- shutdown(srv, svc, nil, time.Minute) }()
 	select {
 	case err := <-done:
 		t.Fatalf("shutdown returned during an execution: %v", err)
@@ -211,6 +222,76 @@ policies:
 	it, err := store.GetIntent(context.Background(), "t1", "act_1")
 	if err != nil || it.State != staging.Succeeded {
 		t.Fatalf("state = %s, err = %v", it.State, err)
+	}
+}
+
+// An open request waits for the worker, so the worker must not stop first. An
+// action that nobody waits for stays in the queue for the next process.
+func TestShutdownAnswersOpenRequestsFirst(t *testing.T) {
+	store := memory.New()
+	svc, err := firewall.New(firewall.Config{Store: store, IdempotencySecret: []byte(strings.Repeat("s", 32)), Queued: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	started, release := make(chan struct{}), make(chan struct{})
+	if err := svc.RegisterAction(firewall.ActionRegistration{Engine: changeEngine(t), Executor: executorFunc(
+		func(context.Context, executor.Request) (json.RawMessage, error) {
+			close(started)
+			<-release
+			return json.RawMessage(`{"status":"SUCCEEDED"}`), nil
+		})}); err != nil {
+		t.Fatal(err)
+	}
+	w, err := worker.New(worker.Config{Engine: svc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stop := startWorker(w)
+	srv := newHTTPServer(http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+		sub, err := svc.Submit(r.Context(), changeRequest("act_1"))
+		_, _ = fmt.Fprintf(rw, "%s %v", sub.Intent.State, err)
+	}), svc.ExecutionBudget())
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	answer := make(chan string, 1)
+	go func() {
+		res, err := http.Get("http://" + ln.Addr().String())
+		if err != nil {
+			answer <- err.Error()
+			return
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		answer <- string(b)
+	}()
+	<-started
+	done := make(chan error, 1)
+	go func() { done <- shutdown(srv, svc, stop, time.Minute) }()
+	select {
+	case err := <-done:
+		t.Fatalf("shutdown returned during an execution: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if got := <-answer; got != "SUCCEEDED <nil>" {
+		t.Fatalf("the open request got %q", got)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	none := time.Duration(0)
+	late := changeRequest("act_2")
+	late.Wait = &none
+	if _, err := svc.Submit(t.Context(), late); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	if it, err := store.GetIntent(t.Context(), "t1", "act_2"); err != nil || it.State != staging.Approved || it.ClaimCount != 0 {
+		t.Fatalf("after the shutdown: %s claimed %d times, %v", it.State, it.ClaimCount, err)
 	}
 }
 

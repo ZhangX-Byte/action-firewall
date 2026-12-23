@@ -230,7 +230,6 @@ func TestNonDemoModeReturns404ForAllDemoEndpoints(t *testing.T) {
 		Service:      svc,
 		CallerAuth:   callerAuth,
 		ApproverAuth: approverAuth,
-		AuditPath:    auditPath,
 		DemoMode:     false,
 	})
 	if err != nil {

@@ -16,6 +16,7 @@ type ApprovalGrant struct {
 	TenantID      string
 	ActionID      string
 	RouteID       string
+	Round         uint32 // 0 means 1
 	ActionHash    string
 	PolicyVersion string
 	ApprovedBy    string
@@ -31,13 +32,16 @@ var ErrInvalidToken = errors.New("invalid approval token")
 // tenant, action, route, action hash, policy version and TTL. Single use is
 // enforced by the unique token_id / token_hash columns of approval_grants.
 type ApprovalClaims struct {
-	TokenID       string    `json:"jti"`
-	TenantID      string    `json:"tenant_id"`
-	ActionID      string    `json:"action_id"`
-	RouteID       string    `json:"route_id"`
-	ActionHash    string    `json:"action_hash"`
-	PolicyVersion string    `json:"policy_version"`
-	ExpiresAt     time.Time `json:"exp"`
+	TokenID       string `json:"jti"`
+	TenantID      string `json:"tenant_id"`
+	ActionID      string `json:"action_id"`
+	RouteID       string `json:"route_id"`
+	ActionHash    string `json:"action_hash"`
+	PolicyVersion string `json:"policy_version"`
+	// Round is the approval round the token was issued for. Tokens issued before
+	// v0.4 have none, which means round 1.
+	Round     uint32    `json:"round,omitempty"`
+	ExpiresAt time.Time `json:"exp"`
 }
 
 // IssueApprovalToken returns base64url(claims) + "." + base64url(HMAC).

@@ -22,7 +22,7 @@ import (
 
 	"action-firewall/internal/facts"
 	"action-firewall/internal/identity"
-	"action-firewall/internal/storage/mysql"
+	"action-firewall/internal/storage/mysqltest"
 )
 
 func TestEnvExampleNonDemoConfigAndSecretFailFast(t *testing.T) {
@@ -210,13 +210,7 @@ func TestServeSecretMatrix(t *testing.T) {
 			t.Fatalf("non-demo mode rejected strong random fact token: %v", err)
 		}
 
-		dsn := os.Getenv("ACTION_FIREWALL_MYSQL_DSN")
-		if dsn == "" {
-			if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
-				t.Fatal("REQUIRE_MYSQL_TESTS=1 but ACTION_FIREWALL_MYSQL_DSN is not set")
-			}
-			t.Skip("ACTION_FIREWALL_MYSQL_DSN not set; skipping live /readyz check")
-		}
+		dsn := mysqltest.Database(t, "../../migrations") // a server runs a worker
 
 		// Build and start the real binary in non-demo mode with strong random secrets,
 		// then verify GET /readyz returns HTTP 200 and shuts down cleanly on SIGINT.
@@ -287,14 +281,7 @@ func TestServeSecretMatrix(t *testing.T) {
 }
 
 func TestServeShadowModeZeroExecution(t *testing.T) {
-	dsn := os.Getenv("ACTION_FIREWALL_MYSQL_DSN")
-	if dsn == "" {
-		if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
-			t.Fatal("REQUIRE_MYSQL_TESTS=1 but ACTION_FIREWALL_MYSQL_DSN is not set")
-		}
-		t.Skip("ACTION_FIREWALL_MYSQL_DSN not set")
-	}
-
+	dsn := mysqltest.Database(t, "../../migrations") // a server runs a worker
 	tenantID := "t_shadow_" + randomSecret(t, 6)
 	factToken := randomSecret(t, 16)
 	var execCalls atomic.Int64
@@ -329,22 +316,6 @@ func TestServeShadowModeZeroExecution(t *testing.T) {
 	})
 	downstream := httptest.NewServer(mux)
 	defer downstream.Close()
-
-	// Clean up test rows after serve exits.
-	t.Cleanup(func() {
-		db, err := mysql.Open(context.Background(), dsn)
-		if err != nil {
-			return
-		}
-		defer db.Close()
-		for _, q := range []string{
-			"DELETE FROM approval_grants WHERE tenant_id = ?",
-			"DELETE FROM idempotency_slots WHERE tenant_id = ?",
-			"DELETE FROM action_intents WHERE tenant_id = ?",
-		} {
-			_, _ = db.ExecContext(context.Background(), q, tenantID)
-		}
-	})
 
 	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
 	if err != nil {

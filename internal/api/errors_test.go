@@ -18,29 +18,33 @@ import (
 	"action-firewall/internal/firewall"
 	"action-firewall/internal/identity"
 	"action-firewall/internal/policy"
+	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/memory"
-	"action-firewall/internal/storage/mysql"
 )
 
 const (
 	errCaller    = "caller-errors-token-01234567"
 	errReviewer  = "approver-errors-tok-0123456"
 	errRequester = "approver-alice-tok-01234567"
+	errStranger  = "caller-mallory-token-012345"
+	errFinance   = "approver-finance-tok-012345"
 	rawLeak      = "dial tcp 10.0.0.5:3306: user af_app@secret-db.internal"
 )
 
 // faultStore fails the named calls and otherwise behaves like the real store.
 type faultStore struct {
 	*memory.Store
-	create, get, transition, count error
+	create, get, begin, count, search error
+	exported                          int // events of an export before it fails with search
+	chain                             func(afterSeq uint64) ([]audit.Record, error)
 }
 
-func (f *faultStore) CreateIntent(ctx context.Context, in mysql.CreateIntentInput) (staging.Intent, staging.DecisionContext, error) {
+func (f *faultStore) StageIntent(ctx context.Context, in ports.StageInput) (ports.StageResult, error) {
 	if f.create != nil {
-		return staging.Intent{}, staging.DecisionContext{}, f.create
+		return ports.StageResult{}, f.create
 	}
-	return f.Store.CreateIntent(ctx, in)
+	return f.Store.StageIntent(ctx, in)
 }
 
 func (f *faultStore) GetIntent(ctx context.Context, tenantID, actionID string) (staging.Intent, error) {
@@ -50,11 +54,11 @@ func (f *faultStore) GetIntent(ctx context.Context, tenantID, actionID string) (
 	return f.Store.GetIntent(ctx, tenantID, actionID)
 }
 
-func (f *faultStore) Transition(ctx context.Context, in mysql.TransitionInput) (staging.Intent, error) {
-	if f.transition != nil {
-		return staging.Intent{}, f.transition
+func (f *faultStore) BeginExecution(ctx context.Context, in ports.BeginInput) (staging.Intent, error) {
+	if f.begin != nil {
+		return staging.Intent{}, f.begin
 	}
-	return f.Store.Transition(ctx, in)
+	return f.Store.BeginExecution(ctx, in)
 }
 
 func (f *faultStore) CountByState(ctx context.Context, tenantID string) (map[staging.State]int64, error) {
@@ -64,15 +68,43 @@ func (f *faultStore) CountByState(ctx context.Context, tenantID string) (map[sta
 	return f.Store.CountByState(ctx, tenantID)
 }
 
+func (f *faultStore) SearchAudit(ctx context.Context, q audit.Query) ([]audit.Event, int, error) {
+	if f.search != nil {
+		return nil, 0, f.search
+	}
+	return f.Store.SearchAudit(ctx, q)
+}
+
+func (f *faultStore) ExportAudit(ctx context.Context, q audit.Query, each func(audit.Event) error) error {
+	if f.search != nil && f.exported == 0 {
+		return f.search
+	}
+	n := 0
+	return f.Store.ExportAudit(ctx, q, func(ev audit.Event) error {
+		if n++; f.search != nil && n > f.exported {
+			return f.search
+		}
+		return each(ev)
+	})
+}
+
+func (f *faultStore) AuditChain(ctx context.Context, tenantID, actionID string, afterSeq uint64, limit int) ([]audit.Record, error) {
+	if f.chain != nil {
+		return f.chain(afterSeq)
+	}
+	return f.Store.AuditChain(ctx, tenantID, actionID, afterSeq, limit)
+}
+
 type errorRig struct {
 	handler http.Handler
+	svc     *firewall.Service
 	store   *faultStore
 	audit   *audit.Memory
 	facts   *apiStaticFacts
 	exec    *countingExec
 }
 
-func newErrorRig(t *testing.T, exec executor.Executor) *errorRig {
+func newErrorRig(t *testing.T, exec executor.Executor, edits ...func(*firewall.Config, *firewall.ActionRegistration)) *errorRig {
 	t.Helper()
 	def, err := envelope.LoadActionDefinition([]byte(`
 tool: {name: update_limit, version: "1"}
@@ -94,6 +126,7 @@ tool: {name: update_limit, version: "1"}
 policies:
   - {id: risk, condition: 'facts["high_risk"] == true', decision: quarantine, reason_code: HIGH_RISK}
   - {id: large, condition: 'action.arguments["limit"] > 500', decision: approve, reason_code: LARGE, approval_route: finance}
+  - {id: huge, condition: 'action.arguments["limit"] > 5000', decision: approve, reason_code: HUGE, approval_route: security}
   - {id: small, condition: 'action.arguments["limit"] > 0', decision: allow, reason_code: OK}
 `), def)
 	if err != nil {
@@ -106,17 +139,21 @@ policies:
 	if exec == nil {
 		exec = r.exec
 	}
-	svc, err := firewall.New(firewall.Config{
-		Store: r.store, Audit: r.audit, IdempotencySecret: []byte("0123456789abcdef0123456789abcdef"),
-	})
+	cfg := firewall.Config{Store: r.store, Audit: r.audit, IdempotencySecret: []byte("0123456789abcdef0123456789abcdef")}
+	reg := firewall.ActionRegistration{Engine: engine, Facts: r.facts, Executor: exec}
+	for _, edit := range edits {
+		edit(&cfg, &reg)
+	}
+	svc, err := firewall.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := svc.RegisterAction(firewall.ActionRegistration{Engine: engine, Facts: r.facts, Executor: exec}); err != nil {
+	if err := svc.RegisterAction(reg); err != nil {
 		t.Fatal(err)
 	}
 	callers, err := identity.NewStaticAPIKeys(map[string]identity.Binding{
-		errCaller: {TenantID: "t1", Actor: envelope.Principal{Type: "user", ID: "alice"}},
+		errCaller:   {TenantID: "t1", Actor: envelope.Principal{Type: "user", ID: "alice"}},
+		errStranger: {TenantID: "t1", Actor: envelope.Principal{Type: "user", ID: "mallory"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -124,18 +161,18 @@ policies:
 	approvers, err := identity.NewStaticApproverTokens(map[string]identity.ApproverIdentity{
 		errReviewer:  {ApproverID: "sec_1", TenantID: "t1", AllowedRoutes: []string{"*"}, CanManage: true},
 		errRequester: {ApproverID: "Alice", TenantID: "t1", AllowedRoutes: []string{"*"}, CanManage: true},
+		errFinance:   {ApproverID: "fin_1", TenantID: "t1", AllowedRoutes: []string{"finance"}},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	srv, err := New(Options{
 		Service: svc, CallerAuth: callers, ApproverAuth: approvers,
-		ReadAudit: func(audit.Query) ([]audit.Event, int, error) { return nil, 0, errors.New(rawLeak) },
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	r.handler = srv.Handler()
+	r.handler, r.svc = srv.Handler(), svc
 	return r
 }
 
@@ -199,8 +236,8 @@ func TestSubmitErrorMapping(t *testing.T) {
 		{name: "argument range", token: errCaller, body: submitBody("a1", "0"), status: 400, code: "invalid_arguments"},
 		{name: "evidence", token: errCaller, body: `{"tool":{"name":"update_limit"},"target":{"type":"acct","id":"a1"},"arguments":{"limit":10},"evidence_refs":["not valid"]}`, status: 400, code: "invalid_evidence_ref"},
 		{name: "metadata", token: errCaller, body: `{"tool":{"name":"update_limit"},"target":{"type":"acct","id":"a1"},"arguments":{"limit":10},"intent_summary":"` + strings.Repeat("x", 600) + `"}`, status: 400, code: "action_metadata_too_large"},
-		{name: "conflict", token: errCaller, body: submitBody("a1", "10"), create: &mysql.ConflictError{Current: staging.Executing}, status: 409, code: "conflict"},
-		{name: "nonce replay", token: errCaller, body: submitBody("a1", "10"), create: mysql.ErrReplay, status: 409, code: "conflict"},
+		{name: "conflict", token: errCaller, body: submitBody("a1", "10"), create: &ports.ConflictError{Current: staging.Executing}, status: 409, code: "conflict"},
+		{name: "nonce replay", token: errCaller, body: submitBody("a1", "10"), create: ports.ErrReplay, status: 409, code: "conflict"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logs := captureLogs(t)
@@ -243,8 +280,8 @@ func TestInternalFailuresAreUnavailable(t *testing.T) {
 			r.store.create = leak
 			return r.do("POST", "/v1/actions/submit", errCaller, submitBody("a1", "10"))
 		}},
-		{"submit audit", func(_ *testing.T, r *errorRig) *httptest.ResponseRecorder {
-			r.audit.Fail = leak
+		{"submit execution", func(_ *testing.T, r *errorRig) *httptest.ResponseRecorder {
+			r.store.begin = leak
 			return r.do("POST", "/v1/actions/submit", errCaller, submitBody("a1", "10"))
 		}},
 		{"get intent", func(_ *testing.T, r *errorRig) *httptest.ResponseRecorder {
@@ -261,9 +298,11 @@ func TestInternalFailuresAreUnavailable(t *testing.T) {
 			return r.do("GET", "/api/v1/stats", errReviewer, "")
 		}},
 		{"audit search", func(_ *testing.T, r *errorRig) *httptest.ResponseRecorder {
+			r.store.search = leak
 			return r.do("GET", "/api/v1/audit", errReviewer, "")
 		}},
 		{"audit export", func(_ *testing.T, r *errorRig) *httptest.ResponseRecorder {
+			r.store.search = leak
 			return r.do("GET", "/api/v1/audit/export", errReviewer, "")
 		}},
 	} {
@@ -274,8 +313,8 @@ func TestInternalFailuresAreUnavailable(t *testing.T) {
 	}
 }
 
-// A result that was applied but could not be audited still answers 200; the
-// reason must not expose where the audit file lives.
+// Losing the copy of the audit log does not fail the request; the warning must
+// not expose where the file lives.
 func TestAuditWarningIsACodeNotRawText(t *testing.T) {
 	var r *errorRig
 	r = newErrorRig(t, executorFunc(func(context.Context, executor.Request) (json.RawMessage, error) {

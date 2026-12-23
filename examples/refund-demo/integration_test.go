@@ -26,6 +26,7 @@ import (
 	"action-firewall/internal/identity"
 	afmcp "action-firewall/internal/mcp"
 	"action-firewall/internal/policy"
+	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/mysql"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -85,9 +86,9 @@ func newDemoHarness(t *testing.T) *demoHarness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM approval_grants WHERE tenant_id = ?", tenantID)
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM idempotency_slots WHERE tenant_id = ?", tenantID)
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM action_intents WHERE tenant_id = ?", tenantID)
+		for _, table := range []string{"approval_grants", "idempotency_slots", "execution_attempts", "audit_events", "outbox_events", "action_intents"} {
+			_, _ = db.ExecContext(context.Background(), "DELETE FROM "+table+" WHERE tenant_id = ?", tenantID)
+		}
 	})
 
 	const factToken = "short-lived-fact-provider-token"
@@ -497,19 +498,13 @@ func TestNineDemoPathsEndToEnd(t *testing.T) {
 		if outs[0].IdempotencyKey == "" || outs[0].IdempotencyKey != outs[1].IdempotencyKey {
 			t.Fatalf("retries produced different idempotency keys: %q vs %q", outs[0].IdempotencyKey, outs[1].IdempotencyKey)
 		}
-		var succeeded, denied int
-		for _, o := range outs {
-			switch o.Status {
-			case string(staging.Succeeded):
-				succeeded++
-			case string(staging.Rejected):
-				if o.Decision == "deny" && o.Reason == "DUPLICATE_REFUND" {
-					denied++
-				}
-			}
+		original, retry := outs[0], outs[1]
+		if original.Replayed {
+			original, retry = retry, original
 		}
-		if succeeded != 1 || denied != 1 {
-			t.Fatalf("expected 1 SUCCEEDED and 1 DUPLICATE_REFUND REJECTED, got %+v and %+v", outs[0], outs[1])
+		// The retry may be answered while the original is still running.
+		if original.Status != string(staging.Succeeded) || original.Replayed || !retry.Replayed || retry.ActionID != original.ActionID {
+			t.Fatalf("expected 1 SUCCEEDED and its replay, got %+v and %+v", outs[0], outs[1])
 		}
 		if delta := h.backend.Calls() - beforeCalls; delta != 1 {
 			t.Fatalf("expected downstream executor to run exactly once, ran %d times", delta)
@@ -607,7 +602,7 @@ func TestNineDemoPathsEndToEnd(t *testing.T) {
 				wins++
 				continue
 			}
-			var ce *mysql.ConflictError
+			var ce *ports.ConflictError
 			if errors.As(r.err, &ce) {
 				switch ce.Current {
 				case staging.Approved, staging.Rechecking, staging.Executing, staging.Succeeded:
@@ -981,8 +976,8 @@ func TestHighRiskBoundariesEndToEnd(t *testing.T) {
 		// Simulate process restart: brand-new Service instance with same MySQL & same secrets.
 		svc2 := buildService()
 		second, err := svc2.Submit(ctx, req)
-		if err != nil || second.Intent.State != staging.Rejected {
-			t.Fatalf("expected second submit after restart to be REJECTED, got sub=%+v err=%v", second, err)
+		if err != nil || !second.Replayed || second.ActionID != first.ActionID || second.Intent.State != staging.Succeeded {
+			t.Fatalf("expected second submit after restart to be a replay, got sub=%+v err=%v", second, err)
 		}
 		if first.IdempotencyKey != second.IdempotencyKey {
 			t.Fatalf("idempotency key drifted across restart: %s vs %s", first.IdempotencyKey, second.IdempotencyKey)

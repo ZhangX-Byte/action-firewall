@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -18,78 +17,9 @@ import (
 	"action-firewall/internal/identity"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
+	"action-firewall/internal/storage/memory"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-type miniStore struct {
-	mu      sync.Mutex
-	intents map[string]staging.Intent
-}
-
-func (s *miniStore) CreateIntent(_ context.Context, in mysql.CreateIntentInput) (staging.Intent, staging.DecisionContext, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.intents == nil {
-		s.intents = map[string]staging.Intent{}
-	}
-	dc := staging.DecisionContext{Counters: map[string]int64{}}
-	d, err := in.Decide(dc)
-	if err != nil {
-		return staging.Intent{}, dc, err
-	}
-	it := in.Intent
-	it.State = d.State
-	it.RequiredRoutes = d.RequiredRoutes
-	it.ExecutionAttemptID = d.AttemptID
-	it.ExecutorID = d.ExecutorID
-	s.intents[it.ActionID] = it
-	return it, dc, nil
-}
-
-func (s *miniStore) GetIntent(_ context.Context, _, actionID string) (staging.Intent, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.intents[actionID], nil
-}
-
-func (s *miniStore) Transition(_ context.Context, in mysql.TransitionInput) (staging.Intent, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	it := s.intents[in.ActionID]
-	it.State = in.To
-	it.ResultPayload = in.Result
-	s.intents[in.ActionID] = it
-	return it, nil
-}
-
-func (s *miniStore) Approve(context.Context, mysql.ApproveInput) (mysql.ApproveResult, error) {
-	return mysql.ApproveResult{}, nil
-}
-func (s *miniStore) Reject(context.Context, mysql.RejectInput) (staging.Intent, error) {
-	return staging.Intent{}, nil
-}
-func (s *miniStore) ReviewQuarantine(context.Context, mysql.ReviewQuarantineInput) (staging.Intent, error) {
-	return staging.Intent{}, nil
-}
-func (s *miniStore) ResolveUnknown(context.Context, mysql.ResolveUnknownInput) (staging.Intent, error) {
-	return staging.Intent{}, nil
-}
-func (s *miniStore) ListIntents(context.Context, mysql.ListIntentsFilter) ([]staging.Intent, int64, error) {
-	return nil, 0, nil
-}
-func (s *miniStore) CountByState(context.Context, string) (map[staging.State]int64, error) {
-	return map[staging.State]int64{}, nil
-}
-func (s *miniStore) ListGrants(context.Context, string, string) ([]staging.ApprovalGrant, error) {
-	return nil, nil
-}
-func (s *miniStore) CountIntents(context.Context, []staging.CounterSpec, string, string, string, string, time.Time, string) (map[string]int64, error) {
-	return map[string]int64{}, nil
-}
-func (s *miniStore) SlotHolder(context.Context, string, string, string) (*staging.Intent, bool, error) {
-	return nil, false, nil
-}
 
 type noopExec struct {
 	tokenID     string
@@ -137,7 +67,7 @@ policies:
 		t.Fatal(err)
 	}
 	svc, err := firewall.New(firewall.Config{
-		Store:             &miniStore{},
+		Store:             memory.New(),
 		Audit:             &audit.Memory{},
 		IdempotencySecret: []byte("01234567890123456789012345678901"),
 	})
@@ -196,7 +126,7 @@ policies:
 	for _, tool := range list.Tools {
 		names = append(names, tool.Name)
 	}
-	if !slices.Equal(names, []string{"rotate_key"}) {
+	if !slices.Equal(names, []string{"get_action_status", "rotate_key"}) {
 		t.Fatalf("unexpected registered tools: %v", names)
 	}
 
@@ -305,7 +235,7 @@ policies:
 		t.Fatal(err)
 	}
 	svc, err := firewall.New(firewall.Config{
-		Store:             &miniStore{},
+		Store:             memory.New(),
 		Audit:             &audit.Memory{},
 		IdempotencySecret: []byte("01234567890123456789012345678901"),
 	})
@@ -466,7 +396,7 @@ policies:
 	}
 	exec := &countExec{}
 	svc, err := firewall.New(firewall.Config{
-		Store:             &miniStore{},
+		Store:             memory.New(),
 		Audit:             &audit.Memory{},
 		IdempotencySecret: []byte("01234567890123456789012345678901"),
 		ShadowMode:        true,

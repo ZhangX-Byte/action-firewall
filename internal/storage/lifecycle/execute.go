@@ -1,0 +1,291 @@
+package lifecycle
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+	"unicode/utf8"
+
+	"action-firewall/internal/ports"
+	"action-firewall/internal/staging"
+	"action-firewall/internal/storage/columns"
+)
+
+func (a Actions) ClaimNext(ctx context.Context, in ports.ClaimInput) ([]staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return nil, err
+	}
+	if err := asciiFields("WorkerID", in.WorkerID); err != nil {
+		return nil, err
+	}
+	now := utc(in.Now)
+	return a.batch(ctx, Due{Kind: Claimable, Now: now}, in.Limit, in.Effects, func(it staging.Intent) staging.Intent {
+		return claim(it, in.WorkerID, in.Lease, now)
+	})
+}
+
+func (a Actions) ClaimIntent(ctx context.Context, in ports.ClaimIntentInput) (staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return staging.Intent{}, err
+	}
+	if err := asciiFields("WorkerID", in.WorkerID); err != nil {
+		return staging.Intent{}, err
+	}
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Approved}, now: in.Now, expires: true, fx: effects{fn: in.Effects},
+		apply: func(s step) (staging.Intent, error) { return claim(s.before, in.WorkerID, in.Lease, s.now), nil }})
+}
+
+func claim(it staging.Intent, workerID string, lease time.Duration, now time.Time) staging.Intent {
+	it = next(it, staging.Rechecking, "", "", now)
+	it.LeaseOwner, it.LeaseUntil = workerID, timePtr(now.Add(lease))
+	it.ClaimCount++
+	return it
+}
+
+func checkFacts(f ports.FactRecord) error {
+	if f.SnapshotHash != "" && !columns.ValidHex64(f.SnapshotHash) {
+		return invalid("fact snapshot hash must be 64 hex characters")
+	}
+	if !utf8.ValidString(f.SourceVersion) || utf8.RuneCountInString(f.SourceVersion) > 256 {
+		return invalid("fact source version must be UTF-8 and at most 256 characters long")
+	}
+	return nil
+}
+
+// record keeps the evidence of a decision.
+func record(it *staging.Intent, facts ports.FactRecord, result json.RawMessage) {
+	it.FactSnapshotHash = cmp.Or(facts.SnapshotHash, it.FactSnapshotHash)
+	it.FactSourceVersion = cmp.Or(facts.SourceVersion, it.FactSourceVersion)
+	if len(facts.Snapshot) > 0 {
+		it.FactSnapshot = columns.FactSnapshot(facts.Snapshot)
+	}
+	if len(result) > 0 {
+		it.ResultPayload = columns.JSON(result)
+	}
+}
+
+func (a Actions) FinishRecheck(ctx context.Context, in ports.FinishRecheckInput) (staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return staging.Intent{}, err
+	}
+	if err := checkFacts(in.Facts); err != nil {
+		return staging.Intent{}, err
+	}
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Rechecking}, now: in.Now, fx: effects{fn: in.Effects},
+		apply: func(s step) (staging.Intent, error) {
+			it := next(s.before, in.To, in.FailureClass, in.FailureReason, s.now)
+			record(&it, in.Facts, in.Evaluation)
+			if in.ApprovalRules != nil {
+				var err error
+				if it.ApprovalRules, err = json.Marshal(in.ApprovalRules); err != nil {
+					return it, err
+				}
+			}
+			if in.To == staging.PendingApproval {
+				it.ApprovalRound = max(it.ApprovalRound, 1) + 1
+				it.RequiredRoutes, it.ExpiresAt = in.RequiredRoutes, utc(in.ExpiresAt)
+			}
+			return it, nil
+		}})
+}
+
+func (a Actions) BeginExecution(ctx context.Context, in ports.BeginInput) (staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return staging.Intent{}, err
+	}
+	if err := checkFacts(in.Facts); err != nil {
+		return staging.Intent{}, err
+	}
+	if err := asciiFields("WorkerID", in.WorkerID, "ExecutorID", in.ExecutorID); err != nil {
+		return staging.Intent{}, err
+	}
+	if !columns.ValidASCIIID(in.AttemptID) {
+		return staging.Intent{}, invalid("malformed attempt id")
+	}
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Rechecking}, now: in.Now, expires: true, slot: true,
+		fx: effects{fn: in.Effects, rule: ports.StartsAttempt},
+		apply: func(s step) (staging.Intent, error) {
+			if s.holder != s.before.ActionID {
+				return staging.Intent{}, ports.ErrSlotLost
+			}
+			it := next(s.before, staging.Executing, "", "", s.now)
+			record(&it, in.Facts, in.Evaluation)
+			it.ExecutorID, it.ExecutionAttemptID = in.ExecutorID, in.AttemptID
+			it.LeaseOwner, it.LeaseUntil = in.WorkerID, timePtr(s.now.Add(in.Lease))
+			return it, nil
+		}})
+}
+
+// finish describes the attempt change of an answer. Validate has checked that the
+// outcome exists.
+func finish(in ports.SettleInput, late bool) effects {
+	outcome, _ := ports.OutcomeOf(in.To, in.FailureClass)
+	return effects{fn: in.Effects, rule: ports.FinishesAttempt, outcome: outcome, late: late}
+}
+
+func (a Actions) SettleExecution(ctx context.Context, in ports.SettleInput) (staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return staging.Intent{}, err
+	}
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Executing}, now: in.Now, fx: finish(in, false),
+		apply: func(s step) (staging.Intent, error) {
+			if s.before.ExecutionAttemptID != in.AttemptID {
+				return staging.Intent{}, ports.ErrConflict
+			}
+			it := next(s.before, in.To, in.FailureClass, in.FailureReason, s.now)
+			it.NextRunAt = timePtr(in.NextRunAt)
+			record(&it, ports.FactRecord{}, in.Result)
+			return it, nil
+		}})
+}
+
+func (a Actions) RecordLateResult(ctx context.Context, in ports.SettleInput) (staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return staging.Intent{}, err
+	}
+	now, fx := utc(in.Now), finish(in, true)
+	var row staging.Intent
+	err := a.DB.InTx(ctx, func(tx Tx) error {
+		row = staging.Intent{}
+		it, err := tx.Intent(ctx, in.TenantID, in.ActionID, true)
+		if err != nil {
+			return err
+		}
+		attempt, err := tx.Attempt(ctx, in.TenantID, in.AttemptID)
+		if err != nil {
+			return err
+		}
+		if attempt == nil || attempt.ActionID != it.ActionID {
+			return fmt.Errorf("%w: attempt %s", ports.ErrNotFound, in.AttemptID)
+		}
+		if attempt.Outcome != "" || it.ActionHash != in.ActionHash || it.PolicyVersion != in.PolicyVersion {
+			row = it
+			return conflict(it)
+		}
+		evidence := ports.LateResultEvidence + in.AttemptID
+		definite := fx.outcome == ports.AttemptSucceeded || fx.outcome == ports.AttemptRejected
+		if !definite || staging.ValidateReconciliation(it.State, in.To, in.FailureClass, evidence) != nil {
+			row, err = announce(ctx, tx, it, now, fx)
+			return err
+		}
+		it = next(it, in.To, in.FailureClass, in.FailureReason, now)
+		it.ManualResolveEvidenceRef = evidence
+		record(&it, ports.FactRecord{}, in.Result)
+		row, err = update(ctx, tx, it, now, fx)
+		return err
+	})
+	return conflictOnly(row, err)
+}
+
+func (a Actions) ClaimReconciliations(ctx context.Context, in ports.ReconcileClaim) ([]ports.Reconciliation, error) {
+	if err := in.Validate(); err != nil {
+		return nil, err
+	}
+	now := utc(in.Now)
+	var out []ports.Reconciliation
+	err := a.DB.InTx(ctx, func(tx Tx) error {
+		out = nil
+		rows, err := tx.DueIntents(ctx, Due{Kind: Queryable, Now: now}, in.Limit)
+		if err != nil {
+			return err
+		}
+		for _, it := range rows {
+			it.Version++
+			it.ReconcileCount++
+			it.UpdatedAt, it.NextRunAt = now, timePtr(now.Add(in.Lease))
+			if err := tx.UpdateIntent(ctx, it); err != nil {
+				return err
+			}
+			attempt, err := tx.Attempt(ctx, it.TenantID, it.ExecutionAttemptID)
+			if err != nil {
+				return err
+			}
+			out = append(out, ports.Reconciliation{Intent: it, Attempt: attempt})
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// credentialExpired says whether the downstream refuses the request of the
+// action by now. legacyTTL is used for an execution of v0.3; zero means unknown.
+func credentialExpired(ctx context.Context, s step, legacyTTL time.Duration) (bool, error) {
+	attempt, err := s.tx.Attempt(ctx, s.before.TenantID, s.before.ExecutionAttemptID)
+	switch {
+	case err != nil:
+		return false, err
+	case attempt != nil:
+		return s.now.After(attempt.CredentialExpiresAt.Add(ports.CredentialSkew)), nil
+	}
+	return legacyTTL > 0 && s.now.After(s.before.UpdatedAt.Add(legacyTTL+ports.CredentialSkew)), nil
+}
+
+func (a Actions) SettleReconciliation(ctx context.Context, in ports.ReconcileInput) (staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return staging.Intent{}, err
+	}
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Unknown}, now: in.Now,
+		fx: effects{fn: in.Effects, rule: ports.MayQueryAttempt},
+		apply: func(s step) (staging.Intent, error) {
+			if in.FailureClass == staging.FailureNotApplied {
+				if gone, err := credentialExpired(ctx, s, 0); err != nil {
+					return staging.Intent{}, err
+				} else if !gone {
+					return staging.Intent{}, ports.ErrCredentialLive
+				}
+			}
+			it := next(s.before, in.To, in.FailureClass, in.FailureReason, s.now)
+			it.ManualResolveEvidenceRef = columns.EvidenceRef(in.EvidenceRef)
+			record(&it, ports.FactRecord{}, in.Result)
+			return it, nil
+		}})
+}
+
+func (a Actions) DeferReconciliation(ctx context.Context, in ports.DeferInput) (staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return staging.Intent{}, err
+	}
+	return a.change(ctx, change{ref: in.Ref, from: []staging.State{staging.Unknown}, now: in.Now,
+		fx: effects{fn: in.Effects, rule: ports.MayQueryAttempt},
+		apply: func(s step) (staging.Intent, error) {
+			it := next(s.before, staging.Unknown, s.before.FailureClass, s.before.FailureReason, s.now)
+			it.NextRunAt = timePtr(in.NextRunAt)
+			return it, nil
+		}})
+}
+
+func (a Actions) ExpireOverdue(ctx context.Context, in ports.SweepInput) ([]staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return nil, err
+	}
+	now := utc(in.Now)
+	return a.batch(ctx, Due{Kind: Overdue, Now: now}, in.Limit, in.Effects, func(it staging.Intent) staging.Intent { return expire(it, now) })
+}
+
+func (a Actions) ReleaseExpiredLeases(ctx context.Context, in ports.LeaseSweepInput) ([]staging.Intent, error) {
+	if err := in.Validate(); err != nil {
+		return nil, err
+	}
+	now := utc(in.Now)
+	due := Due{Kind: LeaseExpired, Now: now, LegacyRecheck: now.Add(-ports.DefaultRecheckLease), LegacyExecution: utc(now.Add(-in.LegacyExecutionLease))}
+	return a.batch(ctx, due, in.Limit, in.Effects, func(it staging.Intent) staging.Intent {
+		switch {
+		case it.State == staging.Executing:
+			it = next(it, staging.Unknown, staging.FailureDownstreamTimeout, ports.ReasonExecutionLeaseExpired, now)
+			delay, _ := ports.ReconcileDelay(0)
+			it.NextRunAt = timePtr(now.Add(delay))
+		case it.ClaimCount >= ports.MaxClaims:
+			it = next(it, staging.Quarantined, staging.FailurePreExecution, ports.ReasonRecheckAttemptsExhausted, now)
+		default:
+			// Not a fresh permit: the deadline and the claims stay.
+			it = next(it, staging.Approved, "", "", now)
+			it.NextRunAt = &now
+		}
+		return it
+	})
+}

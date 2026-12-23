@@ -94,6 +94,12 @@ export function detectInitialLang(): Lang {
 
 const DICTIONARIES: Record<Lang, Messages> = { en, zh, ja, ko };
 
+// Replaces {name} in a message. Word order differs too much between the
+// languages to join fragments around a value.
+export function fill(message: string, values: Record<string, string | number>): string {
+  return message.replace(/\{(\w+)\}/g, (all, name: string) => (name in values ? String(values[name]) : all));
+}
+
 interface I18nContextValue {
   lang: Lang;
   t: Messages;

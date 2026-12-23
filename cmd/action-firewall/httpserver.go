@@ -3,22 +3,21 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
-	"os"
-	"strings"
 	"time"
 
 	"action-firewall/internal/firewall"
+	"action-firewall/internal/worker"
 )
 
 const (
-	defaultSweepInterval = 15 * time.Second
 	// preparationTime covers what a request does before its execution starts,
 	// above all reading facts.
 	preparationTime = 50 * time.Second
 	// shutdownMargin does the same for requests that are open at shutdown.
 	shutdownMargin = 10 * time.Second
+	// notifyCloseTimeout is for the notifications that are already under way.
+	notifyCloseTimeout = 5 * time.Second
 )
 
 // newHTTPServer applies the limits every public listener needs. budget is the
@@ -45,22 +44,58 @@ func keepStreamsOpen(next http.Handler) http.Handler {
 	})
 }
 
-// shutdown stops accepting requests, then waits for executions that no longer
-// have a client.
-func shutdown(srv *http.Server, svc *firewall.Service, timeout time.Duration) error {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	return errors.Join(srv.Shutdown(ctx), svc.Drain(ctx))
+// startWorker runs a worker until stop is called. stop returns when the worker
+// has finished what it had claimed, or with an error when its ctx ends.
+func startWorker(w *worker.Worker) (stop func(context.Context) error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.Run(ctx)
+	}()
+	return func(limit context.Context) error {
+		cancel()
+		select {
+		case <-done:
+			return nil
+		case <-limit.Done():
+			return limit.Err()
+		}
+	}
 }
 
-func sweepInterval() (time.Duration, error) {
-	raw := strings.TrimSpace(os.Getenv("ACTION_FIREWALL_SWEEP_INTERVAL"))
-	if raw == "" {
-		return defaultSweepInterval, nil
+// shutdown stops accepting requests, then waits for executions that no longer
+// have a client. Open requests may still wait for the worker, so it goes on until
+// they are answered. But it has to stop claiming early enough to finish what it
+// has claimed; stopWorker is nil if there is none.
+func shutdown(srv *http.Server, svc *firewall.Service, stopWorker func(context.Context) error, timeout time.Duration) error {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if stopWorker == nil {
+		stopWorker = func(context.Context) error { return nil }
 	}
-	d, err := time.ParseDuration(raw)
-	if err != nil || d <= 0 {
-		return 0, fmt.Errorf("ACTION_FIREWALL_SWEEP_INTERVAL must be a positive duration such as 15s, got %q", raw)
+	answering, cancelAnswering := context.WithTimeout(ctx, shutdownMargin)
+	defer cancelAnswering()
+	httpErr := srv.Shutdown(answering)
+	workerErr := stopWorker(ctx)
+	if httpErr != nil {
+		httpErr = srv.Shutdown(ctx)
 	}
-	return d, nil
+	return errors.Join(httpErr, workerErr, svc.Drain(ctx))
+}
+
+// waitBudget is the longest time a request may wait for a worker, which may run
+// in another process.
+func waitBudget(svc *firewall.Service, times timing) time.Duration {
+	return max(svc.ExecutionBudget(), times.SyncWait)
+}
+
+// shutdownTimeout lets a worker finish what it has just claimed.
+func shutdownTimeout(svc *firewall.Service, times timing) time.Duration {
+	return max(svc.ProcessingBudget(), times.SyncWait) + shutdownMargin
+}
+
+// stopGrace is how long a supervisor has to wait before it kills the process.
+func stopGrace(svc *firewall.Service, times timing) time.Duration {
+	return shutdownTimeout(svc, times) + notifyCloseTimeout
 }

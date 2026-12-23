@@ -78,6 +78,9 @@ func TestMySQLFourEyesSelfApprovalRestartAndDualRoute(t *testing.T) {
 		for _, q := range []string{
 			"DELETE FROM approval_grants WHERE tenant_id = ?",
 			"DELETE FROM idempotency_slots WHERE tenant_id = ?",
+			"DELETE FROM execution_attempts WHERE tenant_id = ?",
+			"DELETE FROM audit_events WHERE tenant_id = ?",
+			"DELETE FROM outbox_events WHERE tenant_id = ?",
 			"DELETE FROM action_intents WHERE tenant_id = ?",
 		} {
 			if _, err := db.ExecContext(context.Background(), q, tenantID); err != nil {
@@ -191,7 +194,6 @@ policies:
 			Service:      svc,
 			CallerAuth:   callerAuth,
 			ApproverAuth: approverAuth,
-			AuditPath:    auditPath,
 			StorageMode:  "mysql",
 		})
 		if err != nil {

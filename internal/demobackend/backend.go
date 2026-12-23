@@ -81,12 +81,13 @@ type PullRequestTarget struct {
 }
 
 // Backend serves POST /facts, POST /execute (with If-Match 409 conflict checks),
-// and demo control endpoints over HTTP.
+// POST /query (exec/v2), and demo control endpoints over HTTP.
 type Backend struct {
 	factToken  string
 	credSecret []byte
 
 	mu              sync.Mutex
+	now             func() time.Time
 	prefix          string
 	engTenant       string
 	comTenant       string
@@ -95,10 +96,12 @@ type Backend struct {
 	payees          map[string]PayeeAccount
 	databases       map[string]DatabaseTarget
 	pullRequests    map[string]PullRequestTarget
-	receipts        map[string]json.RawMessage
-	attempts        map[string]bool
+	receipts        map[string]receipt // by idempotency key
+	attempts        map[string]attempt // by attempt id
+	journal         Journal
+	faults          map[string]Fault
 	simulateTimeout map[string]bool
-	bumpAfterFacts  map[string]bool
+	bumpAfterFacts  map[string]int // reads until the version changes
 }
 
 // New constructs a Backend pre-populated with both isolated demo workspaces.
@@ -106,6 +109,7 @@ func New(factToken string, credSecret []byte) *Backend {
 	b := &Backend{
 		factToken:  factToken,
 		credSecret: append([]byte(nil), credSecret...),
+		now:        time.Now,
 	}
 	b.Reset()
 	return b
@@ -198,10 +202,19 @@ func (b *Backend) Reset() {
 			Version:              1,
 		},
 	}
-	b.receipts = make(map[string]json.RawMessage)
-	b.attempts = make(map[string]bool)
+	b.receipts = make(map[string]receipt)
+	b.attempts = make(map[string]attempt)
+	b.journal = Journal{}
+	b.faults = make(map[string]Fault)
 	b.simulateTimeout = make(map[string]bool)
-	b.bumpAfterFacts = make(map[string]bool)
+	b.bumpAfterFacts = make(map[string]int)
+}
+
+// AddOrder adds an order that can be refunded once, until the next reset.
+func (b *Backend) AddOrder(id, ownerID string, paidAmount int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.orders[key(b.comTenant, id)] = OrderRecord{OwnerID: ownerID, Currency: "CNY", PaidAmount: paidAmount, ReturnReceived: true, Version: 1}
 }
 
 // Handler returns the HTTP mux exposing facts, execute, health, and demo control routes.
@@ -212,8 +225,11 @@ func (b *Backend) Handler() http.Handler {
 	})
 	mux.Handle("POST /facts", facts.Handler(b.factToken, b.lookupFacts))
 	mux.HandleFunc("POST /execute", b.handleExecute)
+	mux.HandleFunc("POST /query", b.handleQuery)
 	mux.HandleFunc("GET /demo/state", b.control(b.handleState))
 	mux.HandleFunc("GET /demo/round", b.control(b.handleRound))
+	mux.HandleFunc("GET /demo/journal", b.control(b.handleJournal))
+	mux.HandleFunc("POST /demo/fault", b.control(b.handleFault))
 	mux.HandleFunc("POST /demo/reset", b.control(b.handleReset))
 	mux.HandleFunc("POST /demo/bump-version", b.control(b.handleBumpVersion))
 	mux.HandleFunc("POST /demo/bump-after-facts", b.control(b.handleBumpAfterFacts))
@@ -241,8 +257,7 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 			"return_received": o.ReturnReceived,
 		}
 		srcVersion = fmt.Sprintf("orders-api-v%d", o.Version)
-		if b.bumpAfterFacts[q.Target.ID] {
-			delete(b.bumpAfterFacts, q.Target.ID)
+		if b.bumpNow(q.Target.ID) {
 			o.Version++
 			b.orders[k] = o
 		}
@@ -260,8 +275,7 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 			"account_frozen":         p.AccountFrozen,
 		}
 		srcVersion = fmt.Sprintf("settlement-api-v%d", p.Version)
-		if b.bumpAfterFacts[q.Target.ID] {
-			delete(b.bumpAfterFacts, q.Target.ID)
+		if b.bumpNow(q.Target.ID) {
 			p.Version++
 			b.payees[k] = p
 		}
@@ -277,8 +291,7 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 			"estimated_rows":         dbTarget.EstimatedRows,
 		}
 		srcVersion = fmt.Sprintf("db-meta-v%d", dbTarget.Version)
-		if b.bumpAfterFacts[q.Target.ID] {
-			delete(b.bumpAfterFacts, q.Target.ID)
+		if b.bumpNow(q.Target.ID) {
 			dbTarget.Version++
 			b.databases[k] = dbTarget
 		}
@@ -296,8 +309,7 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 			"recent_merges_1h":       pr.RecentMerges1h,
 		}
 		srcVersion = fmt.Sprintf("github-pr-v%d", pr.Version)
-		if b.bumpAfterFacts[q.Target.ID] {
-			delete(b.bumpAfterFacts, q.Target.ID)
+		if b.bumpNow(q.Target.ID) {
 			pr.Version++
 			b.pullRequests[k] = pr
 		}
@@ -317,7 +329,7 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 		Target:        q.Target,
 		Facts:         selected,
 		SourceVersion: srcVersion,
-		ObservedAt:    time.Now().UTC(),
+		ObservedAt:    b.now().UTC(),
 	}
 	hash, err := facts.Hash(snap)
 	if err != nil {
@@ -325,88 +337,6 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 	}
 	snap.SnapshotHash = hash
 	return snap, nil
-}
-
-func (b *Backend) handleExecute(w http.ResponseWriter, r *http.Request) {
-	scope, err := executor.VerifyCredential(b.credSecret, r.Header.Get("Authorization"), time.Now().UTC())
-	if err != nil {
-		http.Error(w, "invalid execution credential", http.StatusUnauthorized)
-		return
-	}
-	var req executor.HTTPRequestBody
-	dec := json.NewDecoder(io.LimitReader(r.Body, 64<<10))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
-	}
-	if scope.TenantID != req.TenantID || scope.ActionID != req.ActionID || scope.AttemptID != req.AttemptID ||
-		scope.Tool != req.Tool.Name || scope.Target != req.Target || scope.ActionHash != req.ActionHash {
-		http.Error(w, "credential scope mismatch", http.StatusForbidden)
-		return
-	}
-	idemHeader := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
-	if idemHeader == "" || idemHeader != req.IdempotencyKey {
-		http.Error(w, "missing or mismatched Idempotency-Key", http.StatusBadRequest)
-		return
-	}
-	ifMatch := strings.TrimSpace(r.Header.Get("If-Match"))
-	if ifMatch == "" {
-		http.Error(w, "missing If-Match precondition", http.StatusBadRequest)
-		return
-	}
-
-	b.mu.Lock()
-	if req.TenantID != b.comTenant && req.TenantID != b.engTenant {
-		b.mu.Unlock()
-		http.Error(w, "inactive demo round", http.StatusForbidden)
-		return
-	}
-	if b.attempts[req.AttemptID] {
-		b.mu.Unlock()
-		http.Error(w, "one-time execution credential replayed", http.StatusForbidden)
-		return
-	}
-	b.attempts[req.AttemptID] = true
-
-	if b.simulateTimeout[req.Target.ID] {
-		b.mu.Unlock()
-		// Return 504 Gateway Timeout to deterministically trigger UNKNOWN on the firewall.
-		http.Error(w, "downstream gateway timeout", http.StatusGatewayTimeout)
-		return
-	}
-	receiptKey := req.TenantID + "\x00" + req.IdempotencyKey
-	if existing, ok := b.receipts[receiptKey]; ok {
-		b.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write(existing)
-		return
-	}
-
-	var receipt json.RawMessage
-	switch req.Tool.Name {
-	case "refund_order":
-		receipt, err = b.applyRefundLocked(req, ifMatch)
-	case "settle_payee_balance":
-		receipt, err = b.applySettlementLocked(req, ifMatch)
-	case "execute_sql":
-		receipt, err = b.applySQLLocked(req, ifMatch)
-	case "merge_pull_request", "merge_pr":
-		receipt, err = b.applyMergePRLocked(req, ifMatch)
-	default:
-		b.mu.Unlock()
-		http.Error(w, "unsupported tool", http.StatusBadRequest)
-		return
-	}
-	if err != nil {
-		b.mu.Unlock()
-		http.Error(w, err.Error(), http.StatusConflict)
-		return
-	}
-	b.receipts[receiptKey] = receipt
-	b.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(receipt)
 }
 
 func (b *Backend) applyRefundLocked(req executor.HTTPRequestBody, ifMatch string) (json.RawMessage, error) {
@@ -621,17 +551,35 @@ func (b *Backend) handleBumpVersion(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// bumpNow reports whether the version of a target changes right after this read.
+func (b *Backend) bumpNow(targetID string) bool {
+	left, armed := b.bumpAfterFacts[targetID]
+	if !armed {
+		return false
+	}
+	if left > 1 {
+		b.bumpAfterFacts[targetID] = left - 1
+		return false
+	}
+	delete(b.bumpAfterFacts, targetID)
+	return true
+}
+
 func (b *Backend) handleBumpAfterFacts(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		TargetID string `json:"target_id"`
 		Enabled  bool   `json:"enabled"`
+		Reads    int    `json:"reads"` // how many reads still see the old version; default 1
 	}
 	if err := json.NewDecoder(io.LimitReader(r.Body, 16<<10)).Decode(&body); err != nil || body.TargetID == "" {
 		http.Error(w, "target_id is required", http.StatusBadRequest)
 		return
 	}
 	b.mu.Lock()
-	b.bumpAfterFacts[body.TargetID] = body.Enabled
+	delete(b.bumpAfterFacts, body.TargetID)
+	if body.Enabled {
+		b.bumpAfterFacts[body.TargetID] = max(body.Reads, 1)
+	}
 	b.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"target_id": body.TargetID, "bump_after_facts": body.Enabled})
 }

@@ -220,13 +220,13 @@ func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
 	}
 
 	rt, err := assembleDemo("http://"+backendLn.Addr().String(), factToken, credHex, auditMgr, api.Options{
-		UI: uiHandler, AuditPath: resolvedAudit,
+		UI: uiHandler,
 	})
 	if err != nil {
 		cleanup()
 		return nil, err
 	}
-	rt.close = cleanup
+	rt.auditPath, rt.close = resolvedAudit, cleanup
 	return rt, nil
 }
 
@@ -236,7 +236,8 @@ type demoAudit interface {
 }
 
 // assembleDemo wires both the standalone and per-tab browser demos to the
-// same policies, approval pipeline, memory store and reset boundary.
+// same policies, approval pipeline, memory store and reset boundary. The store
+// holds the audit log; auditMgr is an optional copy.
 func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opts api.Options) (*demoRuntime, error) {
 	idemHex, err := randomBytesHex(32)
 	if err != nil {
@@ -278,16 +279,17 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 
 	factEndpoint := backendURL + "/facts"
 	execEndpoint := backendURL + "/execute"
-	if err := registerDemoSQL(svc, factEndpoint, factToken, execEndpoint); err != nil {
+	downstream := executor.HTTPExecutor{Endpoint: execEndpoint}
+	if err := registerDemoSQL(svc, factEndpoint, factToken, downstream); err != nil {
 		return nil, err
 	}
-	if err := registerDemoCIMerge(svc, factEndpoint, factToken, execEndpoint); err != nil {
+	if err := registerDemoCIMerge(svc, factEndpoint, factToken, downstream); err != nil {
 		return nil, err
 	}
 	if err := registerEmbeddedRefund(svc, factEndpoint, factToken, execEndpoint); err != nil {
 		return nil, err
 	}
-	if err := registerDemoSettlement(svc, factEndpoint, factToken, execEndpoint); err != nil {
+	if err := registerDemoSettlement(svc, factEndpoint, factToken, downstream); err != nil {
 		return nil, err
 	}
 
@@ -303,6 +305,9 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		onReset: func() error {
 			memStore.Reset()
 			svc.ResetEvalStats("")
+			if auditMgr == nil {
+				return nil
+			}
 			return auditMgr.Reset()
 		},
 	}
@@ -327,7 +332,6 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 
 	return &demoRuntime{
 		handler:    guardDemo(apiServer.Handler()),
-		auditPath:  opts.AuditPath,
 		apiVersion: apiVer,
 		backendURL: backendURL,
 		factToken:  factToken,
@@ -396,5 +400,5 @@ func runDemo(args []string, out io.Writer) error {
 
 	<-ctx.Done()
 	cancel() // a second signal ends the process without waiting
-	return shutdown(httpSrv, rt.svc, rt.svc.ExecutionBudget()+shutdownMargin)
+	return shutdown(httpSrv, rt.svc, nil, rt.svc.ExecutionBudget()+shutdownMargin)
 }

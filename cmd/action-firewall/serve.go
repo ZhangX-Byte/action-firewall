@@ -10,11 +10,13 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -33,6 +35,7 @@ import (
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/mysql"
 	"action-firewall/internal/webui"
+	"action-firewall/internal/worker"
 )
 
 type serverConfig struct {
@@ -45,7 +48,11 @@ type serverConfig struct {
 	AuditPath        string
 	FactEndpoint     string
 	FactToken        string
-	ExecEndpoint     string
+	Role             processRole
+	Timing           timing
+	Downstream       executor.Executor
+	ApprovalWebhook  firewall.Sender
+	ResultWebhook    firewall.Sender
 	DemoMode         bool
 	ShadowMode       bool
 	ShadowNotify     bool
@@ -65,10 +72,11 @@ func runServe(args []string, out io.Writer) error {
 	addr := flags.String("addr", envOr("PORT", ":8080"), "HTTP listen address")
 	defPath := flags.String("definition", envOr("ACTION_FIREWALL_DEFINITION_PATH", "examples/refund-demo/action-definition.yaml"), "action definition YAML")
 	polPath := flags.String("policy", envOr("ACTION_FIREWALL_POLICY_PATH", "policies/refund.yaml"), "policy YAML")
-	auditPath := flags.String("audit", envOr("ACTION_FIREWALL_AUDIT_PATH", "audit.jsonl"), "append-only JSONL audit path")
+	auditPath := flags.String("audit", envOr("ACTION_FIREWALL_AUDIT_PATH", "audit.jsonl"), "JSONL copy of the audit log, or off")
 	migrationsDir := flags.String("migrations", envOr("ACTION_FIREWALL_MIGRATIONS_DIR", "migrations"), "SQL migrations directory")
 	defaultShadow := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_MODE"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_MODE") == "1"
 	shadowFlag := flags.Bool("shadow-mode", defaultShadow, "observe and audit all decisions without ever executing downstream writes")
+	roleFlag := flags.String("role", os.Getenv("ACTION_FIREWALL_ROLE"), "what this process does: api, worker or all (default all)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
@@ -82,6 +90,15 @@ func runServe(args []string, out io.Writer) error {
 	demoMode := strings.EqualFold(os.Getenv("ACTION_FIREWALL_DEMO_MODE"), "true") || os.Getenv("ACTION_FIREWALL_DEMO_MODE") == "1"
 	autoMigrate := strings.EqualFold(os.Getenv("ACTION_FIREWALL_AUTO_MIGRATE"), "true") || os.Getenv("ACTION_FIREWALL_AUTO_MIGRATE") == "1"
 
+	role, err := parseRole(*roleFlag)
+	if err != nil {
+		return err
+	}
+	secretNames := []string{"ACTION_FIREWALL_IDEMPOTENCY_SECRET", "ACTION_FIREWALL_APPROVAL_SECRET", "ACTION_FIREWALL_CREDENTIAL_SECRET"}
+	if demoMode && role != roleAll && slices.ContainsFunc(secretNames, func(name string) bool { return os.Getenv(name) == "" }) {
+		// Demo mode would generate them, and every process its own.
+		return fmt.Errorf("separate processes need the same %s", strings.Join(secretNames, ", "))
+	}
 	idemSecret, err := loadRequiredSecret("ACTION_FIREWALL_IDEMPOTENCY_SECRET", *auditPath, demoMode)
 	if err != nil {
 		return err
@@ -108,7 +125,16 @@ func runServe(args []string, out io.Writer) error {
 		return err
 	}
 	shadowNotify := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY") == "1"
-	sweepEvery, err := sweepInterval()
+	times, err := loadTiming()
+	if err != nil {
+		return err
+	}
+	approvalWebhook, resultWebhook, err := loadWebhooks(demoMode)
+	if err != nil {
+		return err
+	}
+	demoBackendURL := strings.TrimRight(envOr("ACTION_FIREWALL_DEMO_BACKEND_URL", "http://127.0.0.1:8090"), "/")
+	downstream, err := loadDownstream(demoMode, demoBackendURL)
 	if err != nil {
 		return err
 	}
@@ -123,13 +149,17 @@ func runServe(args []string, out io.Writer) error {
 		AuditPath:        *auditPath,
 		FactEndpoint:     factEndpoint,
 		FactToken:        factToken,
-		ExecEndpoint:     os.Getenv("ACTION_FIREWALL_EXEC_ENDPOINT"),
+		Role:             role,
+		Timing:           times,
+		Downstream:       downstream,
+		ApprovalWebhook:  approvalWebhook,
+		ResultWebhook:    resultWebhook,
 		DemoMode:         demoMode,
 		ShadowMode:       *shadowFlag,
 		ShadowNotify:     shadowNotify,
 		ConsoleURL:       strings.TrimSpace(os.Getenv("ACTION_FIREWALL_CONSOLE_URL")),
 		NotifyChannels:   notifyChannels,
-		DemoBackendURL:   strings.TrimRight(envOr("ACTION_FIREWALL_DEMO_BACKEND_URL", "http://127.0.0.1:8090"), "/"),
+		DemoBackendURL:   demoBackendURL,
 		AllowedOrigin:    envOr("ACTION_FIREWALL_ALLOWED_ORIGIN", ""),
 		IdemSecret:       idemSecret,
 		ApprovalSecret:   approvalSecret,
@@ -141,16 +171,12 @@ func runServe(args []string, out io.Writer) error {
 	if cfg.DemoMode && cfg.FactEndpoint == "" {
 		cfg.FactEndpoint = cfg.DemoBackendURL + "/facts"
 	}
-	if cfg.DemoMode && cfg.ExecEndpoint == "" {
-		cfg.ExecEndpoint = cfg.DemoBackendURL + "/execute"
+	var demoRoles []api.DemoRole
+	if role != roleWorker { // a worker answers nobody
+		if cfg.CallerTokens, cfg.ApproverTokens, demoRoles, err = loadTokenMaps(cfg.DemoMode); err != nil {
+			return err
+		}
 	}
-
-	callerTokens, approverTokens, demoRoles, err := loadTokenMaps(cfg.DemoMode)
-	if err != nil {
-		return err
-	}
-	cfg.CallerTokens = callerTokens
-	cfg.ApproverTokens = approverTokens
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -169,19 +195,20 @@ func runServe(args []string, out io.Writer) error {
 		slog.Info("migrations verified", "newly_applied", len(applied))
 	}
 
-	auditWriter, closeAudit, err := audit.NewFile(cfg.AuditPath)
-	if err != nil {
-		return fmt.Errorf("open audit log: %w", err)
+	if role != roleAPI {
+		// A worker holds connections only for moments, but all of its slots may want
+		// one at once.
+		db.SetMaxOpenConns(16 + cfg.Timing.Concurrency)
 	}
-	defer closeAudit()
 
-	callerAuth, err := identity.NewStaticAPIKeys(cfg.CallerTokens)
-	if err != nil {
-		return fmt.Errorf("configure caller tokens: %w", err)
-	}
-	approverAuth, err := identity.NewStaticApproverTokens(cfg.ApproverTokens)
-	if err != nil {
-		return fmt.Errorf("configure approver tokens: %w", err)
+	var auditCopy audit.Sink
+	if cfg.AuditPath != "off" {
+		auditWriter, closeAudit, err := audit.NewFile(cfg.AuditPath)
+		if err != nil {
+			return fmt.Errorf("open audit log: %w", err)
+		}
+		defer closeAudit()
+		auditCopy = auditWriter
 	}
 
 	var notifyDispatcher *notify.Dispatcher
@@ -192,7 +219,7 @@ func runServe(args []string, out io.Writer) error {
 		}
 		notifyDispatcher = notify.NewDispatcher(notify.DispatcherConfig{
 			Registry:     notifyReg,
-			Audit:        auditWriter,
+			Audit:        auditCopy,
 			ConsoleBase:  cfg.ConsoleURL,
 			ShadowNotify: cfg.ShadowNotify,
 		})
@@ -202,54 +229,101 @@ func runServe(args []string, out io.Writer) error {
 			return fmt.Errorf("configure demo preview notify channels: %w", err)
 		}
 	}
+	defer func() {
+		notifyCtx, notifyCancel := context.WithTimeout(context.Background(), notifyCloseTimeout)
+		defer notifyCancel()
+		_ = notifyDispatcher.Close(notifyCtx)
+	}()
 
 	store := mysql.New(db)
+	syncWait := cfg.Timing.SyncWait
+	if syncWait == 0 {
+		syncWait = -1 // zero would be the default
+	}
 	svc, err := firewall.New(firewall.Config{
 		Store:             store,
-		Audit:             auditWriter,
+		Audit:             auditCopy,
 		IdempotencySecret: cfg.IdemSecret,
 		ApprovalSecret:    cfg.ApprovalSecret,
 		CredentialSecret:  cfg.CredentialSecret,
 		ExecutorID:        envOr("ACTION_FIREWALL_EXECUTOR_ID", "action-firewall-server"),
+		CredentialTTL:     cfg.Timing.CredentialTTL,
+		ExecutionWindow:   cfg.Timing.ExecutionWindow,
+		ExecutionTimeout:  cfg.Timing.ExecutionTimeout,
 		FactMaxAge:        2 * time.Minute,
 		ShadowMode:        cfg.ShadowMode,
+		ApprovalWebhook:   cfg.ApprovalWebhook,
+		ResultWebhook:     cfg.ResultWebhook,
 		ChannelNotifier:   notifyDispatcher,
+		Queued:            true,
+		SyncWait:          syncWait,
 	})
 	if err != nil {
-		if notifyDispatcher != nil {
-			_ = notifyDispatcher.Close(context.Background())
-		}
 		return err
 	}
-
-	if err := registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint, cfg.DemoMode); err != nil {
-		if notifyDispatcher != nil {
-			_ = notifyDispatcher.Close(context.Background())
-		}
+	if err := registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.Downstream, cfg.DemoMode); err != nil {
 		return err
 	}
 	if cfg.DemoMode {
 		// Also register the cross-system partial settlement, SQL write gate, and CI PR merge gate demo tools.
-		if err := registerDemoSettlement(svc, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
-			if notifyDispatcher != nil {
-				_ = notifyDispatcher.Close(context.Background())
+		for _, register := range []func(*firewall.Service, string, string, executor.Executor) error{registerDemoSettlement, registerDemoSQL, registerDemoCIMerge} {
+			if err := register(svc, cfg.FactEndpoint, cfg.FactToken, cfg.Downstream); err != nil {
+				return err
 			}
-			return err
-		}
-		if err := registerDemoSQL(svc, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
-			if notifyDispatcher != nil {
-				_ = notifyDispatcher.Close(context.Background())
-			}
-			return err
-		}
-		if err := registerDemoCIMerge(svc, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
-			if notifyDispatcher != nil {
-				_ = notifyDispatcher.Close(context.Background())
-			}
-			return err
 		}
 	}
 
+	var handler http.Handler
+	if role == roleWorker {
+		handler, err = api.NewProbes(api.Options{Service: svc, Readiness: store.Ready})
+	} else {
+		handler, err = newConsole(cfg, svc, store.Ready, demoRoles)
+	}
+	if err != nil {
+		return err
+	}
+
+	httpSrv := newHTTPServer(handler, waitBudget(svc, cfg.Timing))
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	var stopWorker func(context.Context) error
+	if role != roleAPI {
+		work, err := worker.New(worker.Config{Engine: svc, Concurrency: cfg.Timing.Concurrency, Poll: cfg.Timing.Poll, SweepInterval: cfg.Timing.Sweep})
+		if err != nil {
+			_ = ln.Close()
+			return err
+		}
+		stopWorker = startWorker(work)
+	}
+	fmt.Fprintf(out, "action-firewall v%s listening on %s (role=%s, demo_mode=%v, shadow_mode=%v)\n", api.Version, ln.Addr(), role, cfg.DemoMode, cfg.ShadowMode)
+	slog.Info("a shutdown may take this long; a supervisor must not kill the process earlier", "stop_grace_period", stopGrace(svc, cfg.Timing).String())
+	served := make(chan error, 1)
+	go func() {
+		served <- httpSrv.Serve(ln)
+		cancel()
+	}()
+
+	<-ctx.Done()
+	cancel() // a second signal ends the process without waiting
+	err = shutdown(httpSrv, svc, stopWorker, shutdownTimeout(svc, cfg.Timing))
+	if serveErr := <-served; !errors.Is(serveErr, http.ErrServerClosed) {
+		err = errors.Join(fmt.Errorf("serve: %w", serveErr), err)
+	}
+	return err
+}
+
+// newConsole builds everything that answers callers and approvers.
+func newConsole(cfg serverConfig, svc *firewall.Service, ready func(context.Context) error, demoRoles []api.DemoRole) (http.Handler, error) {
+	callerAuth, err := identity.NewStaticAPIKeys(cfg.CallerTokens)
+	if err != nil {
+		return nil, fmt.Errorf("configure caller tokens: %w", err)
+	}
+	approverAuth, err := identity.NewStaticApproverTokens(cfg.ApproverTokens)
+	if err != nil {
+		return nil, fmt.Errorf("configure approver tokens: %w", err)
+	}
 	var apiServer *api.Server
 	var demoHandler api.DemoHandler
 	var callers identity.Authenticator = callerAuth
@@ -266,60 +340,29 @@ func runServe(args []string, out io.Writer) error {
 		auth := roundAuth{callerAuth, approverAuth, handler}
 		callers, approvers = auth, auth
 	}
-
 	uiHandler, err := webui.Handler()
 	if err != nil {
-		return fmt.Errorf("init web ui: %w", err)
+		return nil, fmt.Errorf("init web ui: %w", err)
 	}
-
 	apiServer, err = api.New(api.Options{
 		Service:       svc,
 		CallerAuth:    callers,
 		ApproverAuth:  approvers,
-		AuditPath:     cfg.AuditPath,
 		StorageMode:   "mysql",
 		DemoMode:      cfg.DemoMode,
 		Demo:          demoHandler,
 		AllowedOrigin: cfg.AllowedOrigin,
 		UI:            uiHandler,
-		Readiness: func(rctx context.Context) error {
-			return db.PingContext(rctx)
-		},
-		Fixtures: loadBuiltinFixture,
+		Readiness:     ready,
+		Fixtures:      loadBuiltinFixture,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	handler := apiServer.Handler()
 	if cfg.DemoMode {
-		handler = guardDemo(handler)
+		return guardDemo(apiServer.Handler()), nil
 	}
-	httpSrv := newHTTPServer(handler, svc.ExecutionBudget())
-	httpSrv.Addr = cfg.Addr
-	sweeperDone := make(chan struct{})
-	go func() {
-		defer close(sweeperDone)
-		svc.RunSweeper(ctx, sweepEvery)
-	}()
-	go func() {
-		fmt.Fprintf(out, "action-firewall v%s listening on %s (demo_mode=%v, shadow_mode=%v)\n", api.Version, cfg.Addr, cfg.DemoMode, cfg.ShadowMode)
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("server error", "error", err)
-			cancel()
-		}
-	}()
-
-	<-ctx.Done()
-	cancel() // a second signal ends the process without waiting
-	err = shutdown(httpSrv, svc, svc.ExecutionBudget()+shutdownMargin)
-	<-sweeperDone
-	if notifyDispatcher != nil {
-		notifyCtx, notifyCancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer notifyCancel()
-		_ = notifyDispatcher.Close(notifyCtx)
-	}
-	return err
+	return apiServer.Handler(), nil
 }
 
 func parseNotifyChannels(raw string) (map[string]notify.ChannelConfig, error) {
@@ -337,7 +380,7 @@ func parseNotifyChannels(raw string) (map[string]notify.ChannelConfig, error) {
 	return out, nil
 }
 
-func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factToken, execEndpoint string, demo bool) error {
+func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factToken string, downstream executor.Executor, demo bool) error {
 	defBytes, err := readBounded(defPath, 64<<10)
 	if err != nil {
 		return err
@@ -358,6 +401,7 @@ func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factT
 		Engine:     engine,
 		PolicyPath: filepath.Clean(polPath),
 		PolicyYAML: polBytes,
+		Executor:   downstream,
 	}
 	if factEndpoint != "" {
 		reg.Facts = facts.HTTPProvider{
@@ -368,11 +412,6 @@ func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factT
 	}
 	if demo && reg.Facts != nil {
 		reg.Facts = demoFacts{reg.Facts}
-	}
-	if execEndpoint != "" {
-		reg.Executor = executor.HTTPExecutor{
-			Endpoint: execEndpoint,
-		}
 	}
 	return svc.RegisterAction(reg)
 }
@@ -463,7 +502,7 @@ policies:
     reason_code: SETTLEMENT_READY
 `
 
-func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken, execEndpoint string) error {
+func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken string, downstream executor.Executor) error {
 	def, err := envelope.LoadActionDefinition([]byte(demoSettlementDefYAML), staging.IsKnownCounter)
 	if err != nil {
 		return err
@@ -481,7 +520,7 @@ func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken, exec
 			Token:    factToken,
 			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
 		}},
-		Executor: executor.HTTPExecutor{Endpoint: execEndpoint},
+		Executor: downstream,
 	})
 }
 
@@ -546,7 +585,7 @@ counters:
 approval_ttl: 30m
 `
 
-func registerDemoSQL(svc *firewall.Service, factEndpoint, factToken, execEndpoint string) error {
+func registerDemoSQL(svc *firewall.Service, factEndpoint, factToken string, downstream executor.Executor) error {
 	def, err := envelope.LoadActionDefinition([]byte(demoSQLDefYAML), staging.IsKnownCounter)
 	if err != nil {
 		return err
@@ -568,11 +607,11 @@ func registerDemoSQL(svc *firewall.Service, factEndpoint, factToken, execEndpoin
 			Token:    factToken,
 			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
 		}},
-		Executor: executor.HTTPExecutor{Endpoint: execEndpoint},
+		Executor: downstream,
 	})
 }
 
-func registerDemoCIMerge(svc *firewall.Service, factEndpoint, factToken, execEndpoint string) error {
+func registerDemoCIMerge(svc *firewall.Service, factEndpoint, factToken string, downstream executor.Executor) error {
 	def, err := envelope.LoadActionDefinition([]byte(demoCIMergeDefYAML), staging.IsKnownCounter)
 	if err != nil {
 		return err
@@ -594,7 +633,7 @@ func registerDemoCIMerge(svc *firewall.Service, factEndpoint, factToken, execEnd
 			Token:    factToken,
 			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
 		}},
-		Executor: executor.HTTPExecutor{Endpoint: execEndpoint},
+		Executor: downstream,
 	})
 }
 
@@ -1130,7 +1169,9 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return finish(code, out, err)
 
 	case "if_match_conflict":
-		if err := postBackend("/demo/bump-after-facts", map[string]any{"target_id": "order_conflict", "enabled": true}); err != nil {
+		// Facts are read for the decision and again right before the execution. The
+		// order changes after the second read, when only If-Match can notice.
+		if err := postBackend("/demo/bump-after-facts", map[string]any{"target_id": "order_conflict", "enabled": true, "reads": 2}); err != nil {
 			return nil, err
 		}
 		code, out, err := submit(demoTokComCallerAlice, map[string]any{

@@ -42,8 +42,9 @@ The script checks `/usr/local/bin` and `$HOME/.local/bin`. If both contain a cop
 
 ### Option 2: Full Stack with MySQL 8.0+ (Docker Compose, verified on MySQL 8.4)
 
-Launch the full stack—MySQL 8.0+ (Compose ships MySQL 8.4), the demo downstream backend, the Action Firewall
-daemon (`serve`), and the embedded React Web Console—in one command:
+Launch the full stack in one command: MySQL 8.0+ (Compose ships MySQL 8.4), a job that applies the
+migrations, the API with the embedded React Web Console, a worker that executes the actions, and the demo
+downstream backend.
 
 ```sh
 docker compose up --build
@@ -58,7 +59,7 @@ Explore the console:
 - **Overview (`/`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
 - **Action Inbox (`/inbox`)** — approve/reject `PENDING_APPROVAL`, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
 - **Policy Studio (`/policies`)** — edit YAML drafts, run sandbox `Validate CEL`, and view `Visual Replay Diff`.
-- **Audit Explorer (`/audit`)** — search hash-stamped, token-redacted JSONL events and export JSONL/CSV.
+- **Audit Explorer (`/audit`)** — follow the hash-chained, token-redacted events of an action and export JSONL/CSV.
 - **Demo Playground (`/playground`)** — trigger real end-to-end scenarios through `/v1/actions/submit`.
 
 Copy `.env.example` to `.env` to customize ports, MySQL passwords, or production bearer-token maps.
@@ -96,15 +97,125 @@ guard several classes of high-consequence action.
 
 ## How it works
 
-`action-firewall serve` accepts actions over REST (`POST /v1/actions/submit`)
-and Streamable HTTP MCP (`POST /mcp`). It authenticates the caller, fetches
-facts from your provider, then evaluates the policy. Use `action-firewall serve --shadow-mode`
-to record decisions without invoking the downstream executor.
+`action-firewall serve` accepts actions over REST and Streamable HTTP MCP.
 
-An approval rule can require a different reviewer with
-`disallow_self_approval: true`. After approval, the service fetches fresh facts
-and checks the policy again. If the outcome of a write is `UNKNOWN`, an
-operator must verify it externally and record an evidence reference.
+1. **Submit.** It authenticates the caller, fetches facts from your provider,
+   evaluates the policy and stores the decision. Nothing is sent downstream yet.
+2. **Permit.** An `allow` permits the action at once. Otherwise people decide. An
+   approval rule can require a different reviewer with `disallow_self_approval: true`.
+3. **Recheck.** A worker claims the permitted action, fetches fresh facts and
+   checks the policy again.
+4. **Execute.** The worker stores that it is about to send, then sends the action
+   once. If no clear answer comes back, the action is `UNKNOWN`.
+
+Use `action-firewall serve --shadow-mode` to record decisions without invoking the
+downstream executor.
+
+### What is guaranteed
+
+**While an action holds its idempotency slot, it is never sent downstream a second
+time.** This holds when processes crash, freeze or run in parallel, when the
+connection to MySQL breaks and when an answer is lost. Submitting the action again
+returns the first one with `"replayed": true`.
+
+The slot is released only when the action cannot have had an effect, or when a
+reviewer confirms that with evidence. The guarantee relies on two things you
+control: keep `ACTION_FIREWALL_IDEMPOTENCY_SECRET` and the idempotency fields of the
+action definition unchanged, or an old action looks new; and do not delete rows of
+`idempotency_slots`.
+
+It does not mean that every action finishes alone. A person is still needed when:
+
+- the policy asks for approval or quarantines the action;
+- the recheck could not be done, for example because the fact provider is down. The
+  action is quarantined and nothing was sent;
+- the result is `UNKNOWN` and the downstream has no query endpoint, or 10 queries
+  brought no answer;
+- the downstream says "not applied" but does not check the expiry of credentials
+  (`ACTION_FIREWALL_VERIFIES_CREDENTIAL` is not set): the first request could still land.
+
+### Unknown results
+
+With `ACTION_FIREWALL_QUERY_ENDPOINT` set, a worker asks the downstream what became
+of an `UNKNOWN` action, after 30s and then less and less often. It only reads. The
+protocol (`exec/v2`) is in [ADR 0001, section 4](docs/adr/0001-upgrade-to-v1.md#reconciliation).
+
+An operator who did not request the action can resolve it in the Inbox at any time, with
+a reference to the
+evidence: `SUCCEEDED`, `FAILED` (may not be submitted again) or `NOT_APPLIED`
+(nothing happened; may be submitted again). `NOT_APPLIED` is refused until the
+credential of the last attempt has expired. That conclusion needs clocks that agree
+within 30 seconds between the gateway and the downstream, so keep them synchronized.
+
+### Roles
+
+`serve` does everything in one process. To run several, start each with `--role`
+or `ACTION_FIREWALL_ROLE`:
+
+| Role | Does |
+| --- | --- |
+| `api` | Answers callers and approvers, serves the console. Executes nothing. |
+| `worker` | Executes, asks about unknown results, expires overdue actions, delivers messages. Offers only `/healthz` and `/readyz`. |
+| `all` (default) | Both. |
+
+Run at least one worker: without it, permitted actions wait and expire after 5
+minutes. Any number of processes can share one database. They all need **the same
+settings and secrets**. Apply migrations once before they start, with
+`action-firewall migrate`. Give a process 90 seconds to stop; it finishes what it has
+begun and logs the exact figure for its settings.
+
+### API for callers
+
+| Request | Answer |
+| --- | --- |
+| `POST /v2/actions` | `202` as soon as the decision is stored. With `Prefer: wait=N` (up to 30 seconds) it waits for the result: `200` if it is final, otherwise `202`. |
+| `GET /v2/actions/{id}` | The current state of your own action. Everything else is `404`. |
+| `POST /v2/actions/{id}/cancel` | Cancels an action that waits for approval or for a worker, otherwise `409`. |
+| `POST /v1/actions/submit` | As before. Waits up to `ACTION_FIREWALL_SYNC_WAIT`, then answers `202` if the action is still running. |
+| `POST /mcp` | One tool per action, and `get_action_status`. |
+
+```sh
+curl -sS -X POST "$URL/v2/actions" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' -H 'Prefer: wait=20' \
+  -d '{"tool":{"name":"refund_order"},"target":{"type":"order","id":"order_ok"},"arguments":{"amount":100,"currency":"CNY"}}'
+# {"action_id":"act_...","state":"SUCCEEDED","decision":"allow","terminal":true,"replayed":false,...}
+```
+
+Look at `state`, not at the HTTP status. While `terminal` is `false` the action can
+still change, so ask again. If the slot belongs to a different action, or to one of
+another caller, the answer is `409 IDEMPOTENCY_CONFLICT`.
+
+### Configuration
+
+[`.env.example`](.env.example) lists the settings. These control execution; a value
+out of range stops the start.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `ACTION_FIREWALL_EXECUTION_TIMEOUT` | `30s` | How long one downstream call may take |
+| `ACTION_FIREWALL_CREDENTIAL_TTL` | `1m` | How long the downstream accepts its credential; at least 10s more than the timeout |
+| `ACTION_FIREWALL_EXECUTION_WINDOW` | `5m` | How long a permitted action may wait for a worker |
+| `ACTION_FIREWALL_SYNC_WAIT` | `30s` | How long v1 submit, approve and release wait for the result |
+| `ACTION_FIREWALL_WORKER_CONCURRENCY` | `8` | How many actions a worker executes at once |
+| `ACTION_FIREWALL_WORKER_POLL` | `1s` | How often a worker looks for work of other processes |
+| `ACTION_FIREWALL_SWEEP_INTERVAL` | `15s` | How often overdue and interrupted actions are looked for |
+| `ACTION_FIREWALL_QUERY_ENDPOINT` | none | Read-only endpoint for unknown results |
+| `ACTION_FIREWALL_VERIFIES_CREDENTIAL` | `false` | The downstream refuses an expired credential when it applies an action. Its clock and those of the gateway must agree within 30s |
+| `ACTION_FIREWALL_APPROVAL_WEBHOOK_URL`, `ACTION_FIREWALL_RESULT_WEBHOOK_URL` | none | Signed webhooks |
+| `ACTION_FIREWALL_WEBHOOK_SECRET` | none | At least 32 bytes, required with a webhook |
+
+### Webhooks and audit
+
+Webhooks and channel messages are stored together with the change they report. A failed
+delivery is repeated, up to 12 times in all, so a message can arrive twice. Check `X-AF-Signature` and ignore an `event_id` you have
+seen; [`internal/webhook`](internal/webhook/webhook.go) has the check in `Verify`. The
+approval webhook contains approval tokens, so send it only to a system you trust.
+
+Audit events are stored in MySQL in the same transaction as the change, as one hash
+chain per action. The JSONL file is a copy, which `ACTION_FIREWALL_AUDIT_PATH=off` turns
+off. `action-firewall audit verify` recomputes the chains and finds events that were
+changed, inserted or removed in between. It cannot notice yet that the last events of a
+chain or a whole chain were deleted, or that someone recomputed a whole chain.
 
 ### Core components
 
@@ -121,16 +232,23 @@ operator must verify it externally and record an evidence reference.
   recheck grants).
 - `internal/staging`: `Action Intent` state machine, single-use signed approval
   tokens, and predefined time-window counter specifications.
-- `internal/storage/mysql`: MySQL 8.0+ / InnoDB (`READ COMMITTED`, fully verified on MySQL 8.4) three-table
-  repository (`idempotency_slots`, `action_intents`, `approval_grants`).
+- `internal/firewall`: every step an action goes through, from submit to
+  reconciliation.
+- `internal/worker`: decides when those steps run (claims, polls, sweeps, message
+  delivery, shutdown).
+- `internal/ports`: what the engine needs from a store, with the exact semantics.
+- `internal/storage`: MySQL 8.0+ / InnoDB (`READ COMMITTED`, fully verified on MySQL
+  8.4) and in-memory stores. Both use the transitions in `lifecycle` and pass the same
+  suite in `storetest`.
 - `internal/executor`: generic downstream `Executor` interface, HTTP adapter,
   one-time scoped execution credentials, and `UNKNOWN` timeout classification.
 - `internal/mcp`: dynamic MCP Proxy built on the official MCP Go SDK.
-- `internal/audit`: append-only JSONL audit writer with per-event SHA-256 hashes
+- `internal/audit`: audit events, their SHA-256 hash chains, the optional JSONL copy
   and token-fingerprint redaction.
+- `internal/webhook`: signed webhooks and their verification.
 - `internal/notify`: physically isolated informational notification dispatcher
-  (`generic` + HMAC, `feishu`, `slack`, `dingtalk`, `wecom`) with bounded async
-  queue, 3s timeout, redirect blocking, Shadow Mode suppression, and strict
+  (`generic` + HMAC, `feishu`, `slack`, `dingtalk`, `wecom`) with a 3s
+  timeout, redirect blocking, Shadow Mode suppression, and strict
   redaction (never receives plaintext approval tokens).
 
 The customer-service refund demonstration lives under
@@ -146,6 +264,7 @@ The customer-service refund demonstration lives under
 
 ```sh
 make test          # go vet ./... && go test -race ./...
+cd web && npm test # tests of the console logic
 make build-ui      # compile web/ and copy dist into internal/webui/dist
 make build         # build bin/action-firewall and bin/demo-backend
 go run ./cmd/action-firewall eval
@@ -164,7 +283,7 @@ go run ./cmd/action-firewall replay -policy policies/refund.yaml
 ```
 
 To reproduce the MySQL integration environment locally, start MySQL 8.4 with
-Docker, create the test database, apply the migration, and run the suite:
+Docker, create the test database, apply the migrations, and run the suite:
 
 ```sh
 docker run -d --name action-firewall-mysql -p 3306:3306 \
@@ -172,21 +291,32 @@ docker run -d --name action-firewall-mysql -p 3306:3306 \
   -e MYSQL_ROOT_HOST=% mysql:8.4
 
 until docker exec action-firewall-mysql mysqladmin ping -h 127.0.0.1 -uroot -ptest --silent; do sleep 2; done
-docker exec -i action-firewall-mysql mysql -uroot -ptest action_firewall < migrations/002_generic_intents_mysql.sql
-docker exec -i action-firewall-mysql mysql -uroot -ptest action_firewall < migrations/003_quarantine_review_mysql.sql
-docker exec -i action-firewall-mysql mysql -uroot -ptest action_firewall < migrations/004_enterprise_hardening_mysql.sql
+for file in migrations/*.sql; do
+  docker exec -i action-firewall-mysql mysql -uroot -ptest action_firewall < "$file"
+done
 ACTION_FIREWALL_MYSQL_DSN='root:test@tcp(127.0.0.1:3306)/action_firewall?parseTime=true' \
   REQUIRE_MYSQL_TESTS=1 go test -v -race ./...
 ```
 
 ## MySQL 8.0+ integration tests (verified on MySQL 8.4)
 
-For an existing test database, apply migrations 002 through 004 in the order
-shown above. Connect directly or through an SSH tunnel and run the MySQL
-storage and refund demo tests.
+For an existing test database, apply every file in `migrations/` in the
+order shown above. Most tests create a database of their own next to it
+(`af_test_...`) and drop it afterwards, so the user needs the right to create and drop
+databases. Use a server without production data. Connect directly or through an SSH
+tunnel:
 
 ```sh
 ssh -N -L 13306:127.0.0.1:3306 <your-ssh-host>
 set -a && . ./.env.local && set +a
 go test -v -count=1 ./internal/storage/mysql ./examples/refund-demo
+```
+
+`internal/faulttest` starts real processes, kills and suspends them, cuts their
+connections to MySQL and then checks that nothing was sent twice. The soak test does so
+at random for as long as you like:
+
+```sh
+go test -count=1 ./internal/faulttest
+ACTION_FIREWALL_SOAK=3m go test -count=1 -run TestSoak ./internal/faulttest
 ```

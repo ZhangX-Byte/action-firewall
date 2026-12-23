@@ -10,10 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"slices"
 	"time"
 
 	"action-firewall/internal/envelope"
+	"action-firewall/internal/redact"
 )
 
 // Query is the body of POST /facts. It is deliberately business-neutral.
@@ -36,6 +39,22 @@ type Snapshot struct {
 
 type Provider interface {
 	Fetch(context.Context, Query) (Snapshot, error)
+}
+
+// Fetch asks p and turns a panic into an error, so that a broken provider fails
+// one action and not the process. Callers should use it instead of p.Fetch.
+func Fetch(ctx context.Context, p Provider, q Query) (s Snapshot, err error) {
+	if p == nil {
+		return Snapshot{}, errors.New("fact provider is not configured")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("action-firewall fact provider panicked", "tenant_id", q.TenantID, "action_id", q.ActionID,
+				"panic", redact.Text(fmt.Sprint(r)), "stack", string(debug.Stack()))
+			s, err = Snapshot{}, errors.New("fact provider panicked")
+		}
+	}()
+	return p.Fetch(ctx, q)
 }
 
 var ErrBinding = errors.New("fact snapshot does not match the query")

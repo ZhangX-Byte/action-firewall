@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -16,259 +15,8 @@ import (
 	"action-firewall/internal/identity"
 	"action-firewall/internal/policy"
 	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
+	"action-firewall/internal/storage/memory"
 )
-
-type memStore struct {
-	mu      sync.Mutex
-	intents map[string]staging.Intent
-	slots   map[string]string
-	grants  map[string][]staging.ApprovalGrant
-}
-
-func newMemStore() *memStore {
-	return &memStore{
-		intents: make(map[string]staging.Intent),
-		slots:   make(map[string]string),
-		grants:  make(map[string][]staging.ApprovalGrant),
-	}
-}
-
-func ik(t, a string) string { return t + "\x00" + a }
-
-func (m *memStore) CreateIntent(_ context.Context, in mysql.CreateIntentInput) (staging.Intent, staging.DecisionContext, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	it := in.Intent
-	slotKey := ik(it.TenantID, it.IdempotencyKey)
-	var dc staging.DecisionContext
-	if holderID, ok := m.slots[slotKey]; ok {
-		if h, exists := m.intents[ik(it.TenantID, holderID)]; exists {
-			dc.Holder = &h
-			dc.KeySeen = !staging.ReleasesIdempotencySlot(h.State, h.FailureClass)
-		}
-	}
-	dc.Counters = make(map[string]int64, len(in.Counters))
-	for _, spec := range in.Counters {
-		var n int64
-		for _, row := range m.intents {
-			if row.TenantID == it.TenantID && row.ToolName == it.ToolName && row.ActorID == it.ActorID {
-				n++
-			}
-		}
-		dc.Counters[spec.Name] = n
-	}
-	d, err := in.Decide(dc)
-	if err != nil {
-		return staging.Intent{}, dc, err
-	}
-	it.State = d.State
-	it.FailureReason = d.FailureReason
-	it.RequiredRoutes = append([]string(nil), d.RequiredRoutes...)
-	it.ResultPayload = d.ResultPayload
-	it.ExecutorID = d.ExecutorID
-	it.ExecutionAttemptID = d.AttemptID
-	it.CreatedAt, it.UpdatedAt = in.Now, in.Now
-	m.intents[ik(it.TenantID, it.ActionID)] = it
-	if d.ClaimSlot {
-		m.slots[slotKey] = it.ActionID
-	}
-	return it, dc, nil
-}
-
-func (m *memStore) GetIntent(_ context.Context, tenantID, actionID string) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	it, ok := m.intents[ik(tenantID, actionID)]
-	if !ok {
-		return staging.Intent{}, mysql.ErrNotFound
-	}
-	return it, nil
-}
-
-func (m *memStore) Transition(_ context.Context, in mysql.TransitionInput) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := ik(in.TenantID, in.ActionID)
-	it, ok := m.intents[k]
-	if !ok {
-		return staging.Intent{}, mysql.ErrNotFound
-	}
-	if it.State != in.From || it.Version != in.ExpectedVersion || it.ActionHash != in.ActionHash || it.PolicyVersion != in.PolicyVersion {
-		return it, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
-	}
-	it.State = in.To
-	if in.FailureClass != "" {
-		it.FailureClass = in.FailureClass
-	}
-	if in.FailureReason != "" {
-		it.FailureReason = in.FailureReason
-	}
-	if len(in.Result) > 0 {
-		it.ResultPayload = in.Result
-	}
-	if in.RequiredRoutes != nil {
-		it.RequiredRoutes = append([]string(nil), in.RequiredRoutes...)
-	}
-	if in.ExecutorID != "" {
-		it.ExecutorID = in.ExecutorID
-	}
-	if in.AttemptID != "" {
-		it.ExecutionAttemptID = in.AttemptID
-	}
-	if in.FactSnapshotHash != "" {
-		it.FactSnapshotHash = in.FactSnapshotHash
-	}
-	if in.FactSourceVersion != "" {
-		it.FactSourceVersion = in.FactSourceVersion
-	}
-	it.Version++
-	m.intents[k] = it
-	return it, nil
-}
-
-func (m *memStore) Approve(_ context.Context, in mysql.ApproveInput) (mysql.ApproveResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := ik(in.TenantID, in.ActionID)
-	it, ok := m.intents[k]
-	if !ok {
-		return mysql.ApproveResult{}, mysql.ErrNotFound
-	}
-	if it.State != staging.PendingApproval || it.Version != in.ExpectedVersion {
-		return mysql.ApproveResult{Intent: it}, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
-	}
-	g := staging.ApprovalGrant{
-		TenantID: in.TenantID, ActionID: in.ActionID, RouteID: in.RouteID,
-		ActionHash: in.ActionHash, PolicyVersion: in.PolicyVersion, ApprovedBy: in.ApprovedBy,
-		TokenID: in.TokenID, TokenHash: in.TokenHash, ApprovedAt: in.Now, ExpiresAt: in.GrantExpires,
-	}
-	m.grants[k] = append(m.grants[k], g)
-	var routes []string
-	for _, item := range m.grants[k] {
-		routes = append(routes, item.RouteID)
-	}
-	full := true
-	for _, req := range it.RequiredRoutes {
-		if !slices.Contains(routes, req) {
-			full = false
-		}
-	}
-	if full {
-		it.State = staging.Approved
-	}
-	it.Version++
-	m.intents[k] = it
-	return mysql.ApproveResult{Intent: it, Grant: g, FullyApproved: full}, nil
-}
-
-func (m *memStore) Reject(_ context.Context, in mysql.RejectInput) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := ik(in.TenantID, in.ActionID)
-	it := m.intents[k]
-	it.State = staging.Rejected
-	it.FailureReason = in.Reason
-	it.Version++
-	m.intents[k] = it
-	return it, nil
-}
-
-func (m *memStore) ReviewQuarantine(_ context.Context, in mysql.ReviewQuarantineInput) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := ik(in.TenantID, in.ActionID)
-	it, ok := m.intents[k]
-	if !ok {
-		return staging.Intent{}, mysql.ErrNotFound
-	}
-	if it.State != staging.Quarantined || it.Version != in.ExpectedVersion || it.ActionHash != in.ActionHash || it.PolicyVersion != in.PolicyVersion {
-		return it, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
-	}
-	it.State = in.To
-	it.QuarantineReviewedBy = in.ReviewedBy
-	it.QuarantineReviewReason = in.Reason
-	t := in.Now
-	it.QuarantineReviewedAt = &t
-	if in.To == staging.Rejected {
-		it.FailureClass = staging.FailureManualReconciled
-		it.FailureReason = "QUARANTINE_REJECTED"
-	}
-	it.Version++
-	m.intents[k] = it
-	return it, nil
-}
-
-func (m *memStore) ResolveUnknown(_ context.Context, in mysql.ResolveUnknownInput) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := ik(in.TenantID, in.ActionID)
-	it, ok := m.intents[k]
-	if !ok {
-		return staging.Intent{}, mysql.ErrNotFound
-	}
-	if it.State != staging.Unknown || it.Version != in.ExpectedVersion || it.ActionHash != in.ActionHash || it.PolicyVersion != in.PolicyVersion {
-		return it, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
-	}
-	it.State = in.To
-	it.FailureClass = staging.FailureManualReconciled
-	it.FailureReason = in.Reason
-	it.ManualResolvedBy = in.ResolvedBy
-	t := in.Now
-	it.ManualResolvedAt = &t
-	it.Version++
-	m.intents[k] = it
-	return it, nil
-}
-
-func (m *memStore) ListIntents(_ context.Context, f mysql.ListIntentsFilter) ([]staging.Intent, int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var out []staging.Intent
-	for _, it := range m.intents {
-		if it.TenantID == f.TenantID && (f.State == "" || it.State == f.State) {
-			out = append(out, it)
-		}
-	}
-	return out, int64(len(out)), nil
-}
-
-func (m *memStore) CountByState(_ context.Context, tenantID string) (map[staging.State]int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := map[staging.State]int64{}
-	for _, it := range m.intents {
-		if it.TenantID == tenantID {
-			out[it.State]++
-		}
-	}
-	return out, nil
-}
-
-func (m *memStore) ListGrants(_ context.Context, tenantID, actionID string) ([]staging.ApprovalGrant, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]staging.ApprovalGrant(nil), m.grants[ik(tenantID, actionID)]...), nil
-}
-
-func (m *memStore) CountIntents(_ context.Context, specs []staging.CounterSpec, _, _, _, _ string, _ time.Time, _ string) (map[string]int64, error) {
-	out := make(map[string]int64, len(specs))
-	for _, s := range specs {
-		out[s.Name] = 0
-	}
-	return out, nil
-}
-
-func (m *memStore) SlotHolder(_ context.Context, tenantID, key, self string) (*staging.Intent, bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	id, ok := m.slots[ik(tenantID, key)]
-	if !ok {
-		return nil, false, nil
-	}
-	it := m.intents[ik(tenantID, id)]
-	return &it, it.ActionID != self && !staging.ReleasesIdempotencySlot(it.State, it.FailureClass), nil
-}
 
 type staticFacts struct {
 	mu    sync.Mutex
@@ -299,7 +47,7 @@ func (c *countingExec) Execute(_ context.Context, _ executor.Request) (json.RawM
 	return json.RawMessage(`{"applied":true}`), nil
 }
 
-func TestGenericOrchestrationApprovalRecheckAndFailClosedAudit(t *testing.T) {
+func TestGenericOrchestrationApprovalRecheckAndAuditCopy(t *testing.T) {
 	defYAML := []byte(`
 tool:
   name: update_quota
@@ -358,8 +106,9 @@ policies:
 	exec := &countingExec{}
 	tokens := map[string]string{}
 
+	store := memory.New()
 	svc, err := New(Config{
-		Store:             newMemStore(),
+		Store:             store,
 		Audit:             auditMem,
 		IdempotencySecret: []byte("01234567890123456789012345678901"),
 		ApprovalHook: func(_ context.Context, d ApprovalDispatch) error {
@@ -375,7 +124,8 @@ policies:
 	}
 	binding := identity.Binding{TenantID: "tenant_a", Actor: envelope.Principal{Type: "user", ID: "u1"}}
 
-	// 1. Direct allow & execute + duplicate protection.
+	// 1. Direct allow & execute + duplicate protection. A repeated submission is a
+	// replay; the policy's own rule applies to another action in the same slot.
 	sub, err := svc.Submit(context.Background(), SubmitRequest{
 		Binding: binding,
 		Action: envelope.UntrustedAction{
@@ -393,9 +143,21 @@ policies:
 			Arguments: json.RawMessage(`{"units":50}`),
 		},
 	})
-	if err != nil || dup.Intent.State != staging.Rejected || dup.Evaluation.Reason != "DUPLICATE" || exec.calls != 1 {
-		t.Fatalf("duplicate was not rejected: %+v, err=%v", dup, err)
+	if err != nil || !dup.Replayed || dup.ActionID != sub.ActionID || dup.Intent.State != staging.Succeeded || exec.calls != 1 {
+		t.Fatalf("duplicate is not a replay: %+v, err=%v", dup, err)
 	}
+	fp.facts["owner_id"] = "u2"
+	other, err := svc.Submit(context.Background(), SubmitRequest{
+		Binding: identity.Binding{TenantID: "tenant_a", Actor: envelope.Principal{Type: "user", ID: "u2"}},
+		Action: envelope.UntrustedAction{
+			Tool: def.Tool, Target: envelope.TargetRef{Type: "project", ID: "p1"},
+			Arguments: json.RawMessage(`{"units":50}`),
+		},
+	})
+	if err != nil || other.Intent.State != staging.Rejected || other.Evaluation.Reason != "DUPLICATE" || !other.IdempotencyConflict || exec.calls != 1 {
+		t.Fatalf("conflicting action was not rejected: %+v, err=%v", other, err)
+	}
+	fp.facts["owner_id"] = "u1"
 
 	// 2. Approval staging -> fact changes during approval -> recheck denies.
 	staged, err := svc.Submit(context.Background(), SubmitRequest{
@@ -447,18 +209,21 @@ policies:
 	fp.err = nil
 	fp.mu.Unlock()
 
-	// 4. Audit unavailability fails closed before executing downstream.
-	fp.mu.Lock()
-	fp.facts["active"] = true
-	fp.mu.Unlock()
+	// 4. The store holds the audit log. Losing the optional copy blocks nothing,
+	// but the caller is told.
 	auditMem.Fail = errors.New("disk full")
-	if _, err := svc.Submit(context.Background(), SubmitRequest{
+	copyLost, err := svc.Submit(context.Background(), SubmitRequest{
 		Binding: binding,
 		Action: envelope.UntrustedAction{
 			Tool: def.Tool, Target: envelope.TargetRef{Type: "project", ID: "p3"},
 			Arguments: json.RawMessage(`{"units":20}`),
 		},
-	}); err == nil || exec.calls != 1 {
-		t.Fatalf("expected fail-closed audit error without execution, err=%v calls=%d", err, exec.calls)
+	})
+	if err != nil || copyLost.Intent.State != staging.Succeeded || copyLost.AuditError != "audit_append_failed" || exec.calls != 2 {
+		t.Fatalf("a lost copy must not block: %+v err=%v calls=%d", copyLost, err, exec.calls)
+	}
+	chain, err := store.AuditChain(context.Background(), "tenant_a", copyLost.ActionID, 0, 100)
+	if err != nil || len(chain) != 4 {
+		t.Fatalf("the store has %d events, want evaluated, claimed, allowed and executed (%v)", len(chain), err)
 	}
 }

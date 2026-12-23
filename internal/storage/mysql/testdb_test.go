@@ -2,10 +2,14 @@ package mysql
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
+	"encoding/json"
 	"os"
 	"testing"
 
+	"action-firewall/internal/staging"
 	driver "github.com/go-sql-driver/mysql"
 )
 
@@ -65,4 +69,34 @@ func NewMigratedDB(t *testing.T) *sql.DB {
 		t.Fatal(err)
 	}
 	return db
+}
+
+// PutV03 inserts a row the way v0.3 left it: without a lease, a next run or an
+// attempt. ApprovalRules are the exception, NULL when empty.
+func PutV03(t *testing.T, db *sql.DB, it staging.Intent, holdsSlot bool) {
+	t.Helper()
+	routes, err := json.Marshal(append([]string{}, it.RequiredRoutes...))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(t, db, `INSERT INTO action_intents (tenant_id, action_id, actor_id, subject_id, tool_name, idempotency_key, nonce_hash,
+  action_hash, policy_version, state, failure_class, failure_reason, action_payload, required_routes, approval_rules, executor_id,
+  execution_attempt_id, expires_at, version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		it.TenantID, it.ActionID, it.ActorID, nullString(it.SubjectID), it.ToolName, it.IdempotencyKey, nullString(it.NonceHash),
+		it.ActionHash, it.PolicyVersion, string(it.State), nullString(it.FailureClass), nullString(it.FailureReason), string(it.ActionPayload),
+		string(routes), nullJSON(it.ApprovalRules), nullString(it.ExecutorID), nullString(it.ExecutionAttemptID),
+		utc(it.ExpiresAt), it.Version, utc(it.CreatedAt), utc(it.UpdatedAt))
+	if holdsSlot {
+		exec(t, db, `INSERT INTO idempotency_slots (tenant_id, idempotency_key, current_action_id, generation, created_at, updated_at)
+VALUES (?, ?, ?, 1, ?, ?)`, it.TenantID, it.IdempotencyKey, it.ActionID, utc(it.CreatedAt), utc(it.UpdatedAt))
+	}
+}
+
+func randomHex(t *testing.T, bytes int) string {
+	t.Helper()
+	buf := make([]byte, bytes)
+	if _, err := rand.Read(buf); err != nil {
+		t.Fatal(err)
+	}
+	return hex.EncodeToString(buf)
 }

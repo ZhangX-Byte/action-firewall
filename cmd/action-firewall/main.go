@@ -45,9 +45,14 @@ var (
 	buildDate = "unknown"
 )
 
-const usage = `Usage: action-firewall demo|serve|eval|bench|replay|version [flags]
+const usage = `Usage: action-firewall demo|serve|migrate|audit verify|eval|bench|replay|version [flags]
   demo     Run the zero-dependency in-memory trial mode (no Docker/MySQL required, not for production).
-  serve    Run the Action Firewall HTTP daemon backed by MySQL 8.4 (/healthz, /readyz, /mcp, /v1/actions/submit, /api/v1/*).
+  serve    Run the Action Firewall daemon backed by MySQL 8.4 (/healthz, /readyz, /mcp, /v1, /v2, /api/v1). With -role api or
+           -role worker a process only answers requests or only executes actions; both need the same settings.
+  migrate  Apply the SQL migrations and exit, for a deployment job (-migrations).
+  audit verify
+           Recompute the audit hash chains of all tenants or of one (-tenant, -action). Exit code 1 means that a chain is
+           broken, 2 that the check could not be completed.
   eval     Evaluate offline JSONL fixtures (-definition, -policy, -input, -case).
   bench    Measure policy compilation and warm evaluations (-n 10000).
   replay   Compare two policy files on offline JSONL fixtures (-policy, -compare, -output).
@@ -67,6 +72,10 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		return runDemo(args[1:], out)
 	case "serve":
 		return runServe(args[1:], out)
+	case "migrate":
+		return runMigrate(args[1:], out)
+	case "audit":
+		return runAudit(args[1:], out)
 	}
 	if cmd != "eval" && cmd != "bench" && cmd != "replay" {
 		return errors.New(usage)

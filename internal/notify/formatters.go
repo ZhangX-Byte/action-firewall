@@ -9,11 +9,18 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
 )
 
 // FormatPayload renders one redacted informational notification for the
 // channel's target platform without any external dependencies.
 func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, error) {
+	return formatPayload(cfg, msg, msg.OccurredAt)
+}
+
+// formatPayload takes the time for platforms whose signature expires.
+func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, map[string]string, error) {
 	title := buildTitle(msg)
 	markdown := buildMarkdownBody(title, msg)
 	headers := map[string]string{}
@@ -93,7 +100,7 @@ func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, e
 			},
 		}
 		if cfg.Secret != "" {
-			ts := strconv.FormatInt(msg.OccurredAt.UTC().Unix(), 10)
+			ts := strconv.FormatInt(signedAt.Unix(), 10)
 			payload["timestamp"] = ts
 			payload["sign"] = feishuSign(ts, cfg.Secret)
 		}
@@ -224,9 +231,13 @@ func feishuSign(timestamp, secret string) string {
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// truncate cuts at most maxLen bytes, and never inside a character.
 func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
+	}
+	for maxLen > 0 && !utf8.RuneStart(s[maxLen]) {
+		maxLen--
 	}
 	return s[:maxLen] + "..."
 }

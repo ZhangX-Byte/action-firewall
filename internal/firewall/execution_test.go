@@ -16,9 +16,9 @@ import (
 	"action-firewall/internal/facts"
 	"action-firewall/internal/identity"
 	"action-firewall/internal/policy"
+	"action-firewall/internal/ports"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/memory"
-	"action-firewall/internal/storage/mysql"
 )
 
 const rigDefinition = `
@@ -53,50 +53,59 @@ policies:
     reason_code: SMALL
 `
 
-// strictStore behaves like a database driver: every call fails once its
-// context is done. onTransition can inject an error before (committed=false)
-// or after (committed=true) the row was changed.
+// strictStore behaves like a database driver: every call fails once its context
+// is done. hook can inject an error before (committed=false) or after
+// (committed=true) the n-th call of a method that changes an action.
 type strictStore struct {
 	Store
-	mu           sync.Mutex
-	transitions  []mysql.TransitionInput
-	onTransition func(call int, in mysql.TransitionInput, committed bool) error
+	mu    sync.Mutex
+	calls map[string]int
+	hook  func(method string, n int, committed bool) error
 }
 
-func (s *strictStore) CreateIntent(ctx context.Context, in mysql.CreateIntentInput) (staging.Intent, staging.DecisionContext, error) {
+func strict[In, Out any](s *strictStore, ctx context.Context, method string, in In, call func(context.Context, In) (Out, error)) (Out, error) {
+	var none Out
 	if err := ctx.Err(); err != nil {
-		return staging.Intent{}, staging.DecisionContext{}, err
+		return none, err
 	}
-	return s.Store.CreateIntent(ctx, in)
+	s.mu.Lock()
+	if s.calls == nil {
+		s.calls = map[string]int{}
+	}
+	s.calls[method]++
+	n, hook := s.calls[method], s.hook
+	s.mu.Unlock()
+	if hook != nil {
+		if err := hook(method, n, false); err != nil {
+			return none, err
+		}
+	}
+	out, err := call(ctx, in)
+	if err == nil && hook != nil {
+		if err := hook(method, n, true); err != nil {
+			return none, err
+		}
+	}
+	return out, err
+}
+
+func (s *strictStore) count(method string) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.calls[method]
 }
 
 func (s *strictStore) GetIntent(ctx context.Context, tenantID, actionID string) (staging.Intent, error) {
 	if err := ctx.Err(); err != nil {
 		return staging.Intent{}, err
 	}
-	return s.Store.GetIntent(ctx, tenantID, actionID)
-}
-
-func (s *strictStore) Transition(ctx context.Context, in mysql.TransitionInput) (staging.Intent, error) {
-	if err := ctx.Err(); err != nil {
-		return staging.Intent{}, err
-	}
 	s.mu.Lock()
-	s.transitions = append(s.transitions, in)
-	call, hook := len(s.transitions), s.onTransition
+	if s.calls == nil {
+		s.calls = map[string]int{}
+	}
+	s.calls["GetIntent"]++
 	s.mu.Unlock()
-	if hook != nil {
-		if err := hook(call, in, false); err != nil {
-			return staging.Intent{}, err
-		}
-	}
-	out, err := s.Store.Transition(ctx, in)
-	if err == nil && hook != nil {
-		if err := hook(call, in, true); err != nil {
-			return staging.Intent{}, err
-		}
-	}
-	return out, err
+	return s.Store.GetIntent(ctx, tenantID, actionID)
 }
 
 func (s *strictStore) ListGrants(ctx context.Context, tenantID, actionID string) ([]staging.ApprovalGrant, error) {
@@ -106,16 +115,48 @@ func (s *strictStore) ListGrants(ctx context.Context, tenantID, actionID string)
 	return s.Store.ListGrants(ctx, tenantID, actionID)
 }
 
-func (s *strictStore) settlements() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for _, in := range s.transitions {
-		if in.From == staging.Executing {
-			n++
-		}
-	}
-	return n
+func (s *strictStore) StageIntent(ctx context.Context, in ports.StageInput) (ports.StageResult, error) {
+	return strict(s, ctx, "StageIntent", in, s.Store.StageIntent)
+}
+
+func (s *strictStore) ClaimNext(ctx context.Context, in ports.ClaimInput) ([]staging.Intent, error) {
+	return strict(s, ctx, "ClaimNext", in, s.Store.ClaimNext)
+}
+
+func (s *strictStore) ClaimIntent(ctx context.Context, in ports.ClaimIntentInput) (staging.Intent, error) {
+	return strict(s, ctx, "ClaimIntent", in, s.Store.ClaimIntent)
+}
+
+func (s *strictStore) FinishRecheck(ctx context.Context, in ports.FinishRecheckInput) (staging.Intent, error) {
+	return strict(s, ctx, "FinishRecheck", in, s.Store.FinishRecheck)
+}
+
+func (s *strictStore) BeginExecution(ctx context.Context, in ports.BeginInput) (staging.Intent, error) {
+	return strict(s, ctx, "BeginExecution", in, s.Store.BeginExecution)
+}
+
+func (s *strictStore) SettleExecution(ctx context.Context, in ports.SettleInput) (staging.Intent, error) {
+	return strict(s, ctx, "SettleExecution", in, s.Store.SettleExecution)
+}
+
+func (s *strictStore) RecordLateResult(ctx context.Context, in ports.SettleInput) (staging.Intent, error) {
+	return strict(s, ctx, "RecordLateResult", in, s.Store.RecordLateResult)
+}
+
+func (s *strictStore) GrantApproval(ctx context.Context, in ports.GrantInput) (ports.ApproveResult, error) {
+	return strict(s, ctx, "GrantApproval", in, s.Store.GrantApproval)
+}
+
+func (s *strictStore) SettleReconciliation(ctx context.Context, in ports.ReconcileInput) (staging.Intent, error) {
+	return strict(s, ctx, "SettleReconciliation", in, s.Store.SettleReconciliation)
+}
+
+func (s *strictStore) ExpireOverdue(ctx context.Context, in ports.SweepInput) ([]staging.Intent, error) {
+	return strict(s, ctx, "ExpireOverdue", in, s.Store.ExpireOverdue)
+}
+
+func (s *strictStore) ReleaseExpiredLeases(ctx context.Context, in ports.LeaseSweepInput) ([]staging.Intent, error) {
+	return strict(s, ctx, "ReleaseExpiredLeases", in, s.Store.ReleaseExpiredLeases)
 }
 
 type execFunc func(context.Context, executor.Request) (json.RawMessage, error)
@@ -157,10 +198,14 @@ func newRig(t *testing.T, exec executor.Executor, fp facts.Provider, tweak func(
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fp == nil {
-		fp = rigFacts(func() bool { return false })
-	}
 	r := &rig{store: &strictStore{Store: memory.New()}, audit: &audit.Memory{}, tokens: map[string]string{}}
+	if fp == nil {
+		fp = factFunc(func(ctx context.Context, q facts.Query) (facts.Snapshot, error) {
+			snap, err := rigFacts(func() bool { return false })(ctx, q)
+			snap.ObservedAt = r.svc.clock() // which a test may have moved
+			return snap, err
+		})
+	}
 	cfg := Config{
 		Store: r.store, Audit: r.audit,
 		IdempotencySecret: []byte("0123456789abcdef0123456789abcdef"),
@@ -171,6 +216,9 @@ func newRig(t *testing.T, exec executor.Executor, fp facts.Provider, tweak func(
 	}
 	if tweak != nil {
 		tweak(&cfg)
+	}
+	if cfg.Queued {
+		cfg.ApprovalHook = nil
 	}
 	if r.svc, err = New(cfg); err != nil {
 		t.Fatal(err)
@@ -269,33 +317,27 @@ func TestCallerDisconnectDuringRecheckStillExecutes(t *testing.T) {
 	}
 }
 
-type failingAudit struct {
-	audit.Memory
-	failOn string
-	before func()
-}
-
-func (a *failingAudit) Append(ev audit.Event) error {
-	if ev.EventType == a.failOn {
-		if a.before != nil {
-			a.before()
-		}
-		return errors.New("write /var/log/audit.jsonl: no space left on device")
-	}
-	return a.Memory.Append(ev)
-}
-
-func TestAuditFailureAfterDisconnectClosesIntentAsNotExecuted(t *testing.T) {
+// The audit events are part of the transaction, so a store that cannot write them
+// leaves the action as it was.
+func TestAuditFailureNeverExecutes(t *testing.T) {
 	for _, tc := range []struct{ name, amount, failOn string }{
-		{"submit", "10", "action.evaluated"},
-		{"approved", "500", "recheck.allowed"},
+		{"submit", "10", "StageIntent"},
+		{"claim", "10", "ClaimIntent"},
+		{"execution", "10", "BeginExecution"},
+		{"approved", "500", "BeginExecution"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, disconnect := context.WithCancel(context.Background())
 			defer disconnect()
 			exec := &countingExec{}
-			sink := &failingAudit{failOn: tc.failOn, before: disconnect}
-			r := newRig(t, exec, nil, func(c *Config) { c.Audit = sink })
+			r := newRig(t, exec, nil, nil)
+			r.store.hook = func(method string, _ int, committed bool) error {
+				if method == tc.failOn && !committed {
+					disconnect()
+					return errors.New("insert audit event: the table is full")
+				}
+				return nil
+			}
 			_, err := r.svc.Submit(ctx, rigRequest("db1", tc.amount))
 			if tc.name == "approved" {
 				if err != nil {
@@ -308,11 +350,25 @@ func TestAuditFailureAfterDisconnectClosesIntentAsNotExecuted(t *testing.T) {
 			if err == nil || exec.calls != 0 {
 				t.Fatalf("audit failure must fail closed: err=%v calls=%d", err, exec.calls)
 			}
-			got := r.intent(t, "act_db1")
-			if got.State != staging.Failed || got.FailureClass != staging.FailurePreExecution || got.FailureReason != "AUDIT_UNAVAILABLE" {
-				t.Fatalf("intent stuck: state=%s class=%s reason=%s", got.State, got.FailureClass, got.FailureReason)
-			}
 		})
+	}
+}
+
+// Nobody knows whether a failed commit was stored, so nothing may be sent.
+func TestFailedCommitOfTheExecutionIsNotSent(t *testing.T) {
+	exec := &countingExec{}
+	r := newRig(t, exec, nil, nil)
+	r.store.hook = func(method string, _ int, committed bool) error {
+		if method == "BeginExecution" && committed {
+			return errors.New("invalid connection")
+		}
+		return nil
+	}
+	if _, err := r.svc.Submit(context.Background(), rigRequest("db1", "10")); err == nil || exec.calls != 0 {
+		t.Fatalf("err=%v calls=%d", err, exec.calls)
+	}
+	if got := r.intent(t, "act_db1").State; got != staging.Executing {
+		t.Fatalf("state = %s, the lease has to end it", got)
 	}
 }
 
@@ -376,7 +432,7 @@ func TestWriteBackRetries(t *testing.T) {
 		}, 4, true, staging.Executing},
 		{"permanent errors are not retried", func(_ int, committed bool) error {
 			if !committed {
-				return mysql.ErrNotFound
+				return ports.ErrNotFound
 			}
 			return nil
 		}, 1, true, staging.Executing},
@@ -388,7 +444,12 @@ func TestWriteBackRetries(t *testing.T) {
 					sent++
 					return succeed(ctx, req)
 				}), nil, nil)
-				r.store.onTransition = func(call int, _ mysql.TransitionInput, committed bool) error { return tc.fail(call, committed) }
+				r.store.hook = func(method string, n int, committed bool) error {
+					if method != "SettleExecution" {
+						return nil
+					}
+					return tc.fail(n, committed)
+				}
 				start := time.Now()
 				_, err := r.svc.Submit(context.Background(), rigRequest("db1", "10"))
 				if (err != nil) != tc.wantErr {
@@ -397,8 +458,8 @@ func TestWriteBackRetries(t *testing.T) {
 				if took := time.Since(start); took > writeBackTimeout {
 					t.Fatalf("write-back took %s", took)
 				}
-				if got := r.intent(t, "act_db1").State; got != tc.wantState || r.store.settlements() != tc.wantCalls || sent != 1 {
-					t.Fatalf("state=%s settlements=%d sent=%d, want %s %d 1", got, r.store.settlements(), sent, tc.wantState, tc.wantCalls)
+				if got := r.intent(t, "act_db1").State; got != tc.wantState || r.store.count("SettleExecution") != tc.wantCalls || sent != 1 {
+					t.Fatalf("state=%s settlements=%d sent=%d, want %s %d 1", got, r.store.count("SettleExecution"), sent, tc.wantState, tc.wantCalls)
 				}
 				if lost := r.events("action.result_not_stored"); (len(lost) == 1) != tc.wantErr {
 					t.Fatalf("result_not_stored events = %d", len(lost))
@@ -430,78 +491,111 @@ type hangingStore struct {
 	calls int
 }
 
-func (h *hangingStore) Transition(ctx context.Context, in mysql.TransitionInput) (staging.Intent, error) {
+func (h *hangingStore) SettleExecution(ctx context.Context, in ports.SettleInput) (staging.Intent, error) {
 	if h.calls++; h.calls == 1 {
 		<-ctx.Done()
 		return staging.Intent{}, ctx.Err()
 	}
-	return h.strictStore.Transition(ctx, in)
+	return h.strictStore.SettleExecution(ctx, in)
 }
 
-func TestLateResultNeverOverwritesAndIsKeptAsEvidence(t *testing.T) {
-	var r *rig
-	r = newRig(t, execFunc(func(ctx context.Context, req executor.Request) (json.RawMessage, error) {
-		it := r.intent(t, "act_db1")
-		if _, err := r.store.Store.Transition(ctx, mysql.TransitionInput{
-			TenantID: "acme", ActionID: "act_db1", From: staging.Executing, To: staging.Unknown,
-			ExpectedVersion: it.Version, ActionHash: it.ActionHash, PolicyVersion: it.PolicyVersion,
-			FailureClass: staging.FailureDownstreamTimeout, FailureReason: "EXECUTION_INTERRUPTED",
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return succeed(ctx, req)
-	}), nil, nil)
-	sub, err := r.svc.Submit(context.Background(), rigRequest("db1", "10"))
-	if err != nil {
-		t.Fatal(err)
+// A result that arrives after the lease is evidence. It may resolve UNKNOWN but
+// never replaces what a person decided.
+func TestLateResults(t *testing.T) {
+	timeout := func(context.Context, executor.Request) (json.RawMessage, error) {
+		return nil, executor.ErrUnknownResult
 	}
-	if got := r.intent(t, "act_db1"); got.State != staging.Unknown || sub.Intent.State != staging.Unknown || r.store.settlements() != 1 {
-		t.Fatalf("stored=%s returned=%s settlements=%d, want UNKNOWN and no retry", got.State, sub.Intent.State, r.store.settlements())
+	reject := func(context.Context, executor.Request) (json.RawMessage, error) {
+		return json.RawMessage(`{"status":"REJECTED"}`), executor.ErrRejected
 	}
-	late := r.events("action.late_result")
-	if len(late) != 1 || late[0].State != string(staging.Succeeded) || late[0].Details["stored_state"] != string(staging.Unknown) {
-		t.Fatalf("late result evidence = %+v", late)
-	}
-	if len(r.events("action.executed")) != 0 {
-		t.Fatal("a result that was not stored is audited as stored")
-	}
-}
-
-// The sweeper counts from the EXECUTING commit. An execution that starts so
-// late that it could outlive the threshold must not be sent at all.
-func TestExecutionThatStartsTooLateIsNotSent(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		exec := &countingExec{}
-		r := newRig(t, exec, nil, func(c *Config) {
-			c.Audit = slowAudit{Sink: c.Audit, delay: maxStartDelay + time.Second}
+	for _, tc := range []struct {
+		name       string
+		exec       execFunc
+		resolvedAs ports.Resolution
+		want       staging.State
+		evidence   bool
+	}{
+		{"success resolves", succeed, "", staging.Succeeded, true},
+		{"refusal resolves", reject, "", staging.Failed, true},
+		{"unknown stays", timeout, "", staging.Unknown, false},
+		{"a person was faster", succeed, ports.ResolvedFailed, staging.Failed, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var r *rig
+			r = newRig(t, execFunc(func(ctx context.Context, req executor.Request) (json.RawMessage, error) {
+				r.svc.now = func() time.Time { return time.Now().Add(time.Minute) }
+				r.svc.Sweep(ctx)
+				if got := r.intent(t, "act_db1"); got.State != staging.Unknown || got.FailureReason != ports.ReasonExecutionLeaseExpired {
+					t.Errorf("the sweep left %s %s", got.State, got.FailureReason)
+				}
+				if tc.resolvedAs != "" {
+					if _, err := r.svc.ResolveUnknown(ctx, "acme", "act_db1", tc.resolvedAs, "bob", "checked", "ticket_1"); err != nil {
+						t.Error(err)
+					}
+				}
+				return tc.exec(ctx, req)
+			}), nil, nil)
+			sub, err := r.svc.Submit(context.Background(), rigRequest("db1", "10"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := r.intent(t, "act_db1")
+			if got.State != tc.want || sub.Intent.State != tc.want || r.store.count("SettleExecution") != 1 {
+				t.Fatalf("stored=%s returned=%s settlements=%d, want %s and no retry", got.State, sub.Intent.State, r.store.count("SettleExecution"), tc.want)
+			}
+			if has := got.ManualResolveEvidenceRef == ports.LateResultEvidence+got.ExecutionAttemptID; has != tc.evidence {
+				t.Fatalf("evidence = %q", got.ManualResolveEvidenceRef)
+			}
+			late := r.events("action.late_result")
+			if len(late) != 1 || late[0].State != string(tc.want) || late[0].Details["outcome"] == nil {
+				t.Fatalf("late result event = %+v", late)
+			}
+			if len(r.events("action.executed")) != 0 {
+				t.Fatal("a late result is audited as stored in time")
+			}
 		})
-		sub, err := r.svc.Submit(context.Background(), rigRequest("db1", "10"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if exec.calls != 0 || sub.Executed || sub.Intent.State != staging.Failed ||
-			sub.Intent.FailureClass != staging.FailurePreExecution || sub.Intent.FailureReason != "EXECUTION_START_DELAYED" {
-			t.Fatalf("calls=%d executed=%v intent=%+v", exec.calls, sub.Executed, sub.Intent)
-		}
-		if len(r.events("action.not_sent")) != 1 || len(r.events("action.executed")) != 0 {
-			t.Fatal("the skipped execution is not audited as not sent")
-		}
-	})
+	}
 }
 
-type slowAudit struct {
-	audit.Sink
-	delay time.Duration
+// The lease runs from the EXECUTING commit. An execution that starts so late that
+// it could outlive the lease must not be sent at all.
+func TestExecutionThatStartsTooLateIsNotSent(t *testing.T) {
+	for _, tc := range []struct {
+		reason string
+		tweak  func(*Config)
+	}{
+		{"EXECUTION_START_DELAYED", nil},
+		{"CREDENTIAL_EXPIRED", func(c *Config) { c.CredentialTTL = 2 * time.Second }},
+	} {
+		t.Run(tc.reason, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				exec := &countingExec{}
+				r := newRig(t, exec, nil, tc.tweak)
+				r.store.hook = func(method string, _ int, committed bool) error {
+					if method == "BeginExecution" && committed {
+						time.Sleep(maxStartDelay + time.Second) // the answer of the commit is slow
+					}
+					return nil
+				}
+				sub, err := r.svc.Submit(context.Background(), rigRequest("db1", "10"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				// The write-back budget starts after the check, so the slow commit fits.
+				if exec.calls != 0 || sub.Executed || sub.Intent.State != staging.Failed ||
+					sub.Intent.FailureClass != staging.FailurePreExecution || sub.Intent.FailureReason != tc.reason {
+					t.Fatalf("calls=%d executed=%v intent=%+v", exec.calls, sub.Executed, sub.Intent)
+				}
+				if len(r.events("action.not_sent")) != 1 || len(r.events("action.executed")) != 0 {
+					t.Fatal("the skipped execution is not audited as not sent")
+				}
+			})
+		})
+	}
 }
 
-func (a slowAudit) Append(ev audit.Event) error {
-	time.Sleep(a.delay)
-	return a.Sink.Append(ev)
-}
-
-// A slow fact provider runs before the action is claimed, so it must not make
-// the claim look old.
-func TestSlowFactsDoNotAgeTheClaim(t *testing.T) {
+// Slow facts must not use up the lease of the execution, which starts after them.
+func TestSlowFactsDoNotAgeTheExecution(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		base := rigFacts(func() bool { return false })
 		slow := factFunc(func(ctx context.Context, q facts.Query) (facts.Snapshot, error) {
@@ -520,8 +614,8 @@ func TestSlowFactsDoNotAgeTheClaim(t *testing.T) {
 		if err != nil || sub.Intent.State != staging.Succeeded {
 			t.Fatalf("state=%s err=%v", sub.Intent.State, err)
 		}
-		if claimed != 20*time.Second {
-			t.Fatalf("claim is stamped %s after the request, want 20s", claimed)
+		if claimed != 40*time.Second { // once for the decision, once for the recheck
+			t.Fatalf("the execution is stamped %s after the request, want 40s", claimed)
 		}
 	})
 }
@@ -598,7 +692,7 @@ func TestStoredSelfApprovalRestrictionFailsClosed(t *testing.T) {
 }
 
 func TestUnclassifiedErrorsAreNeverBlamedOnTheCaller(t *testing.T) {
-	for _, err := range []error{errors.New("boom"), context.Canceled, mysql.ErrTokenReused, ErrRecheckFailed} {
+	for _, err := range []error{errors.New("boom"), context.Canceled, ports.ErrTokenReused, ErrRecheckFailed} {
 		if kind, code := ClassifySubmitError(err); kind != ErrorInternal || code != "temporarily_unavailable" {
 			t.Errorf("%v -> %v %s", err, kind, code)
 		}

@@ -124,6 +124,12 @@ export interface IntentSummary {
   quarantine_reviewed_by?: string;
   quarantine_review_reason?: string;
   quarantine_reviewed_at?: string;
+  // Since v0.4. An older server leaves all of them out.
+  approval_round?: number;
+  claim_count?: number;
+  reconcile_count?: number;
+  next_run_at?: string;
+  lease_until?: string;
   version: number;
   created_at: string;
   updated_at: string;
@@ -133,6 +139,7 @@ export interface IntentSummary {
 
 export interface GrantView {
   route_id: string;
+  round?: number;
   action_hash: string;
   policy_version: string;
   approved_by: string;
@@ -142,10 +149,38 @@ export interface GrantView {
   expires_at: string;
 }
 
+export interface Attempt {
+  attempt_id: string;
+  worker_id?: string;
+  created_at?: string;
+  sent_at?: string;
+  credential_expires_at?: string;
+  finished_at?: string;
+  outcome?: string;
+  outcome_detail?: unknown;
+  late?: boolean;
+  query_count?: number;
+  last_query_at?: string;
+  last_query_result?: string;
+}
+
+export type ManualAction =
+  | 'approve' | 'reject' | 'release_quarantine' | 'close_quarantine' | 'resolve_unknown' | 'resolve_not_applied';
+
 export interface IntentDetailResponse {
   intent: IntentSummary;
   approval_grants: GrantView[];
+  attempts?: Attempt[];
+  // What the signed-in reviewer may do right now.
+  manual_actions?: ManualAction[];
 }
+
+export interface TimelineResponse {
+  events?: AuditEvent[];
+  chain?: { verified?: boolean; error?: string };
+}
+
+export type ResolveOutcome = 'SUCCEEDED' | 'FAILED' | 'NOT_APPLIED';
 
 export interface RuleSummary {
   id: string;
@@ -282,6 +317,7 @@ export interface DemoStep {
     action_id?: string;
     actor_id?: string;
     failure_reason?: string;
+    replayed?: boolean;
     error?: string;
     probed_action_id?: string;
     foreign_workspace?: string;

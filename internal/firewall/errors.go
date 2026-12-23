@@ -7,8 +7,8 @@ import (
 
 	"action-firewall/internal/envelope"
 	"action-firewall/internal/identity"
+	"action-firewall/internal/ports"
 	"action-firewall/internal/redact"
-	"action-firewall/internal/storage/mysql"
 )
 
 var (
@@ -56,9 +56,9 @@ func ClassifySubmitError(err error) (ErrorKind, string) {
 		return ErrorUnauthenticated, "unauthorized"
 	case errors.Is(err, ErrUnknownTool):
 		return ErrorUnknownTool, "unknown_tool"
-	case errors.Is(err, mysql.ErrConflict), errors.Is(err, mysql.ErrReplay):
+	case errors.Is(err, ports.ErrConflict), errors.Is(err, ports.ErrReplay):
 		return ErrorConflict, "conflict"
-	case errors.Is(err, mysql.ErrInvalidInput):
+	case errors.Is(err, ports.ErrInvalidInput):
 		return ErrorInvalid, "invalid_input"
 	default:
 		return ErrorInternal, "temporarily_unavailable"

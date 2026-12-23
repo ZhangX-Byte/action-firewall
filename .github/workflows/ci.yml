@@ -8,7 +8,7 @@ on:
 
 jobs:
   frontend:
-    name: Frontend (typecheck & build)
+    name: Frontend (typecheck, test & build)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -21,11 +21,12 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
-      - name: Install, typecheck, and build
+      - name: Install, typecheck, test, and build
         working-directory: web
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
+          npm test
           npm run build
 
   go-mysql:
@@ -56,14 +57,18 @@ jobs:
       - name: Apply SQL migrations
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq default-mysql-client
-          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/002_generic_intents_mysql.sql
-          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/003_quarantine_review_mysql.sql
-          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/004_enterprise_hardening_mysql.sql
+          for file in migrations/*.sql; do
+            echo "Applying $file"
+            mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < "$file"
+          done
 
       - name: Check gofmt and go vet
         run: |
           test -z "$(gofmt -l .)"
           go vet ./...
+
+      - name: Build the browser demo
+        run: GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -o /dev/null ./cmd/action-firewall
 
       - name: Run full race tests against MySQL 8.4
         env:
@@ -89,6 +94,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Validate docker-compose.yml
+        run: docker compose --env-file .env.example config --quiet
 
       - name: Build Docker image
         run: docker build -t action-firewall:ci .

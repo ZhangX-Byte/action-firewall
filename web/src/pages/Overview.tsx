@@ -4,7 +4,9 @@ import { useNavigate } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
-import { CopyHash, formatTime, StatusBadge } from '../components/ui';
+import { LiveState } from '../components/ActionRecord';
+import { CopyHash, formatTime } from '../components/ui';
+import { isRunning, RUNNING_STATES } from '../execution';
 import type { IntentSummary, StatsResponse } from '../types';
 
 export function Overview() {
@@ -39,14 +41,15 @@ export function Overview() {
   }, [load, autoRefresh]);
 
   const byState = stats?.by_state || {};
-  const allowedCount = (byState.SUCCEEDED || 0) + (byState.EXECUTING || 0);
+  const runningCount = RUNNING_STATES.reduce((sum, state) => sum + (byState[state] || 0), 0);
   const deniedCount = (byState.REJECTED || 0) + (byState.FAILED || 0);
   const p95Ms = stats?.eval?.p95_us ? `${(stats.eval.p95_us / 1000).toFixed(2)} ms` : '0.00 ms';
 
   const metrics = [
     { label: O.totalActions, value: stats?.total ?? 0, accent: 'text-slate-900' },
-    { label: O.allowedExecuted, value: allowedCount, accent: 'text-emerald-700' },
+    { label: O.allowedExecuted, value: byState.SUCCEEDED || 0, accent: 'text-emerald-700' },
     { label: O.deniedFailed, value: deniedCount, accent: 'text-rose-700' },
+    { label: O.inProgress, value: runningCount, accent: 'text-sky-700' },
     { label: O.pendingApproval, value: byState.PENDING_APPROVAL || 0, accent: 'text-amber-700' },
     { label: O.quarantined, value: byState.QUARANTINED || 0, accent: 'text-purple-700' },
     { label: O.unknownTimeout, value: byState.UNKNOWN || 0, accent: 'text-orange-700' },
@@ -56,6 +59,8 @@ export function Overview() {
   const handleRowClick = (it: IntentSummary) => {
     if (it.state === 'PENDING_APPROVAL' || it.state === 'QUARANTINED' || it.state === 'UNKNOWN') {
       navigate(`/inbox?state=${it.state}&action_id=${encodeURIComponent(it.action_id)}`);
+    } else if (isRunning(it.state)) {
+      navigate(`/inbox?state=RUNNING&action_id=${encodeURIComponent(it.action_id)}`);
     } else {
       navigate(`/audit?action_id=${encodeURIComponent(it.action_id)}`);
     }
@@ -93,7 +98,7 @@ export function Overview() {
         <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-700">{error}</div>
       )}
 
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-7">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 xl:grid-cols-8">
         {metrics.map((m) => (
           <div key={m.label} className="rounded-lg border border-border bg-white px-3.5 py-3 shadow-sm">
             <div className="text-[11px] font-medium text-slate-500 truncate">{m.label}</div>
@@ -140,7 +145,7 @@ export function Overview() {
                     <td className="px-4 py-2.5 font-mono text-slate-800">{it.tool_name}</td>
                     <td className="px-4 py-2.5 font-mono text-slate-600">{it.actor_id}</td>
                     <td className="px-4 py-2.5">
-                      <StatusBadge value={it.state} />
+                      <LiveState state={it.state} />
                     </td>
                     <td className="px-4 py-2.5 font-mono text-slate-600">{it.failure_reason || '—'}</td>
                     <td className="px-4 py-2.5 font-mono text-slate-500">v{it.version}</td>

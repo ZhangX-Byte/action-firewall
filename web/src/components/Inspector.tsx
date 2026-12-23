@@ -2,10 +2,13 @@ import { ArrowRight, ChevronRight, Database, Fingerprint, GitPullRequest, Shield
 import { Link } from 'react-router-dom';
 import { useAuth } from '../AuthContext';
 import { useDemo } from '../DemoContext';
-import { useI18n, type Messages } from '../i18n';
-import type { DemoRun, DemoStep, Ledger } from '../types';
+import { currentGrants, isRunning, reconciliation, resolutionOf } from '../execution';
+import { fill, useI18n, type Messages } from '../i18n';
+import { explainFailure } from '../i18n/explain';
+import type { DemoRun, DemoStep, IntentSummary, Ledger } from '../types';
+import { ActionRecord, LiveState } from './ActionRecord';
 import { NotificationPreviewCard } from './NotificationPreview';
-import { StatusBadge } from './ui';
+import { formatTime, StatusBadge } from './ui';
 
 const money = (minor: number) => '¥' + (minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
 const auditURL = (id: string) => '/audit?action_id=' + encodeURIComponent(id);
@@ -94,7 +97,8 @@ function formatFactValue(key: string, value: string | number | boolean): string 
   return value;
 }
 
-function resultOf(step: DemoStep, I: Messages['playground']['inspector'], current?: string) {
+function resultOf(step: DemoStep, t: Messages, intent?: IntentSummary) {
+  const I = t.playground.inspector;
   const r = step.response;
   if (step.method === 'GET' && step.path.startsWith('/api/v1/intents/')) {
     const blocked = step.http_status === 404;
@@ -102,20 +106,25 @@ function resultOf(step: DemoStep, I: Messages['playground']['inspector'], curren
       state: blocked ? 'HTTP 404 NOT FOUND' : `HTTP ${step.http_status}`,
       duplicate: false,
       timedOut: false,
+      replayed: false,
       blocked,
       label: blocked
         ? `${I.outcomeProbe404Prefix} ${r.caller_workspace} ${I.outcomeProbe404Mid1} ${r.probed_action_id} ${I.outcomeProbe404Mid2} ${r.foreign_workspace}.`
         : I.outcomeProbeUnexpected,
     };
   }
-  const state = current || r.status || 'HTTP ' + step.http_status;
-  const timedOut = r.status === 'UNKNOWN';
+  const state = intent?.state || r.status || 'HTTP ' + step.http_status;
+  const replayed = !!r.replayed;
+  const timedOut = r.status === 'UNKNOWN' || state === 'UNKNOWN';
+  const resolved = intent && resolutionOf(intent);
   const duplicate = /DUPLICATE|ALREADY_REFUNDED/.test(r.reason_code || '') || r.matched_rules?.some(id => id.includes('duplicate'));
-  const stale = r.failure_reason === 'DOWNSTREAM_VERSION_CONFLICT';
-  const blocked = !timedOut && (state === 'REJECTED' || state === 'PENDING_APPROVAL' || stale || r.error === 'invalid_action_body');
+  const stale = (intent?.failure_reason || r.failure_reason) === 'DOWNSTREAM_VERSION_CONFLICT';
+  const blocked = !timedOut && !isRunning(state) && (replayed || state === 'REJECTED' || state === 'PENDING_APPROVAL' || stale || r.error === 'invalid_action_body');
   const approvedAndSucceeded = state === 'SUCCEEDED' && r.status === 'PENDING_APPROVAL';
   const label = state === 'UNKNOWN' ? I.outcomeUnknown
-    : timedOut ? I.outcomeReconciled
+    : resolved === 'automatic' ? t.execution.resolvedAutomatic
+    : timedOut || resolved ? I.outcomeReconciled
+    : isRunning(state) ? t.execution.runningHint[state]
     : approvedAndSucceeded && step.request.target.type === 'pull_request' ? I.outcomeApprovedPR
     : approvedAndSucceeded && step.request.target.type === 'database' ? I.outcomeApprovedDB
     : approvedAndSucceeded ? I.outcomeApprovedGeneric
@@ -132,9 +141,11 @@ function resultOf(step: DemoStep, I: Messages['playground']['inspector'], curren
     : r.reason_code === 'OWNER_MISMATCH' ? I.outcomeOwnerMismatch
     : r.reason_code === 'CLEAR_EXCEEDS_AVAILABLE' ? I.outcomeClearExceeds
     : r.error === 'invalid_action_body' ? I.outcomeInvalidBody
-    : state === 'REJECTED' ? I.outcomeRejected
-    : r.failure_reason || r.error || I.outcomeFallback;
-  return { state, duplicate, label, timedOut, blocked };
+    : (intent && explainFailure(intent, t)) || (state === 'REJECTED' ? I.outcomeRejected
+      : r.failure_reason || r.error || I.outcomeFallback);
+  // How it was resolved does not say whether the request may be sent again.
+  const meaning = resolved && state === 'FAILED' ? explainFailure(intent!, t) : undefined;
+  return { state, duplicate, replayed, label, meaning, timedOut, blocked };
 }
 
 function auditStatus(event: { event_type: string; decision?: string; state?: string }): string {
@@ -153,6 +164,7 @@ function PolicyCheck({ step }: { step: DemoStep }) {
       </p>
     );
   }
+  if (response.replayed) return <p>{I.replayNotChecked}</p>;
   if (!checked) return <p>{response.error === 'invalid_action_body' ? I.schemaFailed : I.noFactSnapshot}</p>;
   const primary = response.hits?.find(hit => hit.decision === response.decision)
     || response.hits?.find(hit => hit.reason_code === response.reason_code);
@@ -224,7 +236,10 @@ export function ActionInspector({ run }: { run: DemoRun }) {
   const { request, response } = step;
   const id = request.target.id;
   const actionId = response.action_id;
-  const { label, state, duplicate, timedOut } = resultOf(step, I, detail?.intent.state);
+  const own = detail?.intent.action_id === actionId ? detail : undefined;
+  const { label, meaning, state, duplicate, replayed, timedOut } = resultOf(step, t, own?.intent);
+  const running = isRunning(state);
+  const checking = own && reconciliation(own);
   const before = target(run.before, id, L, I.unavailable);
   const after = target(run.after, id, L, I.unavailable);
   const pending = ['PENDING_APPROVAL', 'QUARANTINED', 'UNKNOWN'].includes(state);
@@ -234,7 +249,9 @@ export function ActionInspector({ run }: { run: DemoRun }) {
   const isSQL = request.target.type === 'database';
   const isPR = request.target.type === 'pull_request';
   const amount = request.arguments.total_minor ?? Number(request.arguments.amount) * 100;
-  const waiting = detail?.intent.required_routes.filter(r => !detail.approval_grants.some(g => g.route_id === r));
+  const granted = currentGrants(detail);
+  const waiting = detail?.intent.required_routes.filter(r => !granted.some(g => g.route_id === r));
+  const round = own?.intent.approval_round || 1;
   const change = after && before && before.numericValue !== undefined && after.numericValue !== undefined
     ? after.numericValue - before.numericValue
     : undefined;
@@ -293,10 +310,11 @@ export function ActionInspector({ run }: { run: DemoRun }) {
         </li>
         <li>
           <strong>{t.playground.flowStep3Title}{batch && ' · ' + id}</strong>
-          <div className={'lab-outcome ' + (isProbe ? 'duplicate' : duplicate ? 'duplicate' : state.toLowerCase())}>
+          <div className={'lab-outcome ' + (isProbe || duplicate || replayed ? 'duplicate' : state.toLowerCase())}>
             <div className="flex flex-wrap items-center gap-2 font-mono text-sm font-semibold">
-              {(duplicate || isProbe) && <ShieldCheck size={17} />}
-              <span>{state}</span>
+              {(duplicate || replayed || isProbe) && <ShieldCheck size={17} />}
+              {running ? <LiveState state={state} /> : <span>{state}</span>}
+              {round > 1 && <span className="text-[11px] font-medium">{fill(t.execution.round, { n: round })}</span>}
               {isPR && (
                 <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${
                   state === 'SUCCEEDED' ? 'bg-emerald-700 text-white' : 'bg-amber-700 text-white'
@@ -305,8 +323,11 @@ export function ActionInspector({ run }: { run: DemoRun }) {
                 </span>
               )}
             </div>
-            <div className="mt-1 leading-relaxed">{label}</div>
-            {state === 'UNKNOWN' && <div className="mt-1">{I.unknownVerifyNote}</div>}
+            {replayed && <div className="mt-1 leading-relaxed">{I.outcomeReplayed}</div>}
+            <div className="mt-1 leading-relaxed" role="status">{label}{meaning && <p className="mt-1">{meaning}</p>}</div>
+            {state === 'UNKNOWN' && (
+              <div className="mt-1">{checking?.phase === 'waiting' ? fill(t.execution.reconcileWaiting, { time: formatTime(checking.nextAt) }) : I.unknownVerifyNote}</div>
+            )}
             {waiting && waiting.length > 0 && state === 'PENDING_APPROVAL' && (
               <div className="mt-1">
                 {I.stillRequired} {waiting.join(' + ')}
@@ -332,10 +353,10 @@ export function ActionInspector({ run }: { run: DemoRun }) {
             <div className="lab-compare">
               <div>{I.before} · v{before.version}<b>{before.headline}</b></div>
               <ArrowRight size={16} />
-              <div>{timedOut ? I.lastObserved : I.after} {after && '· v' + after.version}<b>{after ? after.headline : I.unavailable}</b></div>
+              <div>{timedOut || running ? I.lastObserved : I.after} {after && '· v' + after.version}<b>{after ? after.headline : I.unavailable}</b></div>
               <div className="col-span-3">
                 {before.name} · {id}
-                {!timedOut && change !== undefined && (
+                {!timedOut && !running && change !== undefined && (
                   before.kind === 'money'
                     ? (change === 0 ? ` · ${I.noChange}` : ' · ' + (change > 0 ? '+' : '−') + money(Math.abs(change)))
                     : before.kind === 'database'
@@ -371,7 +392,7 @@ export function ActionInspector({ run }: { run: DemoRun }) {
                 </button>
               )}
               {(pending || pendingActionId) && (
-                <Link className={pendingActionId ? 'lab-cta' : 'lab-secondary'} to={'/inbox?state=PENDING_APPROVAL&action_id=' + encodeURIComponent(pendingActionId || actionId)}>
+                <Link className={pendingActionId ? 'lab-cta' : 'lab-secondary'} to={'/inbox?state=' + (pendingActionId ? 'PENDING_APPROVAL' : state) + '&action_id=' + encodeURIComponent(pendingActionId || actionId)}>
                   {pendingActionId ? I.openPendingInbox : I.openInbox}
                 </Link>
               )}
@@ -382,6 +403,7 @@ export function ActionInspector({ run }: { run: DemoRun }) {
           )}
         </li>
       </ol>
+      {own && <div className="mb-4"><ActionRecord detail={own} /></div>}
       <details className="lab-raw" key={actionId || run.scenario}>
         <summary>{'{ }'} {I.inspectRawJson}</summary>
         {run.steps.map((s, i) => (
@@ -409,7 +431,7 @@ export function LiveLedger() {
   const record = target(ledger, id, L, I.unavailable);
   const before = target(run?.before, id, L, I.unavailable);
   const after = target(run?.after, id, L, I.unavailable);
-  const result = step && resultOf(step, I, detail?.intent.state);
+  const result = step && resultOf(step, t, detail?.intent.action_id === step.response.action_id ? detail?.intent : undefined);
   const protectedAction =
     result?.blocked &&
     before &&

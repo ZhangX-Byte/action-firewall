@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Ledger contains only synthetic, display-safe records scoped strictly to one
@@ -67,7 +68,7 @@ type PullRequestView struct {
 func NewWithRounds(factToken string, secret []byte) *Backend {
 	var epoch [12]byte
 	_, _ = rand.Read(epoch[:])
-	b := &Backend{factToken: factToken, credSecret: append([]byte(nil), secret...), prefix: fmt.Sprintf("demo_%x_r", epoch)}
+	b := &Backend{factToken: factToken, credSecret: append([]byte(nil), secret...), now: time.Now, prefix: fmt.Sprintf("demo_%x_r", epoch)}
 	b.Reset()
 	return b
 }

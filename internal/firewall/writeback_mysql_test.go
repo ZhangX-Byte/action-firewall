@@ -11,6 +11,7 @@ import (
 	"action-firewall/internal/executor"
 	"action-firewall/internal/staging"
 	"action-firewall/internal/storage/mysql"
+	"action-firewall/internal/storage/mysqltest"
 
 	driver "github.com/go-sql-driver/mysql"
 )
@@ -70,17 +71,14 @@ func TestWriteBackAfterALostAnswerFromMySQL(t *testing.T) {
 		{"unknown", executor.ErrUnknownResult, staging.Unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			direct := privateMySQL(t).(*mysql.Store)
-			var name string
-			if err := direct.DB().QueryRow("SELECT DATABASE()").Scan(&name); err != nil {
-				t.Fatal(err)
-			}
-			cfg, err := driver.ParseDSN(mysqlDSN(t))
+			dsn := mysqltest.Database(t, "../../migrations")
+			direct := openMySQL(t, dsn)
+			cfg, err := driver.ParseDSN(dsn)
 			if err != nil {
 				t.Fatal(err)
 			}
 			addr, countdown := cuttingProxy(t, cfg.Addr)
-			cfg.Net, cfg.Addr, cfg.DBName = "tcp", addr, name
+			cfg.Net, cfg.Addr = "tcp", addr
 			db, err := mysql.Open(context.Background(), cfg.FormatDSN())
 			if err != nil {
 				t.Fatal(err)
@@ -105,7 +103,7 @@ func TestWriteBackAfterALostAnswerFromMySQL(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if stored.State != tc.state || stored.Version != 1 || sub.Intent.State != tc.state || sent != 1 {
+			if stored.State != tc.state || stored.Version != 3 || sub.Intent.State != tc.state || sent != 1 {
 				t.Fatalf("stored=%s version=%d returned=%s sent=%d", stored.State, stored.Version, sub.Intent.State, sent)
 			}
 			if len(r.events("action.executed")) != 1 || len(r.events("action.late_result")) != 0 {

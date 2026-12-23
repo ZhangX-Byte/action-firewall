@@ -3,7 +3,6 @@ package notify
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 )
 
 // Preview holds the display-safe rendered notification payload for one platform
@@ -57,9 +56,4 @@ func BuildPreviews(msg Message, consoleBase string) []Preview {
 		})
 	}
 	return out
-}
-
-// ContainsChannel reports whether channelID is in the slice.
-func ContainsChannel(channels []string, channelID string) bool {
-	return slices.Contains(channels, channelID)
 }

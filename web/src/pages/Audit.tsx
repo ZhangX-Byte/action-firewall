@@ -6,7 +6,47 @@ import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
 import { CopyHash, formatTime, StatusBadge } from '../components/ui';
-import type { AuditEvent } from '../types';
+import { ActionRecord, LiveState, ReconcileNote, ResolutionNote, RunningNote } from '../components/ActionRecord';
+import { movesByItself, nextRefresh } from '../execution';
+import { explainFailure } from '../i18n/explain';
+import type { AuditEvent, IntentDetailResponse } from '../types';
+import { usePolling } from '../usePolling';
+
+// Shown when the search is for exactly one action.
+function SingleAction({ actionId }: { actionId: string }) {
+  const { token } = useAuth();
+  const { t } = useI18n();
+  const [detail, setDetail] = useState<IntentDetailResponse>();
+
+  const load = useCallback(async () => setDetail(await api.getIntent(token, actionId)), [token, actionId]);
+  useEffect(() => {
+    // An event may exist without an action, for example that of an invalid submission.
+    load().catch(() => setDetail(undefined));
+  }, [load]);
+
+  const intent = detail?.intent;
+  const { status, resume } = usePolling(
+    intent && movesByItself(intent) ? [intent.version, intent.reconcile_count, intent.next_run_at].join('|') : '',
+    (idle) => intent && nextRefresh(intent, Date.now(), idle),
+    load,
+  );
+  if (!detail || !intent) return null;
+  const failure = explainFailure(intent, t);
+  return (
+    <section className="space-y-3 rounded-lg border border-border bg-white p-4 text-xs text-slate-700 shadow-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="font-mono text-sm font-semibold text-slate-900">{intent.tool_name}</h2>
+        <LiveState state={intent.state} />
+        {intent.failure_reason && <code className="font-mono text-[11px] text-slate-600 break-all">{intent.failure_reason}</code>}
+      </div>
+      {failure && <p>{failure}</p>}
+      <ResolutionNote detail={detail} />
+      <RunningNote detail={detail} status={status} onRefresh={resume} />
+      <ReconcileNote detail={detail} status={status} onRefresh={resume} />
+      <ActionRecord detail={detail} />
+    </section>
+  );
+}
 
 export function Audit() {
   const { token, meta } = useAuth();
@@ -45,6 +85,7 @@ export function Audit() {
     void load();
   }, [load]);
 
+  const single = actionId.trim();
   const filters = {
     action_id: actionId.trim() || undefined,
     actor_id: actorId.trim() || undefined,
@@ -123,6 +164,8 @@ export function Audit() {
           <span>{t.common.search}</span>
         </button>
       </form>
+
+      {single && events[0]?.action_id === single && <SingleAction key={single} actionId={single} />}
 
       <section className="rounded-lg border border-border bg-white shadow-sm overflow-hidden">
         <div className="overflow-x-auto">

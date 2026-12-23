@@ -1,6 +1,6 @@
 // Package mysql is the MySQL 8.4 / InnoDB repository for the generic Action
-// Intent state machine. It owns three tables: idempotency_slots,
-// action_intents and approval_grants (migrations/002_generic_intents_mysql.sql).
+// Intent state machine. It owns the tables of the files in migrations/. The
+// types it implements are declared in internal/ports.
 // Every transaction runs at READ COMMITTED; correctness relies on row locks
 // (SELECT ... FOR UPDATE) and state-conditioned UPDATEs, not on isolation.
 package mysql
@@ -11,67 +11,38 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"regexp"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
-	"action-firewall/internal/staging"
+	"action-firewall/internal/storage/columns"
+	"action-firewall/internal/storage/lifecycle"
 	driver "github.com/go-sql-driver/mysql"
 )
 
-var (
-	ErrNotFound      = errors.New("intent not found")
-	ErrConflict      = errors.New("intent state conflict")
-	ErrReplay        = errors.New("nonce already used")
-	ErrExpired       = errors.New("intent approval window has expired")
-	ErrTokenReused   = errors.New("approval token already used")
-	ErrInvalidRoute  = errors.New("approval route is not required for this intent")
-	ErrGrantMismatch = errors.New("approval grant is not bound to the current action hash and policy version")
-	ErrInvalidInput  = errors.New("invalid intent repository input")
-)
-
-var (
-	asciiIDPattern = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,128}$`)
-	hex64Pattern   = regexp.MustCompile(`^[0-9a-fA-F]{64}$`)
-)
-
-func validASCIIID(v string) bool { return asciiIDPattern.MatchString(v) }
-func validHex64(v string) bool   { return hex64Pattern.MatchString(v) }
-
-func validUTF8ID(v string) bool {
-	if v == "" || len(v) > 128 || !utf8.ValidString(v) {
-		return false
-	}
-	for _, r := range v {
-		if unicode.IsControl(r) || unicode.IsSpace(r) {
-			return false
-		}
-	}
-	return true
-}
-
-// ConflictError reports the current state and version when a CAS update
-// affected no rows (for example a second approver or a concurrent executor).
-type ConflictError struct {
-	Current        staging.State
-	CurrentVersion uint64
-}
-
-func (e *ConflictError) Error() string {
-	return fmt.Sprintf("intent state conflict: current state is %s", e.Current)
-}
-
-func (e *ConflictError) Is(target error) bool { return target == ErrConflict }
-
 type Store struct {
-	db *sql.DB
+	db      *sql.DB
+	repeats atomic.Int64 // transactions that ran again, see database.InTx
+	lifecycle.Actions
 }
 
-func New(db *sql.DB) *Store { return &Store{db: db} }
+func New(db *sql.DB) *Store {
+	s := &Store{db: db}
+	s.Actions.DB = database{s}
+	return s
+}
 
 func (s *Store) DB() *sql.DB { return s.db }
+
+const (
+	// sessionTimeout is how long MySQL keeps the transaction of a host that has
+	// disappeared, in seconds. Its row locks hide an action from every sweep. A
+	// wait_timeout in the DSN replaces it.
+	sessionTimeout = "60"
+	// maxIdleTime closes unused connections before MySQL does.
+	maxIdleTime = 20 * time.Second
+)
 
 // Open opens MySQL with parseTime and UTC forced on, so DATETIME(6) values
 // round-trip as UTC time.Time.
@@ -83,6 +54,11 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 	cfg.ParseTime = true
 	cfg.Loc = time.UTC
 	cfg.MultiStatements = false
+	if _, set := cfg.Params["wait_timeout"]; !set {
+		if err := cfg.Apply(driver.AddParam("wait_timeout", sessionTimeout)); err != nil {
+			return nil, fmt.Errorf("configure MySQL session: %w", err)
+		}
+	}
 	connector, err := driver.NewConnector(cfg)
 	if err != nil {
 		return nil, fmt.Errorf("open MySQL: %w", err)
@@ -91,11 +67,23 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 	db.SetMaxOpenConns(16)
 	db.SetMaxIdleConns(8)
 	db.SetConnMaxLifetime(30 * time.Minute)
+	db.SetConnMaxIdleTime(maxIdleTime)
 	if err := db.PingContext(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("ping MySQL: %w", err)
 	}
 	return db, nil
+}
+
+// Ready reports whether the database answers and has the tables of this version.
+// It reads no rows.
+func (s *Store) Ready(ctx context.Context) error {
+	rows, err := s.db.QueryContext(ctx, `SELECT i.reconcile_count, g.round, s.key_id, e.format_version, a.last_query_result, o.dead_at
+FROM action_intents i, approval_grants g, idempotency_slots s, audit_events e, execution_attempts a, outbox_events o LIMIT 0`)
+	if err != nil {
+		return fmt.Errorf("check schema: %w", err)
+	}
+	return rows.Close()
 }
 
 // OpenFromEnv opens the database named by ACTION_FIREWALL_MYSQL_DSN. The DSN
@@ -167,6 +155,12 @@ func (s *Store) inTx(ctx context.Context, fn func(*sql.Tx) error) error {
 		return fmt.Errorf("commit transaction: %w", err)
 	}
 	return nil
+}
+
+// inASCII reports whether an ascii column can contain the values. MySQL answers a
+// comparison with others by an error instead of finding nothing.
+func inASCII(values ...string) bool {
+	return !slices.ContainsFunc(values, func(v string) bool { return !columns.ValidASCII(v, len(v)) })
 }
 
 func utc(t time.Time) time.Time { return t.UTC().Truncate(time.Microsecond) }

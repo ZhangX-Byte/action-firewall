@@ -13,7 +13,7 @@ import (
 	"action-firewall/internal/redact"
 )
 
-// Query filters append-only JSONL audit events for read-only console search.
+// Query selects the audit events of a search or an export.
 type Query struct {
 	TenantID  string
 	ActionID  string
@@ -124,42 +124,44 @@ func sanitizeEventForExport(ev Event) Event {
 	return ev
 }
 
-// WriteJSONL writes redacted events as newline-delimited JSON.
-func WriteJSONL(w io.Writer, events []Event) error {
-	enc := json.NewEncoder(w)
-	for _, ev := range events {
-		if err := enc.Encode(sanitizeEventForExport(ev)); err != nil {
-			return err
-		}
-	}
-	return nil
+// Exporter writes redacted events one by one, so an export never has to fit into
+// memory.
+type Exporter struct {
+	write func(Event) error
+	flush func() error
 }
 
-// WriteCSV writes redacted events as CSV suitable for audit workpapers.
-func WriteCSV(w io.Writer, events []Event) error {
+func (e *Exporter) Write(ev Event) error { return e.write(sanitizeEventForExport(ev)) }
+
+// Flush has to be called at the end.
+func (e *Exporter) Flush() error { return e.flush() }
+
+// NewJSONLExporter writes newline-delimited JSON.
+func NewJSONLExporter(w io.Writer) *Exporter {
+	out := bufio.NewWriter(w)
+	enc := json.NewEncoder(out)
+	return &Exporter{write: func(ev Event) error { return enc.Encode(ev) }, flush: out.Flush}
+}
+
+// NewCSVExporter writes CSV suitable for audit workpapers, starting with a header.
+func NewCSVExporter(w io.Writer) *Exporter {
 	cw := csv.NewWriter(w)
-	header := []string{
+	_ = cw.Write([]string{ // the writer keeps the error
 		"occurred_at", "event_type", "tenant_id", "action_id", "actor_id", "subject_id",
 		"agent_id", "trace_id", "tool", "state", "decision", "reason_code",
 		"matched_rules", "token_id", "token_hash", "policy_version", "action_hash",
 		"fact_snapshot_hash", "event_hash",
+	})
+	return &Exporter{
+		write: func(ev Event) error {
+			return cw.Write([]string{
+				ev.OccurredAt.UTC().Format("2006-01-02T15:04:05.999999Z07:00"),
+				ev.EventType, ev.TenantID, ev.ActionID, ev.ActorID, ev.SubjectID,
+				ev.AgentID, ev.TraceID, ev.Tool, ev.State, ev.Decision, ev.Reason,
+				strings.Join(ev.MatchedRules, ","), ev.TokenID, ev.TokenHash,
+				ev.PolicyVersion, ev.ActionHash, ev.FactHash, ev.EventHash,
+			})
+		},
+		flush: func() error { cw.Flush(); return cw.Error() },
 	}
-	if err := cw.Write(header); err != nil {
-		return err
-	}
-	for _, ev := range events {
-		ev = sanitizeEventForExport(ev)
-		row := []string{
-			ev.OccurredAt.UTC().Format("2006-01-02T15:04:05.999999Z07:00"),
-			ev.EventType, ev.TenantID, ev.ActionID, ev.ActorID, ev.SubjectID,
-			ev.AgentID, ev.TraceID, ev.Tool, ev.State, ev.Decision, ev.Reason,
-			strings.Join(ev.MatchedRules, ","), ev.TokenID, ev.TokenHash,
-			ev.PolicyVersion, ev.ActionHash, ev.FactHash, ev.EventHash,
-		}
-		if err := cw.Write(row); err != nil {
-			return err
-		}
-	}
-	cw.Flush()
-	return cw.Error()
 }

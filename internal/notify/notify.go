@@ -5,14 +5,15 @@
 package notify
 
 import (
-	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ import (
 
 	"action-firewall/internal/audit"
 	"action-firewall/internal/redact"
+	"action-firewall/internal/webhook"
 )
 
 const (
@@ -28,9 +30,8 @@ const (
 )
 
 var (
-	ErrUnknownChannel  = errors.New("unknown notify channel")
-	ErrRedirectBlocked = errors.New("http redirects are disabled for notification webhooks")
-	validChannelID     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+	ErrUnknownChannel = errors.New("unknown notify channel")
+	validChannelID    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 )
 
 // ChannelConfig defines one server-configured outbound notification target.
@@ -136,6 +137,7 @@ type DispatcherConfig struct {
 	QueueSize    int
 	Timeout      time.Duration
 	Transport    http.RoundTripper // Optional custom transport for tests.
+	Now          func() time.Time  // Optional clock for signatures.
 }
 
 type queuedDelivery struct {
@@ -153,6 +155,7 @@ type Dispatcher struct {
 	shadowNotify bool
 	previewOnly  bool
 	client       *http.Client
+	now          func() time.Time
 
 	mu     sync.Mutex
 	closed bool
@@ -170,20 +173,17 @@ func NewDispatcher(cfg DispatcherConfig) *Dispatcher {
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	client := &http.Client{
-		Timeout:   timeout,
-		Transport: cfg.Transport,
-		// Strictly reject redirects to prevent SSRF bypasses.
-		CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
-			return ErrRedirectBlocked
-		},
+	now := cfg.Now
+	if now == nil {
+		now = time.Now
 	}
 	d := &Dispatcher{
 		registry:     cfg.Registry,
 		audit:        cfg.Audit,
 		consoleBase:  strings.TrimRight(strings.TrimSpace(cfg.ConsoleBase), "/"),
 		shadowNotify: cfg.ShadowNotify,
-		client:       client,
+		client:       &http.Client{Timeout: timeout, Transport: cfg.Transport}, // webhook.Post refuses redirects
+		now:          now,
 		queue:        make(chan queuedDelivery, qSize),
 	}
 	d.wg.Add(1)
@@ -201,6 +201,13 @@ func (d *Dispatcher) ValidateChannels(ids []string) error {
 	}
 	return d.registry.ValidateChannels(ids)
 }
+
+// PreviewOnly reports whether the dispatcher only checks channel ids and never
+// sends anything.
+func (d *Dispatcher) PreviewOnly() bool { return d != nil && d.previewOnly }
+
+// ShadowNotify reports whether messages about shadow decisions are sent.
+func (d *Dispatcher) ShadowNotify() bool { return d != nil && d.shadowNotify }
 
 // Dispatch enqueues a redacted informational notification for each logical
 // channel. Failures never block or fail the main action state machine.
@@ -290,67 +297,113 @@ func (d *Dispatcher) worker() {
 }
 
 func (d *Dispatcher) deliver(item queuedDelivery) {
-	body, headers, err := FormatPayload(item.cfg, item.msg)
-	if err != nil {
-		d.recordAudit(item.msg, "notification.failed", "format_failed", map[string]any{
-			"channel_id":   item.channelID,
-			"channel_type": item.cfg.Type,
-			"status":       "format_failed",
-		})
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), d.client.Timeout)
-	defer cancel()
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, item.cfg.URL, bytes.NewReader(body))
-	if err != nil {
-		d.recordAudit(item.msg, "notification.failed", "request_build_failed", map[string]any{
-			"channel_id":   item.channelID,
-			"channel_type": item.cfg.Type,
-			"status":       "request_build_failed",
-		})
-		return
-	}
-	req.Header.Set("Content-Type", "application/json; charset=utf-8")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-
-	resp, err := d.client.Do(req)
-	if err != nil {
-		status := "request_failed"
-		if errors.Is(err, ErrRedirectBlocked) {
-			status = "redirect_blocked"
-		} else if errors.Is(err, context.DeadlineExceeded) {
-			status = "timeout"
+	defer func() {
+		if p := recover(); p != nil {
+			logPanic(item.msg, p)
 		}
-		// Never write err.Error() into audit because net/http embeds the full webhook URL.
-		d.recordAudit(item.msg, "notification.failed", status, map[string]any{
-			"channel_id":   item.channelID,
-			"channel_type": item.cfg.Type,
-			"status":       status,
-		})
-		return
-	}
-	defer resp.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-
-	if resp.StatusCode/100 != 2 {
-		status := fmt.Sprintf("http_status_%d", resp.StatusCode)
-		d.recordAudit(item.msg, "notification.failed", status, map[string]any{
-			"channel_id":   item.channelID,
-			"channel_type": item.cfg.Type,
-			"status":       status,
-			"http_status":  resp.StatusCode,
-		})
-		return
-	}
-	d.recordAudit(item.msg, "notification.sent", "", map[string]any{
+	}()
+	status, err := d.send(context.Background(), "", item.cfg, item.msg)
+	details := map[string]any{
 		"channel_id":   item.channelID,
 		"channel_type": item.cfg.Type,
 		"status":       "sent",
-		"http_status":  resp.StatusCode,
-	})
+	}
+	if status != 0 {
+		details["http_status"] = status
+	}
+	if err != nil {
+		// Reasons are safe codes. The error of net/http would contain the full webhook URL.
+		details["status"] = err.Reason
+		d.recordAudit(item.msg, "notification.failed", err.Reason, details)
+		return
+	}
+	d.recordAudit(item.msg, "notification.sent", "", details)
+}
+
+// Send delivers one notification now and reports the result, so that an outbox
+// can repeat it: see webhook.IsPermanent. It does not write an audit event.
+// Receivers can recognize a repetition by the event id. A shadow notification
+// that is switched off is a permanent error; a preview dispatcher sends nothing
+// and succeeds.
+func (d *Dispatcher) Send(ctx context.Context, eventID, channelID string, base Message) error {
+	if d != nil && d.previewOnly {
+		return nil
+	}
+	if d == nil {
+		return &webhook.Error{Reason: "unknown_channel", Permanent: true}
+	}
+	if base.ShadowMode && !d.shadowNotify {
+		return &webhook.Error{Reason: "shadow_notify_suppressed", Permanent: true}
+	}
+	cfg, ok := d.registry.lookup(channelID)
+	if !ok {
+		return &webhook.Error{Reason: "unknown_channel", Permanent: true}
+	}
+	msg := sanitizeMessage(base, d.consoleBase)
+	msg.ChannelID = channelID
+	if _, err := d.send(ctx, eventID, cfg, msg); err != nil {
+		return err
+	}
+	return nil
+}
+
+// send expects a sanitized message.
+func (d *Dispatcher) send(ctx context.Context, eventID string, cfg ChannelConfig, msg Message) (status int, failed *webhook.Error) {
+	defer func() {
+		if p := recover(); p != nil {
+			logPanic(msg, p)
+			failed = &webhook.Error{Reason: "panic"}
+		}
+	}()
+	body, extra, err := formatPayload(cfg, msg, d.now())
+	if err != nil {
+		return 0, &webhook.Error{Reason: "format_failed", Permanent: true}
+	}
+	header := http.Header{}
+	header.Set("Content-Type", "application/json; charset=utf-8")
+	for k, v := range extra {
+		header.Set(k, v)
+	}
+	if eventID != "" {
+		header.Set(webhook.HeaderEventID, eventID)
+	}
+	ctx, cancel := context.WithTimeout(ctx, d.client.Timeout)
+	defer cancel()
+	status, answer, err := webhook.Post(ctx, d.client, cfg.URL, header, body)
+	if err != nil {
+		if !errors.As(err, &failed) {
+			failed = &webhook.Error{Reason: "request_failed"}
+		}
+		return status, failed
+	}
+	if code := platformCode(cfg.Type, answer); code != 0 {
+		return status, &webhook.Error{Reason: fmt.Sprintf("platform_code_%d", code), Status: status}
+	}
+	return status, nil
+}
+
+// platformCode reads the result of platforms that answer HTTP 200 even when they
+// refused a message, for example because of a rate limit.
+func platformCode(channelType string, answer []byte) int64 {
+	var result struct {
+		Code    int64 `json:"code"`    // feishu
+		ErrCode int64 `json:"errcode"` // dingtalk, wecom
+	}
+	if json.Unmarshal(answer, &result) != nil {
+		return 0
+	}
+	switch channelType {
+	case "feishu":
+		return result.Code
+	case "dingtalk", "wecom":
+		return result.ErrCode
+	}
+	return 0
+}
+
+func logPanic(msg Message, p any) {
+	slog.Error("action-firewall notification panicked", "tenant_id", msg.TenantID, "action_id", msg.ActionID,
+		"panic", redact.Text(fmt.Sprint(p)), "stack", string(debug.Stack()))
 }
 
 func (d *Dispatcher) recordAudit(msg Message, eventType, reason string, details map[string]any) {

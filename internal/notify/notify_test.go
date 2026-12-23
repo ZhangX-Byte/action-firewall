@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"action-firewall/internal/audit"
 )
@@ -219,5 +220,18 @@ func TestDispatcherShadowModeSuppressesByDefaultAndPrefixesWhenOptedIn(t *testin
 	body, _ := receivedBody.Load().(string)
 	if !strings.Contains(body, "[SHADOW MODE]") {
 		t.Fatalf("expected [SHADOW MODE] prefix in shadow notification, got: %s", body)
+	}
+}
+
+// A cut in the middle of a character would show garbage in the chat.
+func TestLongTextsAreCutBetweenCharacters(t *testing.T) {
+	for pad := range 3 {
+		got := truncate(strings.Repeat("a", pad)+strings.Repeat("退款", 60), 240)
+		if !utf8.ValidString(got) || !strings.HasSuffix(got, "款...") && !strings.HasSuffix(got, "退...") || len(got) > 243 || len(got) < 240 {
+			t.Errorf("pad %d: %q", pad, got)
+		}
+	}
+	if got := truncate("short", 5); got != "short" {
+		t.Errorf("got %q", got)
 	}
 }

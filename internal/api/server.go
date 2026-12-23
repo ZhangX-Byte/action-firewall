@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,12 +26,12 @@ import (
 	"action-firewall/internal/identity"
 	afmcp "action-firewall/internal/mcp"
 	"action-firewall/internal/policy"
+	"action-firewall/internal/ports"
 	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
 )
 
-const Version = "0.3.2"
+const Version = "0.4.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -72,8 +73,6 @@ type Options struct {
 	Service       *firewall.Service
 	CallerAuth    identity.Authenticator
 	ApproverAuth  identity.ApproverAuthenticator
-	AuditPath     string
-	ReadAudit     func(audit.Query) ([]audit.Event, int, error) // optional in-memory JSONL reader
 	Version       string
 	StorageMode   string // "mysql" (default) or "memory"
 	DemoMode      bool
@@ -101,17 +100,9 @@ func New(opts Options) (*Server, error) {
 	if opts.ApproverAuth == nil {
 		return nil, errors.New("approver authenticator is required")
 	}
-	if opts.ReadAudit == nil {
-		path := opts.AuditPath
-		opts.ReadAudit = func(q audit.Query) ([]audit.Event, int, error) {
-			return audit.ReadFileEvents(path, q)
-		}
-	}
 	s := &Server{opts: opts, mux: http.NewServeMux()}
 
-	// Health & readiness probes
-	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
-	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
+	s.mountProbes()
 
 	// Only the native HTTP server exposes the streaming MCP transport.
 	if runtime.GOOS != "js" {
@@ -126,14 +117,18 @@ func New(opts Options) (*Server, error) {
 		s.mux.Handle("/mcp", mcpHandler)
 	}
 
-	// Generic REST action submit endpoint
-	s.mux.HandleFunc("POST /v1/actions/submit", s.handleSubmit)
+	// Generic REST endpoints of callers
+	s.mux.Handle("POST /v1/actions/submit", s.requireCaller(s.handleSubmit))
+	s.mux.Handle("POST /v2/actions", s.requireCaller(s.handleCreateAction))
+	s.mux.Handle("GET /v2/actions/{action_id}", s.requireCaller(s.handleActionStatus))
+	s.mux.Handle("POST /v2/actions/{action_id}/cancel", s.requireCaller(s.handleCancelAction))
 
 	// Authenticated console & approval APIs (/api/v1/*)
 	s.mux.Handle("GET /api/v1/meta", s.requireApprover(s.handleMeta))
 	s.mux.Handle("GET /api/v1/stats", s.requireApprover(s.handleStats))
 	s.mux.Handle("GET /api/v1/intents", s.requireApprover(s.handleListIntents))
 	s.mux.Handle("GET /api/v1/intents/{action_id}", s.requireApprover(s.handleGetIntent))
+	s.mux.Handle("GET /api/v1/intents/{action_id}/timeline", s.requireApprover(s.handleTimeline))
 	s.mux.Handle("POST /api/v1/intents/{action_id}/approve", s.requireApprover(s.handleApprove))
 	s.mux.Handle("POST /api/v1/intents/{action_id}/reject", s.requireApprover(s.handleReject))
 	s.mux.Handle("POST /api/v1/intents/{action_id}/release-quarantine", s.requireApprover(s.handleReleaseQuarantine))
@@ -173,6 +168,21 @@ func New(opts Options) (*Server, error) {
 	return s, nil
 }
 
+// NewProbes serves nothing but the probes, for a process without an API.
+func NewProbes(opts Options) (http.Handler, error) {
+	if opts.Service == nil {
+		return nil, errors.New("firewall service is required")
+	}
+	s := &Server{opts: opts, mux: http.NewServeMux()}
+	s.mountProbes()
+	return s.mux, nil
+}
+
+func (s *Server) mountProbes() {
+	s.mux.HandleFunc("GET /healthz", s.handleHealthz)
+	s.mux.HandleFunc("GET /readyz", s.handleReadyz)
+}
+
 func (s *Server) Handler() http.Handler {
 	return s.corsMiddleware(s.mux)
 }
@@ -188,7 +198,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 		}
 		if origin := s.opts.AllowedOrigin; origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, X-API-Key, Content-Type, Mcp-Session-Id")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, X-API-Key, Content-Type, Mcp-Session-Id, Prefer")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 			if r.Method == http.MethodOptions {
 				w.WriteHeader(http.StatusNoContent)
@@ -213,6 +223,9 @@ func (s *Server) version() string {
 	return Version
 }
 
+// readinessTimeout is less than what probes usually wait.
+const readinessTimeout = 2 * time.Second
+
 func (s *Server) handleHealthz(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "version": s.version()})
 }
@@ -223,7 +236,9 @@ func (s *Server) handleReadyz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.opts.Readiness != nil {
-		if err := s.opts.Readiness(r.Context()); err != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), readinessTimeout)
+		defer cancel()
+		if err := s.opts.Readiness(ctx); err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "not_ready", "error": "database_unavailable"})
 			return
 		}
@@ -255,6 +270,7 @@ type restSubmitResponse struct {
 	Executed               bool            `json:"executed"`
 	ExecutionResult        json.RawMessage `json:"execution_result,omitempty"`
 	AuditError             string          `json:"audit_error,omitempty"`
+	Replayed               bool            `json:"replayed"`
 }
 
 // policyHitView keeps the REST shape stable and explicit for console clients.
@@ -280,38 +296,12 @@ func policyHitViews(hits []policy.Hit) []policyHitView {
 	return out
 }
 
-func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
-	cred := bearerOrAPIKey(r)
-	if cred == "" {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="action-firewall"`)
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request, binding identity.Binding) {
+	action, ok := decodeAction(w, r, binding)
+	if !ok {
 		return
 	}
-	binding, err := s.opts.CallerAuth.Authenticate(r.Context(), cred)
-	if err != nil {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="action-firewall"`)
-		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
-		return
-	}
-
-	// Strictly decode ONLY UntrustedAction; any spoofed trusted_context /
-	// tenant_id / actor / nonce / idempotency_key field is rejected.
-	var action envelope.UntrustedAction
-	if err := decodeStrictJSON(r.Body, 64<<10, &action); err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]any{
-			"error":    "invalid_action_body",
-			"detail":   "body must contain only UntrustedAction fields (tool, target, arguments, evidence_refs, intent_summary)",
-			"actor_id": binding.Actor.ID,
-		})
-		return
-	}
-	if binding.TraceID == "" {
-		binding.TraceID = firewall.NewTraceID()
-	}
-	sub, err := s.opts.Service.Submit(r.Context(), firewall.SubmitRequest{
-		Binding: binding,
-		Action:  action,
-	})
+	sub, err := s.opts.Service.Submit(r.Context(), firewall.SubmitRequest{Binding: binding, Action: action})
 	if err != nil {
 		writeSubmitError(w, r, binding.TraceID, err)
 		return
@@ -325,7 +315,7 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		Decision:               string(sub.Evaluation.Decision),
 		Reason:                 redact.Text(sub.Evaluation.Reason),
 		FailureClass:           redact.Text(sub.Intent.FailureClass),
-		FailureReason:          redact.Text(sub.Intent.FailureReason),
+		FailureReason:          sub.PublicFailureReason(),
 		PolicyVersion:          sub.Evaluation.PolicyVersion,
 		MatchedRules:           sub.Evaluation.Matched,
 		Hits:                   policyHitViews(sub.Evaluation.Hits),
@@ -337,13 +327,17 @@ func (s *Server) handleSubmit(w http.ResponseWriter, r *http.Request) {
 		Executed:               sub.Executed,
 		ExecutionResult:        redact.JSON(sub.ExecutionResult),
 		AuditError:             redact.Text(sub.AuditError),
+		Replayed:               sub.Replayed,
+	}
+	status := http.StatusOK
+	if sub.Running() {
+		status = http.StatusAccepted
 	}
 	if sub.Intent.State == staging.PendingApproval {
 		resp.ExpiresAt = sub.Intent.ExpiresAt.UTC().Format(time.RFC3339)
-		writeJSON(w, http.StatusAccepted, resp)
-		return
+		status = http.StatusAccepted
 	}
-	writeJSON(w, http.StatusOK, resp)
+	writeJSON(w, status, resp)
 }
 
 // ---------------------------------------------------------------------------
@@ -462,6 +456,11 @@ type intentSummary struct {
 	QuarantineReviewedBy     string          `json:"quarantine_reviewed_by,omitempty"`
 	QuarantineReviewReason   string          `json:"quarantine_review_reason,omitempty"`
 	QuarantineReviewedAt     *time.Time      `json:"quarantine_reviewed_at,omitempty"`
+	ApprovalRound            uint32          `json:"approval_round"`
+	ClaimCount               uint32          `json:"claim_count"`
+	ReconcileCount           uint32          `json:"reconcile_count"`
+	NextRunAt                *time.Time      `json:"next_run_at,omitempty"`
+	LeaseUntil               *time.Time      `json:"lease_until,omitempty"`
 	Version                  uint64          `json:"version"`
 	CreatedAt                time.Time       `json:"created_at"`
 	UpdatedAt                time.Time       `json:"updated_at"`
@@ -471,6 +470,7 @@ type intentSummary struct {
 
 type grantView struct {
 	RouteID       string    `json:"route_id"`
+	Round         uint32    `json:"round"`
 	ActionHash    string    `json:"action_hash"`
 	PolicyVersion string    `json:"policy_version"`
 	ApprovedBy    string    `json:"approved_by"`
@@ -478,6 +478,21 @@ type grantView struct {
 	TokenHash     string    `json:"token_hash,omitempty"`
 	ApprovedAt    time.Time `json:"approved_at"`
 	ExpiresAt     time.Time `json:"expires_at"`
+}
+
+type attemptView struct {
+	AttemptID           string          `json:"attempt_id"`
+	WorkerID            string          `json:"worker_id"`
+	CreatedAt           time.Time       `json:"created_at"`
+	SentAt              *time.Time      `json:"sent_at,omitempty"`
+	CredentialExpiresAt time.Time       `json:"credential_expires_at"`
+	FinishedAt          *time.Time      `json:"finished_at,omitempty"`
+	Outcome             string          `json:"outcome,omitempty"`
+	OutcomeDetail       json.RawMessage `json:"outcome_detail,omitempty"`
+	Late                bool            `json:"late"`
+	QueryCount          uint32          `json:"query_count"`
+	LastQueryAt         *time.Time      `json:"last_query_at,omitempty"`
+	LastQueryResult     string          `json:"last_query_result,omitempty"`
 }
 
 func toIntentSummary(it staging.Intent, includePayload bool) intentSummary {
@@ -506,6 +521,11 @@ func toIntentSummary(it staging.Intent, includePayload bool) intentSummary {
 		QuarantineReviewedBy:     it.QuarantineReviewedBy,
 		QuarantineReviewReason:   it.QuarantineReviewReason,
 		QuarantineReviewedAt:     it.QuarantineReviewedAt,
+		ApprovalRound:            max(it.ApprovalRound, 1),
+		ClaimCount:               it.ClaimCount,
+		ReconcileCount:           it.ReconcileCount,
+		NextRunAt:                it.NextRunAt,
+		LeaseUntil:               it.LeaseUntil,
 		Version:                  it.Version,
 		CreatedAt:                it.CreatedAt,
 		UpdatedAt:                it.UpdatedAt,
@@ -534,7 +554,7 @@ func (s *Server) handleListIntents(w http.ResponseWriter, r *http.Request, appro
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
-	items, total, err := s.opts.Service.Store().ListIntents(r.Context(), mysql.ListIntentsFilter{
+	items, total, err := s.opts.Service.Store().ListIntents(r.Context(), ports.ListIntentsFilter{
 		TenantID: approver.TenantID,
 		State:    staging.State(strings.TrimSpace(q.Get("state"))),
 		ToolName: strings.TrimSpace(q.Get("tool_name")),
@@ -565,18 +585,68 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 		writeStoreError(w, r, err)
 		return
 	}
+	attempts, err := s.opts.Service.Store().ListAttempts(r.Context(), approver.TenantID, actionID)
+	if err != nil {
+		writeStoreError(w, r, err)
+		return
+	}
 	gv := make([]grantView, 0, len(grants))
 	for _, g := range grants {
 		gv = append(gv, grantView{
-			RouteID: g.RouteID, ActionHash: g.ActionHash, PolicyVersion: g.PolicyVersion,
+			RouteID: g.RouteID, Round: max(g.Round, 1), ActionHash: g.ActionHash, PolicyVersion: g.PolicyVersion,
 			ApprovedBy: g.ApprovedBy, TokenID: g.TokenID, TokenHash: g.TokenHash,
 			ApprovedAt: g.ApprovedAt, ExpiresAt: g.ExpiresAt,
+		})
+	}
+	av := make([]attemptView, 0, len(attempts))
+	for _, a := range attempts {
+		av = append(av, attemptView{
+			AttemptID: a.AttemptID, WorkerID: a.WorkerID, CreatedAt: a.CreatedAt, SentAt: a.SentAt, CredentialExpiresAt: a.CredentialExpiresAt,
+			FinishedAt: a.FinishedAt, Outcome: string(a.Outcome), OutcomeDetail: redact.JSON(a.OutcomeDetail), Late: a.Late,
+			QueryCount: a.QueryCount, LastQueryAt: a.LastQueryAt, LastQueryResult: a.LastQueryResult,
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"intent":          toIntentSummary(it, true),
 		"approval_grants": gv,
+		"attempts":        av,
+		"manual_actions":  manualActions(approver, it, s.opts.Service.OpenReviews(it, grants, attempts, approver.ApproverID)),
 	})
+}
+
+// manualActions names what the approver may do now. It is a hint for the console;
+// every endpoint checks again. "resolve_not_applied" is resolve-unknown with the
+// outcome NOT_APPLIED, "close_quarantine" is release-quarantine with mode reject.
+func manualActions(approver identity.ApproverIdentity, it staging.Intent, open firewall.Reviews) []string {
+	out := []string{}
+	for _, action := range []struct {
+		name string
+		may  bool
+	}{
+		{"approve", slices.ContainsFunc(open.Approve, approver.CanApproveRoute)},
+		{"reject", open.Reject && canReject(approver, it)},
+		{"release_quarantine", open.Release && canReviewQuarantine(approver)},
+		{"close_quarantine", open.Close && canReviewQuarantine(approver)},
+		{"resolve_unknown", open.Resolve && canResolveUnknown(approver)},
+		{"resolve_not_applied", open.ResolveNotApplied && canResolveUnknown(approver)},
+	} {
+		if action.may {
+			out = append(out, action.name)
+		}
+	}
+	return out
+}
+
+func canReject(approver identity.ApproverIdentity, it staging.Intent) bool {
+	return approver.CanManage || approver.CanApproveRoute("*") || slices.ContainsFunc(it.RequiredRoutes, approver.CanApproveRoute)
+}
+
+func canReviewQuarantine(approver identity.ApproverIdentity) bool {
+	return approver.CanManage || approver.CanApproveRoute("quarantine") || approver.CanApproveRoute("*")
+}
+
+func canResolveUnknown(approver identity.ApproverIdentity) bool {
+	return approver.CanManage || approver.CanApproveRoute("*")
 }
 
 func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
@@ -585,6 +655,8 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 		RouteID string `json:"route_id"`
 		Comment string `json:"comment,omitempty"`
 		Token   string `json:"token,omitempty"`
+		// The approval_round that the approver was shown.
+		ExpectedRound *uint32 `json:"expected_round,omitempty"`
 	}
 	if err := decodeStrictJSON(r.Body, 16<<10, &body); err != nil || body.RouteID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "route_id is required"})
@@ -627,9 +699,10 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 		ActionID:   actionID,
 		ApprovedBy: approver.ApproverID,
 		Token:      token,
+		SeenRound:  body.ExpectedRound,
 	})
 	if err != nil {
-		writeStoreError(w, r, err)
+		writeReviewError(w, r, sub, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -659,21 +732,12 @@ func (s *Server) handleReject(w http.ResponseWriter, r *http.Request, approver i
 		writeStoreError(w, r, err)
 		return
 	}
-	if !approver.CanManage && !approver.CanApproveRoute("*") {
-		authorized := false
-		for _, rt := range current.RequiredRoutes {
-			if approver.CanApproveRoute(rt) {
-				authorized = true
-				break
-			}
-		}
-		if !authorized {
-			writeJSON(w, http.StatusForbidden, map[string]any{
-				"error":  "forbidden",
-				"detail": "approver is not authorized to reject this intent's required routes",
-			})
-			return
-		}
+	if !canReject(approver, current) {
+		writeJSON(w, http.StatusForbidden, map[string]any{
+			"error":  "forbidden",
+			"detail": "approver is not authorized to reject this intent's required routes",
+		})
+		return
 	}
 	it, err := s.opts.Service.Reject(r.Context(), approver.TenantID, actionID, approver.ApproverID, redact.Text(strings.TrimSpace(body.Reason)))
 	if err != nil {
@@ -688,26 +752,21 @@ func (s *Server) handleReleaseQuarantine(w http.ResponseWriter, r *http.Request,
 	var body struct {
 		Mode   string `json:"mode"` // "recheck" | "reject"
 		Reason string `json:"reason"`
+		// The version of the action that the reviewer was shown.
+		ExpectedVersion *uint64 `json:"expected_version,omitempty"`
 	}
 	if err := decodeStrictJSON(r.Body, 16<<10, &body); err != nil || strings.TrimSpace(body.Reason) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "mode and reason are required"})
 		return
 	}
-	if !approver.CanManage && !approver.CanApproveRoute("quarantine") && !approver.CanApproveRoute("*") {
+	if !canReviewQuarantine(approver) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "approver is not authorized to review quarantined intents"})
 		return
 	}
-	sub, err := s.opts.Service.ReleaseQuarantine(r.Context(), approver.TenantID, actionID, body.Mode, approver.ApproverID, redact.Text(body.Reason))
+	sub, err := s.opts.Service.ReleaseQuarantine(r.Context(), firewall.QuarantineReview{TenantID: approver.TenantID, ActionID: actionID,
+		Mode: body.Mode, ReviewedBy: approver.ApproverID, Reason: body.Reason, SeenVersion: body.ExpectedVersion})
 	if err != nil {
-		if errors.Is(err, firewall.ErrRecheckFailed) {
-			// Fallback quarantined on recheck error — return 502 with safe message.
-			writeJSON(w, http.StatusBadGateway, map[string]any{
-				"error":  "recheck_failed",
-				"intent": toIntentSummary(sub.Intent, true),
-			})
-			return
-		}
-		writeStoreError(w, r, err)
+		writeReviewError(w, r, sub, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -725,7 +784,7 @@ func (s *Server) handleReleaseQuarantine(w http.ResponseWriter, r *http.Request,
 func (s *Server) handleResolveUnknown(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
 	actionID := r.PathValue("action_id")
 	var body struct {
-		Outcome     string `json:"outcome"`      // "SUCCEEDED" | "FAILED"
+		Outcome     string `json:"outcome"`      // "SUCCEEDED" | "FAILED" | "NOT_APPLIED"
 		Reason      string `json:"reason"`       // human reconciliation note
 		EvidenceRef string `json:"evidence_ref"` // required external query / receipt reference
 	}
@@ -734,7 +793,7 @@ func (s *Server) handleResolveUnknown(w http.ResponseWriter, r *http.Request, ap
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "outcome, reason, and evidence_ref are required"})
 		return
 	}
-	if !approver.CanManage && !approver.CanApproveRoute("*") {
+	if !canResolveUnknown(approver) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "approver is not authorized to resolve UNKNOWN intents"})
 		return
 	}
@@ -742,7 +801,7 @@ func (s *Server) handleResolveUnknown(w http.ResponseWriter, r *http.Request, ap
 		r.Context(),
 		approver.TenantID,
 		actionID,
-		staging.State(body.Outcome),
+		ports.Resolution(body.Outcome),
 		approver.ApproverID,
 		redact.Text(strings.TrimSpace(body.Reason)),
 		redact.Text(strings.TrimSpace(body.EvidenceRef)),
@@ -892,54 +951,7 @@ func (s *Server) pickRegistration(tool string) (firewall.ActionRegistration, boo
 }
 
 // ---------------------------------------------------------------------------
-// Audit search & export
-
-func (s *Server) handleAuditSearch(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
-	q := auditQueryFromRequest(r, approver.TenantID)
-	events, total, err := s.opts.ReadAudit(q)
-	if err != nil {
-		writeUnavailable(w, r, firewall.NewTraceID(), err)
-		return
-	}
-	sanitized := make([]audit.Event, 0, len(events))
-	for _, ev := range events {
-		ev.Reason = redact.Text(ev.Reason)
-		if ev.Details != nil {
-			if m, ok := redact.Value(ev.Details).(map[string]any); ok {
-				ev.Details = m
-			}
-		}
-		sanitized = append(sanitized, ev)
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"total": total, "events": sanitized})
-}
-
-func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
-	q := auditQueryFromRequest(r, approver.TenantID)
-	q.Limit = 1000
-	q.Offset = 0
-	events, _, err := s.opts.ReadAudit(q)
-	if err != nil {
-		writeUnavailable(w, r, firewall.NewTraceID(), err)
-		return
-	}
-	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
-	if format == "" {
-		format = "jsonl"
-	}
-	switch format {
-	case "jsonl":
-		w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="action-firewall-audit.jsonl"`)
-		_ = audit.WriteJSONL(w, events)
-	case "csv":
-		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-		w.Header().Set("Content-Disposition", `attachment; filename="action-firewall-audit.csv"`)
-		_ = audit.WriteCSV(w, events)
-	default:
-		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "format must be jsonl or csv"})
-	}
-}
+// Audit search & export, see history.go
 
 func auditQueryFromRequest(r *http.Request, tenantID string) audit.Query {
 	q := r.URL.Query()
@@ -1065,20 +1077,36 @@ func writeUnavailable(w http.ResponseWriter, r *http.Request, traceID string, er
 	writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "temporarily_unavailable", "trace_id": traceID})
 }
 
+// writeReviewError answers a review that permitted an action or was refused. If the
+// facts could not be checked again, the decision counts, but nothing was sent and the
+// action is in quarantine.
+func writeReviewError(w http.ResponseWriter, r *http.Request, sub firewall.Submission, err error) {
+	if errors.Is(err, firewall.ErrRecheckFailed) {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "recheck_failed", "intent": toIntentSummary(sub.Intent, true)})
+		return
+	}
+	writeStoreError(w, r, err)
+}
+
 func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, firewall.ErrSelfApprovalForbidden):
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "SELF_APPROVAL_FORBIDDEN"})
 	case errors.Is(err, firewall.ErrSelfReviewForbidden):
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "SELF_REVIEW_FORBIDDEN"})
-	case errors.Is(err, mysql.ErrNotFound):
+	case errors.Is(err, ports.ErrSameApprover):
+		writeJSON(w, http.StatusForbidden, map[string]any{"error": "SAME_APPROVER_FORBIDDEN"})
+	case errors.Is(err, ports.ErrCredentialLive):
+		// The request may still be applied. Asking again later helps.
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "execution_may_still_be_applied"})
+	case errors.Is(err, ports.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found"})
-	case errors.Is(err, mysql.ErrTokenReused):
+	case errors.Is(err, ports.ErrTokenReused):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "token_reused"})
-	case errors.Is(err, mysql.ErrExpired):
+	case errors.Is(err, ports.ErrExpired):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "intent_expired"})
-	case errors.Is(err, mysql.ErrConflict):
-		var ce *mysql.ConflictError
+	case errors.Is(err, ports.ErrConflict):
+		var ce *ports.ConflictError
 		payload := map[string]any{"error": "state_conflict"}
 		if errors.As(err, &ce) {
 			payload["current_state"] = ce.Current
@@ -1089,13 +1117,13 @@ func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "unknown_execution_not_retryable"})
 	case errors.Is(err, staging.ErrInvalidTransition):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_state_transition"})
-	case errors.Is(err, mysql.ErrInvalidRoute):
+	case errors.Is(err, ports.ErrInvalidRoute):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_approval_route"})
-	case errors.Is(err, mysql.ErrGrantMismatch):
+	case errors.Is(err, ports.ErrGrantMismatch):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "grant_mismatch"})
 	case errors.Is(err, staging.ErrInvalidToken):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_approval_token"})
-	case errors.Is(err, mysql.ErrInvalidInput):
+	case errors.Is(err, ports.ErrInvalidInput):
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid_input"})
 	default:
 		writeUnavailable(w, r, firewall.NewTraceID(), err)

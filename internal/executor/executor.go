@@ -16,8 +16,11 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/http/httptrace"
+	"runtime"
 	"runtime/debug"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"action-firewall/internal/envelope"
@@ -42,6 +45,12 @@ var (
 	// ErrVersionConflict wraps ErrRejected when downstream rejects an If-Match
 	// precondition with 409 Conflict.
 	ErrVersionConflict = fmt.Errorf("%w: version conflict", ErrRejected)
+	// ErrNotSent proves that nothing left this process. The intent fails as
+	// PRE_EXECUTION and may be submitted again. An executor that is not sure must
+	// not return it.
+	ErrNotSent = errors.New("action was not sent")
+	// ErrUnreachable wraps ErrNotSent when no connection could be established.
+	ErrUnreachable = fmt.Errorf("%w: downstream unreachable", ErrNotSent)
 )
 
 // responseError carries a redacted downstream JSON payload alongside a
@@ -78,12 +87,31 @@ type Outcome struct {
 	Result        json.RawMessage
 }
 
+// Sent is false only if it is certain that nothing left this process.
+func (o Outcome) Sent() bool {
+	return o.State != staging.Failed || o.FailureClass != staging.FailurePreExecution
+}
+
+// Definite reports whether the downstream itself said that the action succeeded
+// or was refused. Such a result is evidence even when it arrives late.
+func (o Outcome) Definite() bool {
+	return o.State == staging.Succeeded || (o.State == staging.Failed && o.FailureClass == staging.FailureDownstreamRejected)
+}
+
+func notSent(reason string) Outcome {
+	return Outcome{State: staging.Failed, FailureClass: staging.FailurePreExecution, FailureReason: reason}
+}
+
 // Run executes and classifies the outcome. Timeouts, async 202/pending, and
 // ambiguous 2xx bodies become UNKNOWN (never auto-retried); definite refusals
-// (HTTP 4xx, 409, or business failure JSON) become FAILED/DOWNSTREAM_REJECTED.
+// (HTTP 4xx, 409, or business failure JSON) become FAILED/DOWNSTREAM_REJECTED;
+// only proof that nothing was sent becomes FAILED/PRE_EXECUTION.
 func Run(ctx context.Context, ex Executor, req Request) Outcome {
 	if ex == nil {
-		return Outcome{State: staging.Failed, FailureClass: staging.FailurePreExecution, FailureReason: "EXECUTOR_UNAVAILABLE"}
+		return notSent("EXECUTOR_UNAVAILABLE")
+	}
+	if ctx.Err() != nil {
+		return notSent("EXECUTION_DEADLINE_PASSED")
 	}
 	result, err := execute(ctx, ex, req)
 	if err == nil {
@@ -91,6 +119,12 @@ func Run(ctx context.Context, ex Executor, req Request) Outcome {
 			result = json.RawMessage(`{}`)
 		}
 		return Outcome{State: staging.Succeeded, Result: redact.JSON(result)}
+	}
+	if errors.Is(err, ErrNotSent) && !errors.Is(err, ErrUnknownResult) {
+		if errors.Is(err, ErrUnreachable) {
+			return notSent("DOWNSTREAM_UNREACHABLE")
+		}
+		return notSent("REQUEST_NOT_SENT")
 	}
 	var resErr *responseError
 	var errBody json.RawMessage
@@ -140,6 +174,12 @@ func uncertain(err error) bool {
 
 // HTTPExecutor calls a customer-registered downstream endpoint with the
 // normalized action, an Idempotency-Key header and the scoped credential.
+//
+// Every call opens a new connection: one that was kept alive and died meanwhile
+// would make the result needlessly unknown. For this the transport is copied, so
+// limits it counts across calls, such as MaxConnsPerHost, have no effect. A
+// Transport of another type than *http.Transport is used as it is, and a failed
+// dial of it cannot be told from a lost answer.
 type HTTPExecutor struct {
 	Endpoint string
 	Client   *http.Client
@@ -166,11 +206,16 @@ func (h HTTPExecutor) Execute(ctx context.Context, r Request) (json.RawMessage, 
 		Target: r.Envelope.Action.Target, Arguments: r.Envelope.Action.Arguments, ActorID: r.Envelope.TrustedContext.Actor.ID,
 	})
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrRejected, err)
+		return nil, fmt.Errorf("%w: %v", ErrNotSent, err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, h.Endpoint, bytes.NewReader(body))
+	client := h.client(ctx)
+	conn := &connTrace{opaque: true}
+	if _, ok := client.Transport.(*http.Transport); ok && runtime.GOOS != "js" { // there, fetch replaces the transport
+		conn.opaque = false
+	}
+	req, err := http.NewRequestWithContext(conn.attach(ctx), http.MethodPost, h.Endpoint, bytes.NewReader(body))
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrRejected, err)
+		return nil, fmt.Errorf("%w: %v", ErrNotSent, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Idempotency-Key", r.IdempotencyKey)
@@ -183,25 +228,12 @@ func (h HTTPExecutor) Execute(ctx context.Context, r Request) (json.RawMessage, 
 	// already have acted, and only a person may decide to send it again.
 	req.GetBody = nil
 
-	var client http.Client
-	if h.Client != nil {
-		client = *h.Client
-	} else if _, bounded := ctx.Deadline(); !bounded {
-		client.Timeout = 10 * time.Second
-	}
-	// The endpoint was registered, a redirect target was not: following one could
-	// repeat the action elsewhere and show the credential to another host.
-	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrUnknownResult, err)
+		return nil, fmt.Errorf("%w: %v", conn.classify(), err)
 	}
 	defer res.Body.Close()
-	limit := h.MaxBytes
-	if limit <= 0 {
-		limit = 64 << 10
-	}
-	data, readErr := io.ReadAll(io.LimitReader(res.Body, limit))
+	data, readErr := io.ReadAll(io.LimitReader(res.Body, h.maxBytes()))
 	switch {
 	case res.StatusCode == http.StatusAccepted:
 		// HTTP 202 Accepted means the downstream accepted the request for async
@@ -230,6 +262,70 @@ func (h HTTPExecutor) Execute(ctx context.Context, r Request) (json.RawMessage, 
 		return nil, fmt.Errorf("%w: HTTP %d", ErrRejected, res.StatusCode)
 	default:
 		return nil, fmt.Errorf("%w: HTTP %d", ErrUnknownResult, res.StatusCode)
+	}
+}
+
+func (h HTTPExecutor) maxBytes() int64 {
+	if h.MaxBytes <= 0 {
+		return 64 << 10
+	}
+	return h.MaxBytes
+}
+
+// client returns a private client for one call.
+func (h HTTPExecutor) client(ctx context.Context) http.Client {
+	var client http.Client
+	if h.Client != nil {
+		client = *h.Client
+	}
+	if _, bounded := ctx.Deadline(); !bounded && client.Timeout <= 0 {
+		client.Timeout = 10 * time.Second
+	}
+	// The endpoint was registered, a redirect target was not: following one could
+	// repeat the action elsewhere and show the credential to another host.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if client.Transport == nil {
+		client.Transport = http.DefaultTransport
+	}
+	if t, ok := client.Transport.(*http.Transport); ok {
+		t = t.Clone()
+		t.DisableKeepAlives = true
+		client.Transport = t
+	}
+	return client
+}
+
+// connTrace follows one call on its way to a connection. The hooks may run in
+// other goroutines and even after the call.
+type connTrace struct {
+	asked, connected atomic.Bool
+	opaque           bool // the transport does not promise to call the hooks
+}
+
+func (c *connTrace) attach(ctx context.Context) context.Context {
+	connected := func() { c.connected.Store(true) }
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GetConn: func(string) { c.asked.Store(true) },
+		ConnectDone: func(_, _ string, err error) {
+			if err == nil {
+				connected()
+			}
+		},
+		TLSHandshakeStart: connected,
+		GotConn:           func(httptrace.GotConnInfo) { connected() },
+	})
+}
+
+// classify says what a call that failed without an answer means. From the moment
+// a connection exists, even one to a proxy, nobody knows how far the request got.
+func (c *connTrace) classify() error {
+	switch {
+	case c.opaque || c.connected.Load():
+		return ErrUnknownResult
+	case c.asked.Load():
+		return ErrUnreachable
+	default:
+		return ErrNotSent
 	}
 }
 
@@ -361,6 +457,12 @@ func hasBusinessFailure(obj map[string]any) bool {
 // ---------------------------------------------------------------------------
 // One-time execution credentials
 
+// Purposes of a credential.
+const (
+	PurposeExecute = "" // as in every credential before v0.4
+	PurposeQuery   = "query"
+)
+
 // CredentialScope binds a credential to exactly one action attempt.
 type CredentialScope struct {
 	TenantID   string             `json:"tenant_id"`
@@ -370,6 +472,7 @@ type CredentialScope struct {
 	Target     envelope.TargetRef `json:"target"`
 	ActionHash string             `json:"action_hash"`
 	ExpiresAt  time.Time          `json:"exp"`
+	Purpose    string             `json:"purpose,omitempty"`
 }
 
 var ErrInvalidCredential = errors.New("invalid execution credential")
@@ -378,25 +481,46 @@ func IssueCredential(secret []byte, scope CredentialScope) (string, error) {
 	if len(secret) < 32 {
 		return "", errors.New("credential HMAC key must have at least 32 bytes")
 	}
+	if scope.Purpose != PurposeExecute && scope.Purpose != PurposeQuery {
+		return "", fmt.Errorf("unknown credential purpose %q", scope.Purpose)
+	}
 	body, err := json.Marshal(scope)
 	if err != nil {
 		return "", err
 	}
 	payload := base64.RawURLEncoding.EncodeToString(body)
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write([]byte(payload))
-	return payload + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil)), nil
+	return payload + "." + credentialMAC(secret, scope.Purpose, payload), nil
 }
 
-// VerifyCredential is used by downstream services to check scope and TTL.
+// credentialMAC signs a query credential differently, so that downstreams which
+// do not know about purposes refuse it too.
+func credentialMAC(secret []byte, purpose, payload string) string {
+	mac := hmac.New(sha256.New, secret)
+	if purpose != PurposeExecute {
+		_, _ = mac.Write([]byte("action-firewall/credential/" + purpose + "\x00"))
+	}
+	_, _ = mac.Write([]byte(payload))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// VerifyCredential is used by downstream services to check scope and TTL before
+// they act. It never accepts a query credential.
 func VerifyCredential(secret []byte, credential string, now time.Time) (CredentialScope, error) {
+	return verifyCredential(secret, credential, PurposeExecute, now)
+}
+
+// VerifyQueryCredential is the counterpart for the query endpoint. It never
+// accepts a credential that authorizes an execution.
+func VerifyQueryCredential(secret []byte, credential string, now time.Time) (CredentialScope, error) {
+	return verifyCredential(secret, credential, PurposeQuery, now)
+}
+
+func verifyCredential(secret []byte, credential, purpose string, now time.Time) (CredentialScope, error) {
 	payload, signature, ok := strings.Cut(strings.TrimPrefix(credential, "Bearer "), ".")
 	if !ok || len(secret) < 32 {
 		return CredentialScope{}, ErrInvalidCredential
 	}
-	mac := hmac.New(sha256.New, secret)
-	_, _ = mac.Write([]byte(payload))
-	if !hmac.Equal([]byte(signature), []byte(base64.RawURLEncoding.EncodeToString(mac.Sum(nil)))) {
+	if !hmac.Equal([]byte(signature), []byte(credentialMAC(secret, purpose, payload))) {
 		return CredentialScope{}, ErrInvalidCredential
 	}
 	body, err := base64.RawURLEncoding.DecodeString(payload)
@@ -404,7 +528,7 @@ func VerifyCredential(secret []byte, credential string, now time.Time) (Credenti
 		return CredentialScope{}, ErrInvalidCredential
 	}
 	var scope CredentialScope
-	if err := json.Unmarshal(body, &scope); err != nil || !now.Before(scope.ExpiresAt) {
+	if err := json.Unmarshal(body, &scope); err != nil || scope.Purpose != purpose || !now.Before(scope.ExpiresAt) {
 		return CredentialScope{}, ErrInvalidCredential
 	}
 	return scope, nil

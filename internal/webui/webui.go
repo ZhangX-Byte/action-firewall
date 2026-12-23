@@ -16,7 +16,7 @@ var embedded embed.FS
 
 // Handler returns an http.Handler serving the embedded SPA with proper cache
 // headers and React Router fallback to index.html for client-side routes.
-// API/control paths (/api/, /v1/, /mcp, /healthz, /readyz) are never rewritten
+// API/control paths (/api/, /v1/, /v2/, /mcp, /healthz, /readyz) are never rewritten
 // to index.html.
 func Handler() (http.Handler, error) {
 	sub, err := fs.Sub(embedded, "dist")
@@ -66,5 +66,6 @@ func isReservedPrefix(p string) bool {
 	return p == "/mcp" || strings.HasPrefix(p, "/mcp/") ||
 		p == "/healthz" || p == "/readyz" ||
 		strings.HasPrefix(p, "/api/") || p == "/api" ||
-		strings.HasPrefix(p, "/v1/") || p == "/v1"
+		strings.HasPrefix(p, "/v1/") || p == "/v1" ||
+		strings.HasPrefix(p, "/v2/") || p == "/v2"
 }

@@ -14,6 +14,7 @@ import (
 	"action-firewall/internal/envelope"
 	"action-firewall/internal/firewall"
 	"action-firewall/internal/identity"
+	"action-firewall/internal/ports"
 	"action-firewall/internal/redact"
 	"action-firewall/internal/staging"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -83,6 +84,7 @@ type ToolOutput struct {
 	ShadowMode      bool           `json:"shadow_mode"`
 	Executed        bool           `json:"executed"`
 	ExecutionResult map[string]any `json:"execution_result,omitempty"`
+	Replayed        bool           `json:"replayed"`
 }
 
 // NewServer constructs an MCP server that exposes every action registered on
@@ -112,11 +114,9 @@ func NewServer(opts Options) (*mcp.Server, error) {
 		version = "0.1.0"
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, nil)
-	for _, def := range defs {
-		registerTool(server, opts.Service, def, func(ctx context.Context, req *mcp.CallToolRequest) (identity.Binding, error) {
-			return resolveBinding(ctx, req, opts)
-		})
-	}
+	registerTools(server, opts.Service, defs, func(ctx context.Context, req *mcp.CallToolRequest) (identity.Binding, error) {
+		return resolveBinding(ctx, req, opts)
+	})
 	return server, nil
 }
 
@@ -168,21 +168,19 @@ func NewStreamableHTTPHandler(opts HTTPOptions) (http.Handler, error) {
 			return nil
 		}
 		server := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, nil)
-		for _, def := range defs {
-			registerTool(server, opts.Service, def, func(ctx context.Context, _ *mcp.CallToolRequest) (identity.Binding, error) {
-				// Enforce request-scoped identity; reject any cross-principal
-				// session reuse in stateful HTTP mode and never consult a
-				// default binding.
-				if current, ok := requestIdentityFromContext(ctx); ok {
-					cb := current.Binding()
-					if cb.TenantID != pinned.TenantID || cb.Actor.ID != pinned.Actor.ID || cb.Actor.Type != pinned.Actor.Type {
-						return identity.Binding{}, identity.ErrUnauthenticated
-					}
-					return cb, nil
+		registerTools(server, opts.Service, defs, func(ctx context.Context, _ *mcp.CallToolRequest) (identity.Binding, error) {
+			// Enforce request-scoped identity; reject any cross-principal
+			// session reuse in stateful HTTP mode and never consult a
+			// default binding.
+			if current, ok := requestIdentityFromContext(ctx); ok {
+				cb := current.Binding()
+				if cb.TenantID != pinned.TenantID || cb.Actor.ID != pinned.Actor.ID || cb.Actor.Type != pinned.Actor.Type {
+					return identity.Binding{}, identity.ErrUnauthenticated
 				}
-				return pinned.Clone(), nil
-			})
-		}
+				return cb, nil
+			}
+			return pinned.Clone(), nil
+		})
 		return server
 	}
 
@@ -219,8 +217,46 @@ func authenticateHTTPRequest(r *http.Request, auth identity.Authenticator) (iden
 	return b.Clone(), nil
 }
 
-func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.ActionDefinition,
-	bind func(context.Context, *mcp.CallToolRequest) (identity.Binding, error)) {
+type binder func(context.Context, *mcp.CallToolRequest) (identity.Binding, error)
+
+func registerTools(server *mcp.Server, svc *firewall.Service, defs []envelope.ActionDefinition, bind binder) {
+	for _, def := range defs {
+		registerTool(server, svc, def, bind)
+	}
+	registerStatusTool(server, svc, bind)
+}
+
+type statusInput struct {
+	ActionID string `json:"action_id" jsonschema:"the action_id that the submission returned"`
+}
+
+// registerStatusTool lets an agent follow an action that was still running or
+// waiting for approval when it was submitted. It sees what GET /v2/actions/{id}
+// shows.
+func registerStatusTool(server *mcp.Server, svc *firewall.Service, bind binder) {
+	mcp.AddTool(server, &mcp.Tool{
+		Name: firewall.StatusToolName,
+		Description: "Returns the current state of an action you submitted earlier. Use it instead of submitting the action again. " +
+			"The state is final when terminal is true.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in statusInput) (*mcp.CallToolResult, firewall.ActionStatus, error) {
+		none := firewall.ActionStatus{}
+		binding, err := bind(ctx, req)
+		if err != nil {
+			return nil, none, toolError(map[string]string{"error": "unauthorized"})
+		}
+		sub, err := svc.Status(ctx, binding, in.ActionID)
+		if errors.Is(err, ports.ErrNotFound) {
+			return nil, none, toolError(map[string]string{"error": "not_found"})
+		}
+		if err != nil {
+			return nil, none, submitError(firewall.StatusToolName, firewall.NewTraceID(), err)
+		}
+		return nil, sub.Status(), nil
+	})
+}
+
+func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.ActionDefinition, bind binder) {
 	desc := def.Description
 	if desc == "" {
 		desc = fmt.Sprintf("Policy-controlled execution of %s (%s)", def.Tool.Name, def.TargetType)
@@ -260,6 +296,7 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 			Message:        sub.Message,
 			ShadowMode:     sub.ShadowMode,
 			Executed:       sub.Executed,
+			Replayed:       sub.Replayed,
 		}
 		if sub.Intent.State == staging.PendingApproval {
 			out.ExpiresAt = sub.Intent.ExpiresAt.UTC().Format(time.RFC3339)

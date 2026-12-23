@@ -125,7 +125,6 @@ policies:
 		Service:      svc,
 		CallerAuth:   callerAuth,
 		ApproverAuth: approverAuth,
-		AuditPath:    auditPath,
 		StorageMode:  "memory",
 	})
 	if err != nil {

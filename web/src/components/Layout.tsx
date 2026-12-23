@@ -67,7 +67,7 @@ export function Layout() {
                 {t.common.brand}
               </span>
               <span className="hidden md:inline whitespace-nowrap rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                v{meta?.version || '0.3.2'}
+                v{meta?.version || '0.4.0'}
               </span>
               {meta?.shadow_mode && (
                 <span
@@ -88,7 +88,7 @@ export function Layout() {
               )}
             </div>
 
-            <nav className="hidden xl:flex items-center gap-1 shrink-0">
+            <nav className="hidden min-[1420px]:flex items-center gap-1 shrink-0">
               {navItems.map(({ to, label, icon: Icon, end }) => (
                 <NavLink
                   key={to}
@@ -201,7 +201,7 @@ export function Layout() {
         </div>
 
         {/* Mobile & compact navigation */}
-        <nav className="flex xl:hidden items-center gap-1 overflow-x-auto border-t border-border px-3 py-1.5">
+        <nav className="flex min-[1420px]:hidden items-center gap-1 overflow-x-auto border-t border-border px-3 py-1.5">
           {navItems.map(({ to, label, icon: Icon, end }) => (
             <NavLink
               key={to}

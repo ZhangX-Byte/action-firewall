@@ -1,12 +1,13 @@
 {
   "name": "action-firewall-console",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "typecheck": "tsc --noEmit",
+    "test": "vite build --ssr test/execution.test.ts --outDir node_modules/.cache/test --logLevel warn && node node_modules/.cache/test/execution.test.js",
     "preview": "vite preview"
   },
   "dependencies": {

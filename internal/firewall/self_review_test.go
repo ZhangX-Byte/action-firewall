@@ -149,7 +149,7 @@ func TestRequesterCannotReleaseTheirOwnQuarantine(t *testing.T) {
 		t.Fatalf("state = %s, want QUARANTINED", sub.Intent.State)
 	}
 	for _, requester := range []string{"Alice_Dev", " alice_dev", "CAROL_OWNER"} {
-		_, err := svc.ReleaseQuarantine(t.Context(), "acme", sub.ActionID, "recheck", requester, "looks fine")
+		_, err := svc.ReleaseQuarantine(t.Context(), firewall.QuarantineReview{TenantID: "acme", ActionID: sub.ActionID, Mode: "recheck", ReviewedBy: requester, Reason: "looks fine"})
 		if err == nil || !strings.Contains(err.Error(), "SELF_REVIEW_FORBIDDEN") {
 			t.Fatalf("%q released their own quarantine: err=%v", requester, err)
 		}
@@ -158,7 +158,7 @@ func TestRequesterCannotReleaseTheirOwnQuarantine(t *testing.T) {
 	if err != nil || it.State != staging.Quarantined || it.Version != sub.Intent.Version || exec.calls != 0 {
 		t.Fatalf("refused release changed the intent: state=%s version=%d calls=%d err=%v", it.State, it.Version, exec.calls, err)
 	}
-	released, err := svc.ReleaseQuarantine(t.Context(), "acme", sub.ActionID, "recheck", "sec_reviewer", "checked")
+	released, err := svc.ReleaseQuarantine(t.Context(), firewall.QuarantineReview{TenantID: "acme", ActionID: sub.ActionID, Mode: "recheck", ReviewedBy: "sec_reviewer", Reason: "checked"})
 	if err != nil || released.Intent.State != staging.Succeeded || exec.calls != 1 {
 		t.Fatalf("independent reviewer could not release: state=%s err=%v", released.Intent.State, err)
 	}
@@ -167,7 +167,7 @@ func TestRequesterCannotReleaseTheirOwnQuarantine(t *testing.T) {
 func TestRequesterMayRejectTheirOwnQuarantinedAction(t *testing.T) {
 	svc, _, _, exec, _ := reviewService(t, quarantinePolicy, true)
 	sub := submitReviewed(t, svc, "db1")
-	rejected, err := svc.ReleaseQuarantine(t.Context(), "acme", sub.ActionID, "reject", "alice_dev", "my mistake")
+	rejected, err := svc.ReleaseQuarantine(t.Context(), firewall.QuarantineReview{TenantID: "acme", ActionID: sub.ActionID, Mode: "reject", ReviewedBy: "alice_dev", Reason: "my mistake"})
 	if err != nil || rejected.Intent.State != staging.Rejected || exec.calls != 0 {
 		t.Fatalf("requester could not withdraw: state=%s err=%v", rejected.Intent.State, err)
 	}

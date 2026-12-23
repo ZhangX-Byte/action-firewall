@@ -11,7 +11,10 @@ import (
 	"time"
 )
 
-const DefaultMaxResponseBytes = 256 << 10
+const (
+	DefaultMaxResponseBytes = 256 << 10
+	DefaultTimeout          = 5 * time.Second
+)
 
 // HTTPProvider calls a customer-owned POST /facts endpoint.
 type HTTPProvider struct {
@@ -37,10 +40,15 @@ func (p HTTPProvider) Fetch(ctx context.Context, q Query) (Snapshot, error) {
 	}
 	req.Header.Set("Authorization", "Bearer "+p.Token)
 	req.Header.Set("Content-Type", "application/json")
-	client := p.Client
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
+	client := http.Client{Timeout: DefaultTimeout}
+	if p.Client != nil {
+		client = *p.Client
+		if _, bounded := ctx.Deadline(); !bounded && client.Timeout <= 0 {
+			client.Timeout = DefaultTimeout
+		}
 	}
+	// Only the configured endpoint may see the token and say what is true.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
 	if err != nil {
 		return Snapshot{}, err

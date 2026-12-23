@@ -8,8 +8,10 @@ import type {
   IntentSummary,
   MetaResponse,
   ReplayReport,
+  ResolveOutcome,
   RuleSummary,
   StatsResponse,
+  TimelineResponse,
 } from './types';
 
 export class ApiError extends Error {
@@ -20,6 +22,12 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
     this.body = body;
+  }
+
+  // The machine-readable code of the server, such as "state_conflict".
+  get code(): string {
+    const { body } = this;
+    return body && typeof body === 'object' && 'error' in body ? String(body.error) : '';
   }
 }
 
@@ -100,11 +108,15 @@ export const api = {
   },
   getIntent: (token: string, actionId: string, signal?: AbortSignal) =>
     request<IntentDetailResponse>(`/api/v1/intents/${encodeURIComponent(actionId)}`, token, { signal }),
-  approve: (token: string, actionId: string, body: { route_id: string; comment?: string }) =>
+  timeline: (token: string, actionId: string, signal?: AbortSignal) =>
+    request<TimelineResponse>(`/api/v1/intents/${encodeURIComponent(actionId)}/timeline`, token, { signal }),
+  // Approvals and releases take the action as it was shown. If it is in another
+  // round or version by now, the server refuses them.
+  approve: (token: string, shown: IntentSummary, body: { route_id: string; comment?: string }) =>
     request<{ action_id: string; intent: IntentSummary; evaluation?: unknown; execution_result?: unknown; audit_error?: string }>(
-      `/api/v1/intents/${encodeURIComponent(actionId)}/approve`,
+      `/api/v1/intents/${encodeURIComponent(shown.action_id)}/approve`,
       token,
-      { method: 'POST', body: JSON.stringify(body) },
+      { method: 'POST', body: JSON.stringify({ ...body, expected_round: shown.approval_round }) },
     ),
   reject: (token: string, actionId: string, reason: string) =>
     request<{ intent: IntentSummary }>(
@@ -112,13 +124,13 @@ export const api = {
       token,
       { method: 'POST', body: JSON.stringify({ reason }) },
     ),
-  releaseQuarantine: (token: string, actionId: string, body: { mode: 'recheck' | 'reject'; reason: string }) =>
+  releaseQuarantine: (token: string, shown: IntentSummary, body: { mode: 'recheck' | 'reject'; reason: string }) =>
     request<{ action_id: string; intent: IntentSummary; evaluation?: unknown; execution_result?: unknown }>(
-      `/api/v1/intents/${encodeURIComponent(actionId)}/release-quarantine`,
+      `/api/v1/intents/${encodeURIComponent(shown.action_id)}/release-quarantine`,
       token,
-      { method: 'POST', body: JSON.stringify(body) },
+      { method: 'POST', body: JSON.stringify({ ...body, expected_version: shown.version }) },
     ),
-  resolveUnknown: (token: string, actionId: string, body: { outcome: 'SUCCEEDED' | 'FAILED'; reason: string; evidence_ref: string }) =>
+  resolveUnknown: (token: string, actionId: string, body: { outcome: ResolveOutcome; reason: string; evidence_ref: string }) =>
     request<{ intent: IntentSummary }>(
       `/api/v1/intents/${encodeURIComponent(actionId)}/resolve-unknown`,
       token,

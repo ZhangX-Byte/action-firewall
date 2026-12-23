@@ -25,10 +25,11 @@ type scenarioReport struct {
 		Request      struct{ Target struct{ ID string } }
 		Checked      *checkedFacts
 		Response     struct {
-			Status  string
-			ID      string   `json:"action_id"`
-			Failure string   `json:"failure_reason"`
-			Matches []string `json:"matched_rules"`
+			Status   string
+			ID       string   `json:"action_id"`
+			Failure  string   `json:"failure_reason"`
+			Matches  []string `json:"matched_rules"`
+			Replayed bool
 		}
 	}
 }
@@ -101,7 +102,7 @@ func TestDemoGuidedLedger(t *testing.T) {
 			t.Fatalf("unexpected %s in ledger", word)
 		}
 	}
-	if next := check("allow_refund", 1); next.Steps[0].Response.Status != "REJECTED" || order(next.After, "order_ok") != post {
+	if next := check("allow_refund", 1); !next.Steps[0].Response.Replayed || next.Steps[0].Response.ID != a.Steps[0].Response.ID || order(next.After, "order_ok") != post {
 		t.Fatal("duplicate changed ledger")
 	}
 	if bad := check("spoofed_identity_rejected", 1).Steps[0]; bad.Status != 400 || bad.Checked != nil {
@@ -171,7 +172,7 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	firstEng := firstTenants[demobackend.WorkspaceEngineering]
 	defer func() {
 		afterTenants := backend.ActiveTenants()
-		for _, table := range []string{"approval_grants", "action_intents", "idempotency_slots"} {
+		for _, table := range []string{"approval_grants", "execution_attempts", "audit_events", "outbox_events", "action_intents", "idempotency_slots"} {
 			if _, err := db.Exec("DELETE FROM "+table+" WHERE tenant_id IN (?, ?, ?, ?)",
 				firstCom, firstEng, afterTenants[demobackend.WorkspaceCommerce], afterTenants[demobackend.WorkspaceEngineering]); err != nil {
 				t.Error(err)
