@@ -103,7 +103,22 @@ export interface PolicyResult {
   cel_cost: number;
 }
 
+export type QueueView = 'actionable_by_me' | 'waiting_others' | 'quarantined' | 'unknown' | 'all';
+export type QueueCounts = Record<QueueView, number>;
+export interface ActionSummary {
+  tool: string; tool_version: string; description?: string; target_type: string;
+  loaded: boolean; rule_count: number; policy_version?: string;
+}
+export interface ActionInfo extends ActionSummary {
+  arguments: { required?: string[]; properties: Record<string, { type: string; minimum?: number; maximum?: number; enum?: string[]; max_length?: number }> };
+  facts: string[]; rules: RuleSummary[];
+  distinct_approvers: boolean; allow_self_approval?: boolean; approval_ttl?: string;
+}
+
 export interface IntentSummary {
+  request_id?: string;
+  agent_id?: string;
+  actor_type?: string;
   tenant_id: string;
   action_id: string;
   actor_id: string;
@@ -254,6 +269,7 @@ export interface Inspection {
 }
 
 export interface IntentDetailResponse {
+  notification_previews?: StepNotificationGroup[];
   intent: IntentSummary;
   approval_grants: GrantView[];
   // Empty unless the action waits for approval.

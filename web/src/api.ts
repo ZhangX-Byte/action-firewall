@@ -1,7 +1,7 @@
 import { isLive, liveRequest } from './live';
 import { present, type Grant } from './session';
 import type {
-  ActivePolicy,
+  ActivePolicy, ActionSummary, ActionInfo, QueueCounts, QueueView, DemoRole,
   DelegationView,
   DemoRun,
   Ledger,
@@ -116,6 +116,13 @@ export const api = {
     request<Grant>('/api/v1/sign-in/renew', '', { method: 'POST', body: JSON.stringify({ provider, refresh_token }) }),
   meta: (token: string) => request<MetaResponse>('/api/v1/meta', token),
   stats: (token: string) => request<StatsResponse>('/api/v1/stats', token),
+  queueCounts: (token: string, signal?: AbortSignal) => request<QueueCounts>('/api/v1/intents/counts', token, { signal }),
+  queue: (token: string, view: QueueView, q: string, tool_name: string, offset: number, signal?: AbortSignal, state = '') => {
+    const query = new URLSearchParams({view, q, tool_name, state, offset: String(offset), limit: '40', include: 'action'});
+    return request<{total: number; items: IntentSummary[]; counts: QueueCounts}>('/api/v1/intents?' + query, token, {signal});
+  },
+  actions: (token: string, signal?: AbortSignal) => request<{ items: ActionSummary[] }>('/api/v1/actions', token, { signal }),
+  action: (token: string, tool: string, signal?: AbortSignal) => request<ActionInfo>('/api/v1/actions/' + encodeURIComponent(tool), token, { signal }),
   listIntents: (token: string, params: { state?: string; tool_name?: string; actor_id?: string; limit?: number; offset?: number } = {}) => {
     const q = new URLSearchParams();
     if (params.state) q.set('state', params.state);
@@ -254,6 +261,7 @@ export const api = {
   demoBootstrap: () =>
     request<{
       demo_mode: boolean;
+      roles: DemoRole[];
       default_tenant?: string;
       default_role: string;
       workspaces?: { id: string; label: string; default_role: string; description?: string }[];

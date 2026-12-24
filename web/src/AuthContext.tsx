@@ -1,6 +1,4 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { demoLaunch } from './demoLaunch';
-import { isLive } from './live';
 import { api, ApiError, endsSession, onTokenRefused } from './api';
 import { useI18n, type Messages } from './i18n';
 import { getStoredToken, setStoredToken } from './session';
@@ -13,7 +11,9 @@ export function explainSignIn(e: unknown, t: Messages): string {
   return (t.login.failures as Record<string, string>)[e.code] || (e.status === 401 ? t.login.refused : e.message);
 }
 
+type Bootstrap = Awaited<ReturnType<typeof api.demoBootstrap>>;
 interface AuthContextValue {
+  demo?: Bootstrap;
   token: string;
   meta: MetaResponse | null;
   started: boolean; // it is known whether this tab was signed in already
@@ -21,7 +21,6 @@ interface AuthContextValue {
   error: string;
   login: (token: string) => Promise<void>;
   switchDemoRole: (roleId: string, tenantId?: string) => Promise<void>;
-  switchDemoWorkspace: (tenantId: string) => Promise<void>;
   logout: () => void;
   refreshMeta: () => Promise<void>;
 }
@@ -32,6 +31,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const { t } = useI18n();
   const tRef = useRef(t);
   tRef.current = t;
+  const [demo, setDemo] = useState<Bootstrap>();
   const [token, setToken] = useState('');
   const [meta, setMeta] = useState<MetaResponse | null>(null);
   const [started, setStarted] = useState(false);
@@ -39,11 +39,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [error, setError] = useState('');
   const sequence = useRef(0);
   const workspaceRef = useRef<string>('');
-  const workspacesRef = useRef<MetaResponse['demo_workspaces']>(undefined);
 
   useEffect(() => {
     workspaceRef.current = meta?.demo_workspace || '';
-    workspacesRef.current = meta?.demo_workspaces;
   }, [meta?.demo_workspace, meta?.demo_workspaces]);
 
   // Bootstrap is the only public probe. A production 404 leaves the manual
@@ -69,16 +67,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setStoredToken('');
         }
       }
-      if (!info && mode === 'start') {
+      if (mode === 'start' && (!info || info.demo_mode)) {
         const boot = await api.demoBootstrap().catch(e => {
           if (e instanceof ApiError && e.status === 404) return null;
           throw e;
         });
-        if (boot?.demo_mode !== true || id !== sequence.current) return;
-        const launch = isLive ? demoLaunch(window.location.hash) : undefined;
-        const workspace = launch && boot.workspaces?.find(w => w.id === launch.workspace);
-        key = (await api.demoSession(workspace?.default_role ?? boot.default_role, workspace?.id ?? boot.default_tenant)).token;
-        info = await api.meta(key);
+        if (id !== sequence.current) return;
+        setDemo(boot?.demo_mode === true ? boot : undefined);
+        if (!info) return;
       }
       if (id !== sequence.current) return;
       if (!info) return setError(tRef.current.login.tokenRequired);
@@ -124,11 +120,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback((key: string) => connect('login', key), [connect]);
   const switchDemoRole = useCallback((id: string, tenantId?: string) => connect('role', id, tenantId), [connect]);
-  const switchDemoWorkspace = useCallback((tenantId: string) => {
-    const targetWs = workspacesRef.current?.find(w => w.id === tenantId);
-    const defaultRole = targetWs?.default_role || (tenantId === 'tenant_commerce' ? 'finance_reviewer' : 'user_alice');
-    return connect('role', defaultRole, tenantId);
-  }, [connect]);
   const refreshMeta = useCallback(() => login(token), [login, token]);
   const logout = useCallback(() => {
     if (meta?.approver?.issuer) noteSignedOut();
@@ -141,7 +132,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }, [meta]);
 
   return (
-    <AuthContext.Provider value={{ token, meta, started, loading, error, login, switchDemoRole, switchDemoWorkspace, logout, refreshMeta }}>
+    <AuthContext.Provider value={{ demo, token, meta, started, loading, error, login, switchDemoRole, logout, refreshMeta }}>
       {children}
     </AuthContext.Provider>
   );

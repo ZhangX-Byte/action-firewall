@@ -1,83 +1,64 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { demoLaunch, recommendation } from '../src/demoLaunch';
-import { advanceSnapshot, readDemoSnapshot } from '../src/demoSnapshot';
+import { demoLaunch, sampleLabels, scenarios } from '../src/demoLaunch';
+import { initialQueue, policyRecord } from '../src/queue';
 import { en } from '../src/i18n/en';
 import { ja } from '../src/i18n/ja';
 import { ko } from '../src/i18n/ko';
 import { zh } from '../src/i18n/zh';
-import type { DemoRun, IntentDetailResponse, Ledger } from '../src/types';
+import type { AuditEvent, IntentSummary } from '../src/types';
 
-const final = {
-  intent: { tenant_id: 'a', action_id: 'refund', state: 'SUCCEEDED', action_hash: 'h', policy_version: 'p' },
-  approval_grants: [{ action_hash: 'h', policy_version: 'p', route_id: 'finance', approved_by: 'finance_reviewer' }],
-} as IntentDetailResponse;
-const ledger = (amount: number): Ledger => ({
-  tenant_id: 'a', round: 1, orders: [{
-    order_id: 'order_approve', paid_minor: 200000, refunded_minor: amount,
-    remaining_refundable_minor: 200000 - amount, status: 'paid', version: 1,
-  }],
-});
-const run = {
-  scenario: 'pending_approval', before: ledger(0), after: ledger(0),
-  steps: [{ response: { action_id: 'refund', status: 'PENDING_APPROVAL' } }],
-} as DemoRun;
-
-test('quick approval reads the final intent before the ledger, guide and audit advance together', async () => {
-  let paid = 0;
-  const snapshot = await readDemoSnapshot({
-    async intent() { await Promise.resolve(); paid = 68000; return final; },
-    async ledger() { return ledger(paid); },
-    async audit() { assert.equal(paid, 68000); return { events: [] }; },
-  }, 'refund', 'refund');
-  assert.equal(snapshot.approvedId, 'refund');
-  assert.ok(snapshot.detail);
-  const updated = advanceSnapshot(run, snapshot.detail, snapshot.state);
-  assert.equal(updated?.after?.orders?.[0].refunded_minor, 68000);
-  assert.equal(updated?.after?.orders?.[0].remaining_refundable_minor, 132000);
-  assert.equal(updated?.before?.orders?.[0].refunded_minor, 0);
-  assert.equal(updated?.after, snapshot.state);
+test('first visit favors my approvals, then open reviews, then history', () => {
+  const counts = { actionable_by_me: 0, waiting_others: 0, quarantined: 0, unknown: 0, all: 0 };
+  assert.equal(initialQueue(counts), 'actionable_by_me');
+  assert.equal(initialQueue({ ...counts, all: 5 }), 'all');
+  assert.equal(initialQueue({ ...counts, all: 5, waiting_others: 2 }), 'waiting_others');
+  assert.equal(initialQueue({ ...counts, all: 5, waiting_others: 2, actionable_by_me: 1 }), 'actionable_by_me');
 });
 
-test('a reset, another tenant or an unrelated action cannot advance a previous snapshot', () => {
-  assert.equal(advanceSnapshot(run, final, { ...ledger(68000), round: 2 }), run);
-  assert.equal(advanceSnapshot(run, final, { ...ledger(68000), tenant_id: 'b' }), run);
-  assert.equal(advanceSnapshot(run, { ...final, intent: { ...final.intent, action_id: 'other' } }, ledger(68000)), run);
-});
+const hit = { rule_id: 'check', reason_code: 'REVIEW', decision: 'approve' };
+const completed = {
+  tenant_id: 'a', action_id: 'request', policy_version: 'p', state: 'SUCCEEDED',
+  result: { policy_version: 'p', hits: [hit], reason_code: 'REVIEW' },
+} as IntentSummary;
+const recorded = {
+  tenant_id: 'a', action_id: 'request', policy_version: 'p', reason_code: 'REVIEW', details: { hits: [hit] },
+} as AuditEvent;
 
-test('the guide requires an approval on the current policy and in the current tenant', async () => {
-  for (const intent of [{ tenant_id: 'b' }, { policy_version: 'old' }, { state: 'PENDING_APPROVAL' as const }]) {
-    const snap = await readDemoSnapshot({
-      async intent() { return { ...final, intent: { ...final.intent, ...intent } }; },
-      async ledger() { return ledger(0); },
-      async audit() { return {}; },
-    }, 'refund', 'refund');
-    assert.equal(snap.approvedId, undefined);
+test('executor fields and events from other tenants, requests or policy versions are not decisions', () => {
+  for (const changed of [{ tenant_id: 'b' }, { policy_version: 'old' }, { action_id: 'other' }]) {
+    assert.deepEqual(policyRecord(completed, [{ ...recorded, ...changed }]).matched, []);
   }
+  assert.deepEqual(policyRecord(completed).matched, []);
+});
+
+test('only label a decisive rule when the recorded reason matches a hit', () => {
+  const pending = { ...completed, state: 'PENDING_APPROVAL' as const };
+  assert.equal(policyRecord(pending).primary, 'REVIEW');
+  assert.equal(policyRecord(completed, [recorded]).primary, 'REVIEW');
+  const rechecked = policyRecord(completed, [recorded, { ...recorded, reason_code: 'ALREADY_APPROVED' }]);
+  assert.equal(rechecked.primary, undefined);
+  assert.deepEqual(rechecked.matched, [hit]);
 });
 
 test('site links select a known scenario only, without accepting identity or arbitrary input', () => {
   const launch = demoLaunch('#/playground?scenario=settlement_partial_allow&role=admin&amount=999&tenant_id=b');
   assert.deepEqual(launch, { workspace: 'tenant_commerce', id: 'settlement_partial_allow' });
   assert.equal(demoLaunch('#/playground?scenario=__proto__'), undefined);
-  assert.equal(demoLaunch('#/inbox?scenario=pending_approval'), undefined);
-  assert.equal(demoLaunch('#/playground?scenario=reset'), undefined);
-  assert.equal(recommendation(en.playground, true, launch).id, 'ci_merge_pr_412');
-  assert.equal(recommendation(en.playground, true, launch).target, 'pr_412');
-  assert.equal(recommendation(en.playground, false, launch).target, 'payee_ok');
-  assert.equal(recommendation(en.playground, false, demoLaunch('#/playground?scenario=settlement_overdraw_deny')).target, 'payee_over');
+  assert.deepEqual(demoLaunch('#/inbox?scenario=pending_approval&role=platform_admin'), {id:'pending_approval',workspace:'tenant_commerce'});
+  assert.equal(demoLaunch('#/inbox?scenario=reset'), undefined);
+  assert.equal(demoLaunch('#/audit?scenario=pending_approval'), undefined);
 });
 
-test('recommendations have a localized title and explanation in all four languages', () => {
-  for (const id of ['sql_staging_allow', 'sql_bypass_subquery_deny', 'sql_bypass_cte_deny',
-    'sql_bypass_for_update_deny', 'sql_prod_approve', 'ci_merge_pr_412', 'allow_refund',
-    'pending_approval', 'prompt_injection_deny', 'frequency_quarantine', 'settlement_partial_allow', 'settlement_overdraw_deny']) {
-    const launch = demoLaunch('#/playground?scenario=' + id);
-    assert.ok(launch);
-    for (const language of [en, zh, ja, ko]) {
-      const suggestion = recommendation(language.playground, launch.workspace === 'tenant_engineering', launch);
-      assert.equal(suggestion.id, id);
-      assert.ok(suggestion.title && suggestion.body && suggestion.cta);
+test('all request templates have localized labels and a single source workspace', () => {
+  for (const language of [en,zh,ja,ko]) {
+    const labels = sampleLabels(language.samples.scenarios);
+    assert.deepEqual(Object.keys(labels).sort(),Object.keys(scenarios).sort());
+    for (const [id, title] of Object.entries(labels)) {
+      const launch=demoLaunch('#/inbox?scenario='+id);
+      assert.ok(title && launch);
+      assert.equal(launch.workspace,scenarios[launch.id].workspace);
+      assert.ok(scenarios[launch.id].target);
     }
   }
 });

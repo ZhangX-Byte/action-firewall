@@ -393,6 +393,13 @@ func runServe(args []string, out io.Writer) error {
 	if work != nil {
 		stopWorker = startWorker(work)
 	}
+	if dc, ok := handler.(*demoConsole); ok {
+		if err := dc.start(ctx); err != nil {
+			_ = ln.Close()
+			_ = shutdown(httpSrv, svc, stopWorker, shutdownTimeout(svc, cfg.Timing))
+			return fmt.Errorf("populate demo: %w", err)
+		}
+	}
 	fmt.Fprintf(out, "action-firewall v%s listening on %s (role=%s, demo_mode=%v, shadow_mode=%v)\n", api.Version, ln.Addr(), role, cfg.DemoMode, cfg.ShadowMode)
 	slog.Info("a shutdown may take this long; a supervisor must not kill the process earlier", "stop_grace_period", stopGrace(svc, cfg.Timing).String())
 	served := make(chan error, 1)
@@ -483,7 +490,7 @@ func newConsole(cfg serverConfig, svc *firewall.Service, ready func(context.Cont
 		return nil, err
 	}
 	if cfg.DemoMode {
-		return guardDemo(apiServer.Handler()), nil
+		return &demoConsole{Handler: guardDemo(apiServer.Handler()), demo: demoHandler.(*httpDemoHandler), svc: svc}, nil
 	}
 	return apiServer.Handler(), nil
 }
@@ -801,6 +808,7 @@ const (
 	demoTokEngAuditor       = "demo-eng-auditor-012345678"
 
 	// Tenant Commerce demo tokens (strictly isolated to tenant_commerce).
+	demoTokComSamples      = "demo-com-sample-orders-01"
 	demoTokComCallerAlice  = "demo-caller-alice-token-01"
 	demoTokComCallerFreq   = "demo-caller-freq-token-012"
 	demoTokComCallerSettle = "demo-caller-settle-token-1"
@@ -821,6 +829,11 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 			Agent:    &envelope.Principal{Type: "agent", ID: "coding-agent"},
 		},
 		// tenant_commerce
+		demoTokComSamples: {
+			TenantID: demobackend.WorkspaceCommerce,
+			Actor:    envelope.Principal{Type: "user", ID: "user_morgan"},
+			Agent:    &envelope.Principal{Type: "agent", ID: "support-agent"},
+		},
 		demoTokComCallerAlice: {
 			TenantID: demobackend.WorkspaceCommerce,
 			Actor:    envelope.Principal{Type: "user", ID: "user_alice"},
@@ -955,6 +968,7 @@ type httpDemoHandler struct {
 	client     *http.Client
 	selfHandle func() http.Handler
 	onReset    func() error
+	seed       func(context.Context) error
 }
 
 func (d *httpDemoHandler) Workspaces() []api.DemoWorkspace {
@@ -1041,6 +1055,12 @@ func (d *httpDemoHandler) Reset(ctx context.Context, tenant string) (any, error)
 			return nil, err
 		}
 	}
+	if d.seed != nil {
+		// A client going away must not leave the new round half populated.
+		if err := d.seed(context.WithoutCancel(ctx)); err != nil {
+			return nil, err
+		}
+	}
 	return map[string]any{"status": "reset"}, nil
 }
 
@@ -1065,22 +1085,11 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return result, nil
 	}
 	submit := func(tok string, action map[string]any) (int, map[string]any, error) {
-		raw, err := json.Marshal(action)
+		code, out, checked, err := d.submit(ctx, tok, action)
 		if err != nil {
 			return 0, nil, err
 		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://firewall.local/v1/actions/submit", bytes.NewReader(raw))
-		if err != nil {
-			return 0, nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+tok)
-		req.Header.Set("Content-Type", "application/json")
-		rec := httptest.NewRecorder()
-		var checked checkedFacts
-		d.selfHandle().ServeHTTP(rec, req.WithContext(context.WithValue(ctx, factCaptureKey{}, &checked)))
-		var out map[string]any
-		_ = json.Unmarshal(rec.Body.Bytes(), &out)
-		step := map[string]any{"method": "POST", "path": "/v1/actions/submit", "request": action, "http_status": rec.Code, "response": out}
+		step := map[string]any{"method": "POST", "path": "/v1/actions/submit", "request": action, "http_status": code, "response": out}
 		if checked.Version != "" {
 			step["checked"] = checked
 		}
@@ -1088,7 +1097,7 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 			step["notifications"] = previews
 		}
 		steps = append(steps, step)
-		return rec.Code, out, nil
+		return code, out, nil
 	}
 	postBackend := func(path string, body any) error {
 		raw, _ := json.Marshal(body)
@@ -1557,4 +1566,23 @@ func loadRequiredSecret(key, auditPath string, demoMode bool) ([]byte, error) {
 		return nil, fmt.Errorf("persist %s for demo mode: %w", key, err)
 	}
 	return []byte(val), nil
+}
+
+func (d *httpDemoHandler) submit(ctx context.Context, tok string, action map[string]any) (int, map[string]any, checkedFacts, error) {
+	raw, err := json.Marshal(action)
+	if err != nil {
+		return 0, nil, checkedFacts{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://firewall.local/v1/actions/submit", bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, checkedFacts{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	var checked checkedFacts
+	d.selfHandle().ServeHTTP(rec, req.WithContext(context.WithValue(ctx, factCaptureKey{}, &checked)))
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out, checked, nil
 }

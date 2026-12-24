@@ -254,10 +254,32 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 		t.Fatal("engineering tenant did not advance on reset")
 	}
 	call("intents/"+id, "", 404)
-	for _, url := range []string{"intents", "audit", "stats"} {
-		data := call(url, "", 200)
-		if data["total"] != float64(0) || (url == "stats" && data["eval"].(map[string]any)["total_evaluations"] != float64(0)) {
-			t.Fatalf("old data visible in %s", url)
+	// Reset now submits five new requests per workspace. The entire
+	// projection, including audit events, must belong to the new round.
+	stats := call("stats", "", 200)
+	if stats["total"] != float64(5) || stats["eval"].(map[string]any)["total_evaluations"].(float64) < 5 {
+		t.Fatalf("unexpected new round stats %v", stats)
+	}
+	page := call("intents?view=all", "", 200)
+	if page["total"] != float64(5) {
+		t.Fatalf("unexpected new request count %v", page["total"])
+	}
+	fresh := map[string]bool{}
+	for _, row := range page["items"].([]any) {
+		it := row.(map[string]any)
+		if it["tenant_id"] != newRound["tenant_id"] || it["action_id"] == id {
+			t.Fatal("old intent visible")
+		}
+		fresh[it["action_id"].(string)] = true
+	}
+	history := call("audit", "", 200)
+	if history["total"] == float64(0) || call("audit?action_id="+id, "", 200)["total"] != float64(0) {
+		t.Fatal("audit not isolated")
+	}
+	for _, row := range history["events"].([]any) {
+		event := row.(map[string]any)
+		if event["tenant_id"] != newRound["tenant_id"] || !fresh[event["action_id"].(string)] {
+			t.Fatal("unexpected audit entry in reset round")
 		}
 	}
 	if trigger() == id {

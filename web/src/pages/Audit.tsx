@@ -2,7 +2,6 @@ import { ChevronDown, Download, Search } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
-import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { fill, useI18n } from '../i18n';
 import { usePeople } from '../i18n/people';
@@ -75,7 +74,6 @@ export function Audit() {
   const people = usePeople();
   const P = people.audit;
   const eventWords = t.execution.events as Record<string, string>;
-  const { inspected } = useDemo();
   const [searchParams] = useSearchParams();
   const [actionId, setActionId] = useState(searchParams.get('action_id') || '');
   const admin = !!meta?.approver.policy_admin;
@@ -113,7 +111,6 @@ export function Audit() {
       setError('');
       setExpanded(undefined);
       setEvents(res.events || []);
-      if (meta?.demo_mode) inspected(res.events || []);
       setTotal(res.total || 0);
     } catch (e) {
       // Events of another search or scope would look like the answer.
@@ -123,7 +120,7 @@ export function Audit() {
     } finally {
       setLoading(false);
     }
-  }, [token, actionId, actorId, tool, decision, scope, size, page, inspected, meta?.demo_mode, t, P]);
+  }, [token, actionId, actorId, tool, decision, scope, size, page, t, P]);
 
   useEffect(() => { setPage(0); }, [actionId, actorId, tool, decision, scope, size]);
   useEffect(() => {
@@ -149,7 +146,7 @@ export function Audit() {
 
   return (
     <div className="space-y-3">
-      <PageHead title={A.title} />
+      <PageHead title={t.console.records} />
 
       {error && <Note kind="err">{error}</Note>}
 

@@ -12,7 +12,7 @@ its own homework before touching real money or production state.
 
 ## Quickstart
 
-**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)** · Run the **Engineering** track (staging/prod SQL write gate and PR #412 four-eyes `+1` merge gate) or switch to **Payments** (¥680 refund and cross-system settlement), approve in *Approvals*, then verify the hash-chained *Records*.
+**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)**. Choose an identity to open the Inbox. Each workspace starts with five requests submitted through Action Firewall. Switch accounts in the top bar to see which approvals each person can give.
 
 The live demo runs the Go engine and synthetic backend in a dedicated WebAssembly worker per tab (with **EN / 中文 / 日本語 / 한국어** UI switching). It uses in-memory storage and in-process request handling. Refreshing, closing the tab or leaving it idle for 20 minutes clears the session. Use sample data only. For HTTP and MCP clients, run the local demo below.
 
@@ -50,21 +50,21 @@ downstream backend.
 docker compose up --build
 ```
 
-Open **http://127.0.0.1:8080**. Demo mode starts on *Try it out* with two isolated demo workspaces:
+Open **http://127.0.0.1:8080**. The console uses the same Inbox in production and in both demo workspaces.
 
-- **Engineering (`tenant_engineering`)** — test shared-database SQL write gates, see `403 SELF_APPROVAL_FORBIDDEN` when Alice tries to self-approve PR #412, then switch to Bob (`+1` Tech Lead) to approve and merge.
-- **Payments (`tenant_commerce`)** — run the ¥680 refund, approve as Finance Approver (or test dual Finance + Security approval), and compare the Live Ledger with the audit trail.
+- **Engineering (`tenant_engineering`)** — Alice can see her SQL and pull requests under *Waiting on others*. Bob can review them.
+- **Payments & Finance (`tenant_commerce`)** — the ¥680 refund requires Finance. The ¥5,200 refund requires both Finance and Security. Switching accounts never grants an approval.
 
-**Reset Demo** starts a fresh round for both demo tenants on this server. Compose preserves previous MySQL rows and audit records under their original demo tenant. Restarting only the firewall keeps the current round. Replacing the in-memory demo backend starts a new one. Browser demos are isolated per tab.
+The demo bar offers **Generate request** to submit additional synthetic requests through `/v1/actions/submit`. **Reset data** starts a fresh round for both workspaces and submits the initial requests again. Compose preserves previous MySQL rows and audit records under their original demo tenant. Restarting only the firewall keeps the current round. Replacing the in-memory demo backend starts a new one. Browser demos are isolated per tab.
 
 Explore the console (available in **EN / 中文 / 日本語 / 한국어**):
 
-- **Overview (`/`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
-- **Approvals (`/inbox`)** — approve/reject `PENDING_APPROVAL`, hand an approval over, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
+- **Overview (`/overview`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
+- **Inbox (`/inbox`, the default page)** — search for a request, see who can act, approve or reject `PENDING_APPROVAL`, hand an approval over, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
 - **Delegations (`/delegations`)** — let somebody stand in for you, see [Approvals](docs/approvals.md).
-- **Rules (`/policies`)** — edit YAML drafts, run sandbox `Validate CEL`, and view `Visual Replay Diff`. Policy admins publish rules here, see [Changing rules](#changing-rules).
-- **Records (`/audit`)** — follow the hash-chained, token-redacted events of an action and export JSONL/CSV. Policy admins also see the events of the installation itself.
-- **Try it out (`/playground`)** — trigger real end-to-end scenarios through `/v1/actions/submit`.
+- **Actions (`/actions`)** — inspect loaded tools, parameters, facts, approval settings, active rules and request history.
+- **Policies (`/policies`)** — edit YAML drafts, run sandbox `Validate CEL`, and view `Visual Replay Diff`. Policy admins publish rules here, see [Changing rules](#changing-rules).
+- **Activity log (`/audit`)** — follow the hash-chained, token-redacted events of an action and export JSONL/CSV. Policy admins also see the events of the installation itself.
 
 Copy `.env.example` to `.env` to customize ports, MySQL passwords, or production bearer-token maps.
 

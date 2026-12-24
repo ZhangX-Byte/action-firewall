@@ -169,7 +169,7 @@ export function Delegations() {
 
   return (
     <div className="space-y-3">
-      <PageHead title={D.title} />
+      <PageHead title={t.console.delegations} />
       {notice && <Note kind={notice.kind}>{notice.text}</Note>}
       <NewDelegation key={me?.approver_id} routes={own} disabled={busy} onCreate={(body) => change(async () => {
         const { delegation, verified } = await api.createDelegation(token, body);

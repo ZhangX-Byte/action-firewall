@@ -42,7 +42,7 @@ function readLangFromURL(): Lang | null {
     const fromSearch = parseLangValue(searchParam);
     if (fromSearch) return fromSearch;
 
-    // 2. Hash route query string e.g. /demo/#/playground?lang=ko
+    // 2. Hash route query string e.g. /demo/#/inbox?lang=ko
     const hash = window.location.hash || '';
     const qIdx = hash.indexOf('?');
     if (qIdx >= 0) {

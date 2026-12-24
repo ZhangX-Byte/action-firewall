@@ -9,7 +9,7 @@ import { useWords } from '../i18n/words';
 import { LiveState } from '../components/ActionRecord';
 import { Art, ToolTile, type ArtName } from '../components/art';
 import { formatTime, Note, PageHead, stateDotColor, useRows } from '../components/ui';
-import { isRunning, RUNNING_STATES } from '../execution';
+import { RUNNING_STATES } from '../execution';
 import type { IntentSummary, StatsResponse } from '../types';
 
 export function Overview() {
@@ -66,13 +66,12 @@ export function Overview() {
 
   const pathOf = (it: IntentSummary) => {
     const id = encodeURIComponent(it.action_id);
-    if (['PENDING_APPROVAL', 'QUARANTINED', 'UNKNOWN'].includes(it.state)) return `/inbox?state=${it.state}&action_id=${id}`;
-    return isRunning(it.state) ? `/inbox?state=RUNNING&action_id=${id}` : `/audit?action_id=${id}`;
+    return `/inbox?view=all&action_id=` + id;
   };
 
   return (
     <div className="space-y-3">
-      <PageHead title={O.title} />
+      <PageHead title={t.nav.overview} />
 
       {error && <Note kind="err">{error}</Note>}
 
@@ -82,7 +81,7 @@ export function Overview() {
           return (
             <Link
               key={state}
-              to={`/inbox?state=${state}`}
+              to={state==='PENDING_APPROVAL' ? '/inbox?view=all&state=PENDING_APPROVAL' : '/inbox?view='+state.toLowerCase()}
               title={hint}
               className={`group relative flex items-center gap-3 bg-white px-4 py-3.5 transition-colors hover:bg-[#fafafa] ${
                 n > 0 ? 'before:absolute before:inset-x-0 before:top-0 before:h-[2px] before:bg-accent-600 before:content-[""]' : ''
@@ -132,7 +131,7 @@ export function Overview() {
             <button type="button" onClick={() => void load()} className="btn-quiet">
               <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />{t.common.refresh}
             </button>
-            <Link to="/audit" className="btn-link">{t.playground.ledger.viewAll}</Link>
+            <Link to="/audit" className="btn-link">{t.console.records}</Link>
           </div>
         </div>
         {intents.length === 0 ? (

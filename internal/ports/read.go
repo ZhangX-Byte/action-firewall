@@ -20,6 +20,7 @@ type ListIntentsFilter struct {
 // Reader reads committed rows. It takes no locks, so a caller that acts on the
 // answer must bind its change to the version it read.
 type Reader interface {
+	Queue(context.Context, QueueFilter) (QueuePage, error)
 	// GetIntent returns ErrNotFound for an action that is not stored.
 	GetIntent(ctx context.Context, tenantID, actionID string) (staging.Intent, error)
 	// ListIntents returns one page, newest first, and the total number of matches.

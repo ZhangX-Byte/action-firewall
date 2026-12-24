@@ -46,6 +46,9 @@ type Journal struct {
 // Fault makes the executions of one target go wrong. The steps happen in the
 // order of the fields.
 type Fault struct {
+	// Pending acknowledges the request immediately without a final receipt.
+	// Further queries continue to report IN_PROGRESS.
+	Pending bool
 	// Hold and Delay keep a received request waiting. Until it goes on, a query
 	// answers IN_PROGRESS. A client that gives up does not stop it, so a test has
 	// to close Hold before it stops the server.
@@ -159,6 +162,11 @@ func (b *Backend) handleExecute(w http.ResponseWriter, r *http.Request) {
 	}
 	if !repeated {
 		settle(executor.QueryInProgress, nil)
+		if fault.Pending {
+			b.mu.Unlock()
+			writeJSON(w, http.StatusAccepted, map[string]any{"status": "PROCESSING"})
+			return
+		}
 	}
 	b.mu.Unlock()
 	fault.wait()

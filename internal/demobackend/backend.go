@@ -246,6 +246,7 @@ func (b *Backend) Handler() http.Handler {
 	mux.HandleFunc("GET /demo/round", b.control(b.handleRound))
 	mux.HandleFunc("GET /demo/journal", b.control(b.handleJournal))
 	mux.HandleFunc("POST /demo/fault", b.control(b.handleFault))
+	mux.HandleFunc("POST /demo/samples", b.control(b.handleSamples))
 	mux.HandleFunc("POST /demo/reset", b.control(b.handleReset))
 	mux.HandleFunc("POST /demo/bump-version", b.control(b.handleBumpVersion))
 	mux.HandleFunc("POST /demo/bump-after-facts", b.control(b.handleBumpAfterFacts))

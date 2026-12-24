@@ -1,9 +1,8 @@
 import { Play, Upload } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
-import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
 import { explainReleaseError } from '../i18n/explain';
@@ -20,7 +19,6 @@ export function Policies() {
   const { t } = useI18n();
   const { ui, tool: toolWord, reason, route } = useWords();
   const P = t.policies;
-  const { inspected } = useDemo();
   const [policies, setPolicies] = useState<ActivePolicy[]>([]);
   // ?tool=&release= is the link that an author sends to an approver.
   const [searchParams, setSearchParams] = useSearchParams();
@@ -130,7 +128,6 @@ export function Policies() {
         ...(uploadedJSONL ? { cases_jsonl: uploadedJSONL } : { fixture_name: fixtureName }),
       });
       setReport(res);
-      if (meta?.demo_mode && selectedTool === 'refund_order' && res.changed > 0 && /amount"\]\s*>\s*400\b/.test(draftYAML)) inspected();
       setValidation({ valid: true, message: `${P.replayCompletePrefix} ${res.changed} ${P.replayCompleteMid} ${res.total} ${P.replayCompleteSuffix}` });
     } catch (e) {
       setValidation({ valid: false, message: explainReleaseError(e, t, P.replayFailed) });
@@ -162,7 +159,8 @@ export function Policies() {
 
   return (
     <div className="space-y-3">
-      <PageHead title={P.title}>
+      <PageHead title={t.console.policies}>
+        {selectedTool && <Link className="btn-quiet" to={'/actions/' + encodeURIComponent(selectedTool)}>{t.console.actions} ↗</Link>}
         {policies.length > 1 && <Tabs label={ui.chooseTool} value={selectedTool} onChange={onSelectTool}
           items={policies.map((p) => ({ key: p.tool, title: p.tool, badge: p.rule_count, label: <><ToolTile tool={p.tool} className="-my-1 h-7 w-7" />{toolWord(p.tool)}</> }))} />}
         <Tabs label={P.title} value={view} onChange={setView} items={[
@@ -212,14 +210,6 @@ export function Policies() {
             <div className="card-head">
               <h3 className="card-title">{P.draftTitle}</h3>
               <div className="flex flex-wrap items-center gap-2">
-                {meta?.demo_mode && selectedTool === 'refund_order' && !isBundle && (
-                  <button type="button" disabled={busy || !/500\b/.test(draftYAML)} className="btn-quiet"
-                    onClick={() => {
-                      setDraftYAML(draftYAML.replace(/(amount"\]\s*(?:>|<=)\s*)500\b/g, (_, prefix) => prefix + '400'));
-                      setReport(null);
-                      setValidation(null);
-                    }}>{P.tryLimitBtn}</button>
-                )}
                 <button type="button" disabled={busy || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">{P.validateBtn}</button>
                 {admin && (
                   <button type="button" disabled={busy || !draftYAML.trim()} aria-describedby="save-release-hint" onClick={() => void saveRelease()} className="btn-quiet">

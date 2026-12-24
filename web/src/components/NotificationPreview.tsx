@@ -1,4 +1,4 @@
-import { Bell, ChevronRight, ExternalLink } from 'lucide-react';
+import { Bell, ChevronRight } from 'lucide-react';
 import { useState } from 'react';
 import { useI18n } from '../i18n';
 import type { StepNotificationGroup } from '../types';
@@ -59,8 +59,8 @@ export function NotificationPreviewCard({ groups }: { groups: StepNotificationGr
 
   const fields = parseMarkdownFields(active.markdown);
   const kvFields = fields.filter((f) => !f.isConsoleLink);
-  const hasConsoleLink = fields.some((f) => f.isConsoleLink);
-  const np = t.playground.notifyPreview;
+
+  const np = t.samples.notifyPreview;
 
   return (
     <details className="group mt-3 rounded-[5px] border border-border bg-white text-sm">
@@ -75,10 +75,6 @@ export function NotificationPreviewCard({ groups }: { groups: StepNotificationGr
           ))}
       </summary>
       <div className="border-t border-border px-4 pb-4 pt-3">
-        <p className="text-slate-500">
-          {np.noticePrefix} <code className="font-mono text-xs">ACTION_FIREWALL_NOTIFY_CHANNELS</code> {np.noticeSuffix}
-        </p>
-
       <div className="mt-3 flex flex-wrap gap-1.5">
         {first.previews.map((p) => (
           <button
@@ -112,14 +108,6 @@ export function NotificationPreviewCard({ groups }: { groups: StepNotificationGr
             </div>
           ))}
         </dl>
-
-        {hasConsoleLink && (
-          <div className="mt-2 pt-1">
-            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-[5px] bg-slate-900 px-3 py-1.5 text-xs font-medium text-white">
-              {np.openConsole} <ExternalLink className="h-3.5 w-3.5 shrink-0" />
-            </span>
-          </div>
-        )}
 
         <details className="mt-2.5 border-t border-slate-100 pt-2">
           <summary className="cursor-pointer text-sm text-slate-500 hover:text-slate-800">

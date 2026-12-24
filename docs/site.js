@@ -157,7 +157,7 @@ function updateConsoleLink() {
       ? (tone === 'deny' ? 'settlement_overdraw_deny' : 'settlement_partial_allow')
       : { allow: 'allow_refund', deny: 'prompt_injection_deny', approve: 'pending_approval', quarantine: 'frequency_quarantine' }[tone];
   }
-  for (const link of $$('[data-console-link]')) link.href = './demo/#/playground?scenario=' + scenario;
+  for (const link of $$('[data-console-link]')) link.href = './demo/#/inbox?scenario=' + scenario;
 }
 
 function renderSql() {
@@ -369,6 +369,137 @@ for (const card of $$('[data-code-group]')) {
   }
 }
 
+/* The hero is a second view of the compiled SQL examples, never a live call. */
+function choose(buttons, active) {
+  for (const button of buttons) button.setAttribute('aria-pressed', String(button === active));
+}
+
+const examples = $$('[data-example]');
+function renderTrace(button) {
+  choose(examples, button);
+  const { example } = button.dataset;
+  const { target, sql, result, facts } = previews.sql[example];
+  const labels = I18N[currentLang].trace;
+  const rows = facts.match(/estimated_rows=(\d+)/)?.[1];
+  const index = examples.indexOf(button);
+  $$('.trace .rails path').forEach((line, i) => line.classList.toggle('active', i === index));
+  $('#trace-target').textContent = target;
+  const query = $('#trace-sql');
+  query.replaceChildren();
+  for (const part of sql.replace(' WHERE ', '\nWHERE ').split(/\b(UPDATE|SET|SELECT|FROM|WHERE)\b/g)) {
+    if (/^[A-Z]+$/.test(part)) {
+      const word = document.createElement('b');
+      word.textContent = part;
+      query.append(word);
+    } else query.append(part);
+  }
+  // These examples use the team SQL blueprint's decision-prefixed rule IDs.
+  // Full simultaneous matches remain visible in the detailed policy preview.
+  $('#trace-match').textContent = result.rules.find(id => id.startsWith(result.tone + '-')) || result.reason;
+  $('#trace-rows').textContent = rows ? labels.rows.replace('{n}', rows) : '';
+  $('#trace-decision').textContent = result.tone.toUpperCase();
+  $('#trace-link').dataset.tone = result.tone;
+  $('#trace-link').dataset.jumpSql = example;
+  $('#trace-summary').textContent = labels[result.tone];
+}
+for (const button of examples) button.addEventListener('click', () => renderTrace(button));
+
+/* Public templates only. Caller credentials never pass through the website. */
+const clients = {
+  codex: { file: '~/.codex/config.toml', guide: 'https://developers.openai.com/codex/mcp/' },
+  claudecode: { file: '.mcp.json', guide: 'https://code.claude.com/docs/en/mcp' },
+  cursor: { file: '~/.cursor/mcp.json', guide: 'https://cursor.com/docs/context/mcp' },
+  antigravity: { file: 'mcp_config.json', guide: 'https://antigravity.google/docs/mcp/' },
+  workbuddy: { file: 'mcp.json', guide: 'https://open.workbuddy.cn/docs/connector', httpsOnly: true },
+  opencode: { file: 'opencode.json', guide: 'https://opencode.ai/docs/mcp-servers/' },
+};
+
+function mcpConfig(client, url) {
+  if (client === 'codex') {
+    return '[mcp_servers.action_firewall]\nurl = "' + url + '"\nbearer_token_env_var = "AF_CALLER_TOKEN"';
+  }
+  const bearer = token => ({ Authorization: 'Bearer ' + token });
+  const servers = {
+    claudecode: { type: 'http', url, headers: bearer('${AF_CALLER_TOKEN}') },
+    cursor: { url, headers: bearer('${env:AF_CALLER_TOKEN}') },
+    antigravity: { serverUrl: url, headers: bearer('<CALLER_TOKEN>') },
+    workbuddy: { type: 'streamableHttp', url, headers: bearer('${USER_ACCESS_TOKEN}') },
+    opencode: { type: 'remote', url, oauth: false, headers: bearer('{env:AF_CALLER_TOKEN}') },
+  };
+  const root = client === 'opencode' ? 'mcp' : 'mcpServers';
+  return JSON.stringify({ [root]: { action_firewall: servers[client] } }, null, 2);
+}
+
+const clientButtons = $$('[data-client]');
+const modes = $$('[data-mode]');
+let connectionMode = 'local';
+function renderClient(button) {
+  const key = button.dataset.client;
+  const client = clients[key];
+  const local = connectionMode === 'local' && !client.httpsOnly;
+  const copy = I18N[currentLang].connect;
+  choose(clientButtons, button);
+  choose(modes, modes.find(b => b.dataset.mode === (local ? 'local' : 'team')));
+  $('[data-mode="local"]').disabled = !!client.httpsOnly;
+  $('#local-setup').hidden = !local;
+  $('#team-setup').hidden = local;
+  $('#start-label').textContent = local ? copy.start : copy.credentials;
+  $('#shell-setup').hidden = key === 'workbuddy' || key === 'antigravity';
+  $('#credential-note').textContent = key === 'workbuddy' ? copy.connector :
+    key === 'antigravity' ? copy.header : copy.env;
+  $('#client-title').textContent = copy.configure.replace('{tool}', button.textContent.trim());
+  $('#client-path').textContent = client.file;
+  $('#client-help').textContent = copy[key];
+  $('#client-code').textContent = mcpConfig(key, local ? 'http://127.0.0.1:8080/mcp' : 'https://af.example.com/mcp');
+  $('#client-docs').href = client.guide;
+  $('#connection-check').textContent = local ? copy.localCheck : copy.teamCheck;
+  $('#prompt-box').hidden = !local;
+  const { target, sql } = previews.sql.staging_allow;
+  $('#client-prompt').textContent = copy.request + '\n' + JSON.stringify({ target_id: target, arguments: { sql } });
+  $('#connection-result').innerHTML = local ? copy.localResult : copy.teamResult;
+  for (const btn of $$('#connect .copy-btn')) resetCopyLabel(btn);
+}
+for (const button of clientButtons) button.addEventListener('click', () => renderClient(button));
+for (const button of modes) button.addEventListener('click', () => {
+  connectionMode = button.dataset.mode;
+  renderClient($('[data-client][aria-pressed="true"]'));
+});
+
+const caseButtons = $$('[data-case]');
+const useCases = {
+  personal: { href: '#connect', steps: ['MCP', 'execute_sql', 'get_action_status'] },
+  ci: { href: '#integrate', steps: ['GitHub Actions / GitLab CI', 'eval --ci-exit-code', 'POST /v1/actions/submit'] },
+  engineering: { href: '#deployment', steps: ['MCP + REST', 'tech_lead', 'Worker'] },
+  finance: { href: '#how', steps: ['refund_order', 'finance', 'exec/v2'] },
+};
+
+function renderCase(button) {
+  choose(caseButtons, button);
+  const key = button.dataset.case;
+  const { href, steps } = useCases[key];
+  const copy = I18N[currentLang].cases[key];
+  $('#case-title').textContent = copy.title;
+  $('#case-details').textContent = copy.desc;
+  $('#case-link span').textContent = copy.link;
+  $('#case-link').href = href;
+  $('#case-flow').replaceChildren(...steps.map((name, index) => {
+    const row = document.createElement('li');
+    const label = document.createElement('code');
+    label.textContent = name;
+    row.append(label, copy.steps[index]);
+    return row;
+  }));
+}
+for (const button of caseButtons) button.addEventListener('click', () => renderCase(button));
+$('#case-link').addEventListener('click', () => {
+  if ($('#case-link').hash === '#integrate') $('[data-tab="int-ci"]').click();
+  if ($('#case-link').hash === '#connect') {
+    connectionMode = 'local';
+    const selected = $('[data-client][aria-pressed="true"]');
+    renderClient(clients[selected.dataset.client].httpsOnly ? clientButtons[0] : selected);
+  }
+});
+
 /* Language Switching (EN / 中文 / 日本語 / 한국어) */
 const langSelect = $('#lang-select');
 
@@ -389,8 +520,12 @@ function applyLang(lang) {
     if (typeof val === 'string') el.innerHTML = val;
   }
   if (langSelect) langSelect.value = currentLang;
+  updateScrollSpy();
   for (const btn of $$('.copy-btn')) resetCopyLabel(btn);
 
+  renderTrace($('[data-example][aria-pressed="true"]'));
+  renderClient($('[data-client][aria-pressed="true"]'));
+  renderCase($('[data-case][aria-pressed="true"]'));
   renderSql();
   renderCi();
   renderFinance();
@@ -402,6 +537,11 @@ if (langSelect) {
     try {
       window.localStorage.setItem(LANG_KEY, next);
     } catch { /* ignore */ }
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('lang')) {
+      url.searchParams.set('lang', next);
+      history.replaceState(null, '', url);
+    }
     applyLang(next);
   });
 }

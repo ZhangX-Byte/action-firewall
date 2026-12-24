@@ -12,7 +12,7 @@ const showApp = () => root.render(<StrictMode><App /></StrictMode>);
 
 function splash(t: ReturnType<typeof startupMessages>, percent: number, error?: string) {
   root.render(
-    <main className="bg-dots flex min-h-screen items-center justify-center bg-white px-6 text-slate-900">
+    <main className="flex min-h-screen items-center justify-center bg-white px-6 text-slate-900">
       <div className="card w-full max-w-md p-6">
         <a href="../" className="inline-flex items-center gap-2 text-[15px] font-bold tracking-[-0.035em] text-slate-900">
           <img src="../mark.svg" alt="" width="20" height="22" />
@@ -44,7 +44,7 @@ function splash(t: ReturnType<typeof startupMessages>, percent: number, error?: 
 
 async function openDemo() {
   document.title = 'Live Demo · Action Firewall';
-  if (!location.hash) history.replaceState(null, '', '#/playground');
+  if (!location.hash || location.hash.startsWith('#/playground')) history.replaceState(null, '', location.hash.replace('#/playground', '#/inbox') || '#/inbox');
   const messages = startupMessages();
   splash(messages, 0);
   try {

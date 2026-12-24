@@ -5,6 +5,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -48,6 +49,9 @@ func main() {
 		panic(err)
 	}
 
+	if err := rt.console.start(context.Background()); err != nil {
+		panic(err)
+	}
 	dispatch := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		msg := args[0]
 		method, path := msg.Get("method").String(), msg.Get("path").String()

@@ -1,27 +1,27 @@
-import { CheckCircle2, CircleAlert, Hourglass, RefreshCw } from 'lucide-react';
+import { CheckCircle2, CircleAlert, Hourglass, RefreshCw, ArrowLeft, ChevronLeft, ChevronRight, Search, X, FileText, Database, ListChecks } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams, useOutletContext } from 'react-router-dom';
 import { api, ApiError } from '../api';
 import { approvalBy, firstWay, keepWay, marksOf, rejectWith, routesOf, waysOf, type Way } from '../approvals';
-import { useDemo } from '../DemoContext';
+import { NotificationPreviewCard } from '../components/NotificationPreview';
 import { useAuth } from '../AuthContext';
-import { credentialLiveUntil, currentGrants, GIVE_UP_AFTER, isFinal, isRunning, movesByItself, nextRefresh, RUNNING_STATES } from '../execution';
+import { credentialLiveUntil, currentGrants, isFinal, isRunning, movesByItself, nextRefresh } from '../execution';
 import { fill, useI18n } from '../i18n';
 import { usePeople } from '../i18n/people';
 import { useWords } from '../i18n/words';
 import { explainError, explainFailure } from '../i18n/explain';
 import { ActionRecord, LiveState, PollNote, ReconcileNote, ReevaluationNote, ResolutionNote, RunningNote, useTimeline } from '../components/ActionRecord';
 import { ActionChecks } from '../components/Checks';
-import { Art, Hero, stateArt, ToolTile } from '../components/art';
+import { Art, stateArt, ToolTile } from '../components/art';
 import { HandOver, Marks, RouteState } from '../components/People';
 import { samePerson } from '../releases';
-import { CopyHash, formatTime, Note, PageHead, Section, StatusBadge, Tabs, Values } from '../components/ui';
-import type { IntentDetailResponse, IntentSummary, ManualAction, PolicyResult, ResolveOutcome, StatsResponse } from '../types';
+import { CopyHash, formatTime, Note, Section, StatusBadge, Tabs, Values } from '../components/ui';
+import type { IntentDetailResponse, IntentSummary, ManualAction, ResolveOutcome, QueueCounts, QueueView } from '../types';
+import { initialQueue, policyRecord } from '../queue';
 import { usePolling } from '../usePolling';
 
-// RUNNING is not a state of the server: the tab lists all three running states.
-type TabState = 'PENDING_APPROVAL' | 'QUARANTINED' | 'UNKNOWN' | 'RUNNING';
-
+const VIEWS: QueueView[] = ['actionable_by_me','waiting_others','quarantined','unknown','all'];
+const PAGE_SIZE = 40;
 const RESOLUTIONS: ResolveOutcome[] = ['SUCCEEDED', 'FAILED', 'NOT_APPLIED'];
 
 interface Notice {
@@ -40,29 +40,40 @@ const focusOnMount = (el: HTMLElement | null) => el?.focus();
 const holder = (allowed?: string[] | null) => (route: string) => !!allowed && (allowed.includes('*') || allowed.includes(route));
 
 export function Inbox() {
-  const { token, meta, switchDemoRole, loading: changingRole } = useAuth();
-  const { t, roleLabel } = useI18n();
+  const { token, meta, loading: changingRole } = useAuth();
+  const { t } = useI18n();
   const { ui, state: stateWord, tool: toolWord, reason: reasonWord, route: routeWord, targetType, amount, ago } = useWords();
   const B = t.inbox;
   const people = usePeople();
   const I = people.inbox;
-  const demo = useDemo();
+  const c = t.console;
+  const {refreshBadge} = useOutletContext<{refreshBadge: () => void}>();
   const listSeq = useRef(0);
+  const listAbort = useRef<AbortController>();
   const [searchParams, setSearchParams] = useSearchParams();
-  const tabs: { state: TabState; label: string }[] = [
-    { state: 'PENDING_APPROVAL', label: B.tabPending },
-    { state: 'QUARANTINED', label: B.tabQuarantined },
-    { state: 'UNKNOWN', label: B.tabUnknown },
-    { state: 'RUNNING', label: B.tabRunning },
-  ];
-  const initialState = searchParams.get('state') || '';
-  const initialTab = (isRunning(initialState) ? 'RUNNING' : initialState) as TabState;
-  const [tab, setTab] = useState<TabState>(
-    tabs.some((item) => item.state === initialTab) ? initialTab : 'PENDING_APPROVAL',
-  );
-  // Not known until the first answer: nobody should read "0" or "nothing here" before that.
-  const [counts, setCounts] = useState<Record<string, number>>();
-  const [listed, setListed] = useState<TabState>();
+  const tabs = [c.mine, c.waiting, c.held, B.tabUnknown, c.all];
+  const view = searchParams.get('view') as QueueView;
+  const stateFilter = searchParams.get('state') || '';
+  const toolFilter = searchParams.get('tool_name') || '';
+  const linked = searchParams.get('action_id') || '';
+  const firstLoad = useRef(!view && !linked && !stateFilter && !toolFilter);
+  const [defaultView, setDefaultView] = useState<QueueView>('actionable_by_me');
+  const tab = VIEWS.includes(view) ? view : stateFilter === 'QUARANTINED' ? 'quarantined'
+    : stateFilter === 'UNKNOWN' ? 'unknown' : linked || stateFilter || toolFilter ? 'all' : defaultView;
+  const queueHeader = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const active = queueHeader.current?.querySelector<HTMLButtonElement>('[aria-pressed=true]');
+    active?.scrollIntoView({ inline: 'nearest', block: 'nearest' });
+  }, [tab]);
+  const [counts,setCounts] = useState<QueueCounts>();
+  const [listed,setListed] = useState<QueueView>();
+  const [query,setQuery] = useState('');
+  const [search,setSearch] = useState('');
+  const [offset,setOffset] = useState(0);
+  const [width,setWidth] = useState(366);
+  const listPane = useRef<HTMLElement>(null);
+  const [totalRows,setTotalRows] = useState(0);
+  const resize = (value: number) => setWidth(Math.max(340,Math.min(420,value)));
   const [items, setItems] = useState<IntentSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string>(searchParams.get('action_id') || '');
   const [detail, setDetail] = useState<IntentDetailResponse | null>(null);
@@ -74,6 +85,15 @@ export function Inbox() {
   const pinned = useRef(searchParams.get('action_id') || '');
   const selected = useRef(selectedId);
   const select = useCallback((id: string) => {
+    if (selected.current !== id) {
+      detailAbortRef.current?.abort();
+      ++detailSeqRef.current;
+      setDetail(null);
+      setReason('');
+      setEvidenceRef('');
+      setOutcome('');
+      setConfirming(false);
+    }
     selected.current = id;
     setSelectedId(id);
   }, []);
@@ -91,38 +111,55 @@ export function Inbox() {
   // policy version that it was evaluated under.
   const [outdated, setOutdated] = useState<{ id: string; version: string }>();
 
+  useEffect(() => {
+    const id = window.setTimeout(() => { setOffset(0); setSearch(query.trim()); }, 220);
+    return () => window.clearTimeout(id);
+  }, [query]);
+
+  useEffect(() => {
+    if (view || linked || stateFilter || toolFilter) firstLoad.current = false;
+    pinned.current = linked;
+    select(linked);
+    setNotice(n => linked && n?.actionId === linked ? n : null);
+  }, [linked, view, tab, toolFilter, stateFilter, select]);
+
   const readList = useCallback(async () => {
+    listAbort.current?.abort();
+    const ctrl = new AbortController();
+    listAbort.current = ctrl;
     const seq = ++listSeq.current;
-    const answers = await Promise.all([
-      api.stats(token),
-      ...(tab === 'RUNNING' ? RUNNING_STATES : [tab]).map((state) => (state === 'PENDING_APPROVAL' ? api.inbox(token) : api.listIntents(token, { state, limit: 50 }))),
-    ]).catch((e) => {
-      if (seq === listSeq.current) throw e;
+    const result = await api.queue(token,tab,search,toolFilter,offset,ctrl.signal,stateFilter).catch(e => {
+      if (!ctrl.signal.aborted && seq === listSeq.current) throw e;
     });
-    if (!answers || seq !== listSeq.current) return;
-    const [statsRes, ...lists] = answers as [StatsResponse, ...{ items: IntentSummary[] }[]];
-    // An action that moved between two of the requests may be in both lists.
-    const byId = new Map(lists.flatMap((l) => l.items || []).map((it) => [it.action_id, it]));
-    const found = [...byId.values()];
-    if (lists.length > 1) found.sort((a, b) => b.created_at.localeCompare(a.created_at));
-    setCounts(statsRes.by_state || {});
-    setItems(found);
+    if (!result || seq !== listSeq.current || ctrl.signal.aborted) return;
+    if (firstLoad.current) {
+      firstLoad.current = false;
+      if (!search) {
+        const next = initialQueue(result.counts);
+        if (next !== tab) {
+          setDefaultView(next);
+          return;
+        }
+      }
+    }
+    if (offset && offset >= result.total) { setOffset(Math.max(0,offset-PAGE_SIZE)); return; }
+    setCounts(result.counts);
+    setTotalRows(result.total);
+    setItems(result.items);
     setListed(tab);
-    // In the running tab every action leaves the list sooner or later; its result matters.
     const id = selected.current;
-    if (!id || (id !== pinned.current && !byId.has(id) && tab !== 'RUNNING')) select(found[0]?.action_id || '');
-  }, [token, tab, select]);
+    if (id && (id === pinned.current || result.items.some(it => it.action_id === id))) return;
+    select(matchMedia('(max-width: 900px)').matches ? '' : result.items[0]?.action_id || '');
+  }, [token, tab, select, offset, search, toolFilter, stateFilter]);
 
   const loadList = useCallback(async () => {
     setLoading(true);
-    try {
-      await readList();
-    } catch (e) {
-      setNotice({ kind: 'err', text: explainError(e, t, B.loadListErr) });
-    } finally {
-      setLoading(false);
-    }
-  }, [readList, B.loadListErr]);
+    const task = readList();
+    const seq = listSeq.current;
+    try { await task; }
+    catch (e) { if (seq === listSeq.current) setNotice({ kind: 'err', text: explainError(e, t, B.loadListErr) }); }
+    finally { if (seq === listSeq.current) setLoading(false); }
+  }, [readList, t, B.loadListErr]);
 
   const loadDetail = useCallback(async (actionId: string) => {
     detailAbortRef.current?.abort();
@@ -160,17 +197,17 @@ export function Inbox() {
 
   // Unlike loadDetail it keeps what the reviewer has typed.
   const refreshDetail = useCallback(async () => {
-    const seq = detailSeqRef.current;
-    if (!selectedId) return;
+    if (!selectedId || selected.current !== selectedId || detailLoading) return;
+    const seq = ++detailSeqRef.current;
     const d = await api.getIntent(token, selectedId);
-    if (seq !== detailSeqRef.current) return;
+    if (seq !== detailSeqRef.current || selected.current !== selectedId || d.intent.action_id !== selectedId) return;
     setDetail(d);
     // Another evaluation may ask for other routes, and a delegation may have ended.
     const before = lastWays.current;
     const now = waysOf(routesOf(d, holder(meta?.approver.allowed_routes)));
     lastWays.current = now;
     setWayKey((key) => keepWay(key, before, now));
-  }, [token, meta, selectedId]);
+  }, [token, meta, selectedId, detailLoading]);
 
   useEffect(() => {
     if (tenant.current === meta?.approver.tenant_id) return;
@@ -182,28 +219,26 @@ export function Inbox() {
   }, [meta?.approver.tenant_id, select]);
 
   useEffect(() => {
+    setListed(undefined);
     void loadList();
-    return () => { listSeq.current++; };
+    return () => { listSeq.current++; listAbort.current?.abort(); };
   }, [tab, loadList]);
 
   useEffect(() => {
     void loadDetail(selectedId);
     return () => {
       detailAbortRef.current?.abort();
+      ++detailSeqRef.current;
     };
   }, [selectedId, loadDetail]);
 
-  const shown = detail?.intent;
+  const shown = detail?.intent.action_id === selectedId ? detail.intent : undefined;
   const polling = usePolling(
     shown && movesByItself(shown) ? [shown.action_id, shown.version, shown.reconcile_count, shown.next_run_at].join('|') : '',
     (idle) => shown && nextRefresh(shown, Date.now(), idle),
     refreshDetail,
   );
-  usePolling(
-    tab === 'RUNNING' ? items.map((it) => it.action_id + it.version).join('|') || 'empty' : '',
-    (idle) => (idle < GIVE_UP_AFTER ? 5000 : undefined),
-    readList,
-  );
+  usePolling(busy || loading ? '' : tab, () => items.some(it => isRunning(it.state)) ? 5000 : 15000, readList);
 
   const waitsForPolicy = !!shown && outdated?.id === shown.action_id && shown.state === 'PENDING_APPROVAL' && shown.policy_version === outdated.version;
   const reevaluation = usePolling(
@@ -231,38 +266,46 @@ export function Inbox() {
     pinned.current = shown.action_id;
     readList().catch(() => {});
     if (isRunning(shown.state)) return;
-    if (meta?.demo_mode) void demo.refresh();
+    refreshBadge();
     setNotice((n) => (n?.follow && n.actionId === shown.action_id
       ? { kind: shown.state === 'SUCCEEDED' ? 'ok' : 'warn', text: fill(t.execution.finishedNotice, { state: stateWord(shown.state) }), actionId: n.actionId }
       : n));
   }, [shown?.action_id, shown?.state]);
 
-  const switchTab = (next: TabState) => {
+  const switchTab = (next: QueueView, tool = toolFilter) => {
     pinned.current = '';
-    setTab(next);
     select('');
-    setDetail(null);
-    setReason('');
-    setEvidenceRef('');
+    setOffset(0);
     setNotice(null);
-    setSearchParams({ state: next });
+    setSearchParams({ view:next, ...(tool && {tool_name:tool}) });
   };
 
+  const choose = (id: string) => {
+    pinned.current = id;
+    select(id);
+    const next = new URLSearchParams(searchParams);
+    next.set('view',tab);
+    if (id) next.set('action_id',id); else next.delete('action_id');
+    setSearchParams(next,{replace: true});
+  };
   // fn returns the action as the server left it and what to tell about it.
   const runAction = async (fn: (targetActionId: string) => Promise<{ intent: IntentSummary; text: string; kind?: Notice['kind'] }>) => {
     // Guard against submitting against a stale detail pane during rapid switching.
-    if (busy || changingRole || !detail || detailLoading || !selectedId || selectedId !== detail.intent.action_id) {
+    if (busy || changingRole || !detail || detailLoading || !selectedId || selected.current !== selectedId || selectedId !== detail.intent.action_id) {
       setNotice({ kind: 'err', text: B.stillLoadingErr });
       return;
     }
     const targetActionId = detail.intent.action_id;
+    ++detailSeqRef.current;
     setBusy(true);
     setNotice(null);
     try {
       const { intent: after, text, kind = 'ok' } = await fn(targetActionId);
       const follow = isRunning(after.state);
-      pinned.current = follow ? targetActionId : '';
-      if (meta?.demo_mode) await demo.refresh();
+      if (selected.current !== targetActionId) return;
+      if (!linked) choose(targetActionId);
+      pinned.current = targetActionId;
+      refreshBadge();
       setNotice({ kind, text: follow ? t.execution.queuedNotice : text, actionId: targetActionId, follow });
       setReason('');
       setEvidenceRef('');
@@ -271,6 +314,7 @@ export function Inbox() {
       await loadList();
       if (selected.current === targetActionId) await loadDetail(targetActionId);
     } catch (e) {
+      if (selected.current !== targetActionId) return;
       const changed = e instanceof ApiError && e.code === 'policy_changed';
       const willAskAgain = changed && detail.intent.state === 'PENDING_APPROVAL';
       if (willAskAgain) setOutdated({ id: targetActionId, version: detail.intent.policy_version });
@@ -287,7 +331,7 @@ export function Inbox() {
   const intentReady = Boolean(detail && !detailLoading && selectedId && detail.intent.action_id === selectedId);
   const intent = intentReady ? detail!.intent : null;
   const actionDisabled = busy || changingRole || loading || !intentReady;
-  const evalResult = (intent?.result || null) as PolicyResult | null;
+  const { evaluation: evalResult, matched, reason: decisionReason, primary } = policyRecord(intent, timeline?.data?.events);
   const grants = currentGrants(detail);
   const earlierGrants = (detail?.approval_grants || []).filter((g) => !grants.includes(g));
   const grantedSet = new Set(grants.map((g) => g.route_id));
@@ -314,85 +358,68 @@ export function Inbox() {
   const missing = pending && !ways.length && (!remaining.some(canApproveRoute) || elsewhere.length > 0) ? elsewhere[0]?.route_id || remaining[0]
     : review && !managing && !canApproveRoute('quarantine') ? 'quarantine'
     : intent?.state === 'UNKNOWN' && !managing ? '*' : undefined;
-  // An older server does not list the actions; it refuses the wrong ones.
-  const may = (action: ManualAction) => !detail?.manual_actions || detail.manual_actions.includes(action);
-  const ownAction = !missing && ((review && !may('release_quarantine')) || (intent?.state === 'UNKNOWN' && !may('resolve_unknown')));
+  const may = (action: ManualAction) => detail?.manual_actions?.includes(action) === true;
+  const ownAction = isSelfActor && !missing && ((review && !may('release_quarantine')) || (intent?.state === 'UNKNOWN' && !may('resolve_unknown')));
   const sameApprover = pending && !ways.length && !selfApprovalBlocked && remaining.some(canApproveRoute)
     && grants.some((g) => samePerson(g.approved_by, myId) || samePerson(g.on_behalf_of, myId));
-  const nextRole = meta?.demo_mode && missing
-    ? meta.demo_roles?.find(r => (elsewhere[0] ? r.id === elsewhere[0].assigned_to : r.allowed_routes?.includes(missing)))
-    : undefined;
   // Before the decision the rule matters, after it what went wrong.
   const reasonCode = pending || review ? evalResult?.reason_code || intent?.failure_reason : intent?.failure_reason || evalResult?.reason_code;
   const total = intent ? amount(intent.action?.arguments) : '';
-  const claims = intent?.action?.intent_summary || intent?.action?.evidence_refs?.length;
+  const claims = !!(intent?.action?.intent_summary || intent?.action?.evidence_refs?.length);
 
   const nothing = listed === tab && items.length === 0 && !intent;
-
+  const options = VIEWS.map((key,i) => ({key, label:tabs[i], badge:counts?.[key]}));
   return (
-    <div className="space-y-3">
-      <PageHead title={B.title}>
-        <Tabs label={ui.status} value={tab} disabled={busy || changingRole} onChange={switchTab}
-          items={tabs.map((item) => {
-            const count = (item.state === 'RUNNING' ? RUNNING_STATES : [item.state]).reduce((sum, state) => sum + (counts?.[state] || 0), 0);
-            return { key: item.state, label: item.label, badge: counts && count, urgent: count > 0 };
-          })} />
-        <button type="button" disabled={busy || changingRole} onClick={() => { void loadList(); void loadDetail(selectedId); }} className="btn-quiet">
-          <RefreshCw className={`h-4 w-4 ${loading ? 'motion-safe:animate-spin' : ''}`} aria-hidden="true" />{t.common.refresh}
+    <div className={'inbox' + (selectedId ? ' showing' : '')}>
+      <header className="queues" ref={queueHeader}>
+        <h1 className="page-title">{c.inbox}</h1>
+        <Tabs label={ui.status} value={tab} disabled={busy || changingRole} onChange={key => switchTab(key)} items={options}/>
+        <button title={t.common.refresh} aria-label={t.common.refresh} disabled={busy || changingRole} onClick={() => {void loadList(); void loadDetail(selectedId); refreshBadge();}} className="icon-button ml-auto">
+          <RefreshCw className={loading ? 'motion-safe:animate-spin' : ''} size={15}/>
         </button>
-      </PageHead>
-
-      {notice && (
-        <Note kind={notice.kind}>
-          {notice.text}
-          {notice.actionId && meta?.demo_mode && <Link className="btn-link ml-3" to="/playground">{B.backToLedger}</Link>}
-          {notice.actionId && <Link className="btn-link ml-3" to={'/audit?action_id=' + encodeURIComponent(notice.actionId)}>{B.viewAuditTrail}</Link>}
-        </Note>
-      )}
-
-      {/* Nothing to choose from: one card says so, not two. */}
-      <div className={nothing ? '' : 'grid items-start gap-3 lg:grid-cols-[17rem_minmax(0,1fr)] 2xl:grid-cols-[19rem_minmax(0,1fr)]'}>
-        <section aria-label={B.queue} className={`card p-2 ${nothing ? '' : 'lg:sticky lg:top-[4.5rem]'}`}>
-          <div className="max-h-[14rem] space-y-1.5 overflow-y-auto p-0.5 lg:max-h-[calc(100vh-9rem)]">
-            {listed !== tab ? (
-              <p className="px-4 py-8 text-center text-slate-600">{loading ? t.overview.loadingIntents : B.loadListErr}</p>
-            ) : items.length === 0 ? (
-              <div className="px-4 py-8 text-center text-slate-500"><Art name="tray" className="mx-auto mb-2.5 h-9 w-9" /><p>{ui.emptyQueue}</p></div>
-            ) : (
-              items.map((it) => {
-                const current = it.action_id === selectedId;
-                return (
-                  <button
-                    key={it.action_id}
-                    type="button"
-                    disabled={busy || changingRole}
-                    aria-current={current}
-                    title={it.action_id}
-                    onClick={() => { pinned.current = ''; select(it.action_id); }}
-                    className={`flex w-full items-center gap-2.5 px-2.5 py-2 ${current ? 'pick-on' : 'pick'}`}
-                  >
-                    <ToolTile tool={it.tool_name} className="h-9 w-9" />
-                    <span className="min-w-0 flex-1">
-                      <span className="block truncate text-[13px] font-semibold text-slate-900">{toolWord(it.tool_name)} {amount(it.action?.arguments)}</span>
-                      <span className="block truncate font-mono text-xs text-slate-500">{ago(it.created_at)}{it.required_routes?.length > 0 && ` · ${it.required_routes.map(routeWord).join(' + ')}`}</span>
-                      {it.failure_reason && <span className="block truncate text-xs text-slate-600" title={it.failure_reason}>{reasonWord(it.failure_reason)}</span>}
-                      {(tab === 'RUNNING' || it.state !== tab) && <span className="mt-1 block"><LiveState state={it.state} /></span>}
-                      <Marks marks={marksOf(it, myId)} />
-                    </span>
-                  </button>
-                );
-              })
-            )}
+      </header>
+      {notice && <Note kind={notice.kind}>{notice.text}
+        {notice.actionId && <Link className="btn-link ml-3" to={'/audit?action_id=' + encodeURIComponent(notice.actionId)}>{B.viewAuditTrail}</Link>}
+      </Note>}
+      <div className="split" style={{'--list-width':width+'px'} as React.CSSProperties}>
+        <section ref={listPane} className="requests" aria-label={B.queue}>
+          <div className="search-row">
+            <label className="finder"><Search size={15}/><input type="search" disabled={busy} value={query} aria-label={c.search} placeholder={c.search} onChange={e => {
+              firstLoad.current = false;
+              setQuery(e.target.value);
+              if (linked) choose('');
+              pinned.current = '';
+            }}/></label>
+            {(toolFilter || stateFilter) && <button className="filter" onClick={() => switchTab(tab,'')}>{toolFilter || stateWord(stateFilter)}<X size={12}/></button>}
           </div>
+          <div className="request-list" key={tab+offset+search}>
+            {listed !== tab ? <p className="empty">{loading ? t.overview.loadingIntents : B.loadListErr}</p> :
+              items.length===0 ? <div className="empty">{search ? c.noMatch : c.empty}
+                {tab !== 'all' && <button className="btn-link mt-3" onClick={() => switchTab('all')}>{c.all} ({counts?.all}) →</button>}
+              </div> : items.map(it => (
+              <button key={it.action_id} type="button" disabled={busy || changingRole} aria-current={it.action_id===selectedId}
+                title={it.action_id} onClick={() => choose(it.action_id)} className="request-item">
+                <span><ToolTile tool={it.tool_name} className="h-7 w-7"/><b>{toolWord(it.tool_name)} {amount(it.action?.arguments)}</b><time>{ago(it.created_at)}</time></span>
+                <span><code>{it.action?.target.id || it.action_id}</code><LiveState state={it.state}/></span>
+                <span><small>{it.actor_id}</small><small>{it.required_routes?.map(routeWord).join(' + ')}</small></span>
+                <Marks marks={marksOf(it,myId)}/>
+              </button>))}
+          </div>
+          {totalRows > PAGE_SIZE && <div className="pager">
+            <button className="icon-button" title={c.previous} disabled={busy || offset===0} onClick={() => {choose('');setOffset(offset-PAGE_SIZE);}}><ChevronLeft size={15}/></button>
+            {offset+1} – {Math.min(offset+PAGE_SIZE,totalRows)} / {totalRows}
+            <button className="icon-button" title={c.next} disabled={busy || offset+PAGE_SIZE>=totalRows} onClick={() => {choose('');setOffset(offset+PAGE_SIZE);}}><ChevronRight size={15}/></button>
+          </div>}
+          <div role="separator" className="grip" tabIndex={0} aria-label={c.resize} aria-orientation="vertical" aria-valuemin={340} aria-valuemax={420} aria-valuenow={width}
+            onPointerDown={e => e.currentTarget.setPointerCapture(e.pointerId)}
+            onPointerMove={e => {if(e.currentTarget.hasPointerCapture(e.pointerId)) resize(e.clientX - (listPane.current?.getBoundingClientRect().left || 0));}}
+            onKeyDown={e => {if (e.key==='ArrowLeft' || e.key==='ArrowRight') {e.preventDefault();resize(width+(e.key==='ArrowLeft'?-10:10));}}}/>
         </section>
-
-        {nothing ? null : !intent ? (
-          <div className="card flex min-h-[16rem] flex-col items-center justify-center p-4 text-center text-sm text-slate-500"><Art name="tray" className="mb-2.5 h-9 w-9" />{B.selectPrompt}</div>
-        ) : (
-          <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
-            <div className="card relative p-4">
-              <Hero tool={intent.tool_name} />
-              <div className="relative space-y-3">
+        <article className="request-detail" key={selectedId}>
+          <button className="back btn-link" disabled={busy} onClick={() => choose('')}><ArrowLeft size={15}/> {c.back}</button>
+          {!intent ? !nothing && <div className="empty"><Art name="tray" className="mb-3 h-8 w-8"/>{detailLoading ? '…' : B.selectPrompt}</div> : <>
+            <div className="detail-scroll">
+              <div className="detail-body">
                 <section className="sm:pr-12">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                     <h2 className="text-xl font-semibold tracking-[-0.025em] text-slate-900">
@@ -419,16 +446,22 @@ export function Inbox() {
                   )}
                 </section>
 
-                <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)]">
-                  <section className="panel px-4 py-2.5">
-                    <h3 className="flex items-center gap-2 text-[13px] font-semibold text-slate-900"><Art name="robot" className="h-6 w-6" />{ui.request}</h3>
-                    <div className="mt-1"><Values data={intent.action?.arguments} /></div>
-                  </section>
-                  <section className="panel px-4 py-2.5">
-                    <h3 className="flex flex-wrap items-center gap-x-2 text-[13px] font-semibold text-slate-900"><Art name="database" className="h-6 w-6" />{ui.verified}</h3>
-                    <div className="mt-1"><Values wide data={intent.fact_snapshot} /></div>
-                  </section>
-                </div>
+                <section className="info-panel">
+                  <h3><FileText size={15}/>{c.request}<Link to={'/actions/'+encodeURIComponent(intent.tool_name)}>{intent.tool_name} ↗</Link></h3>
+                  <div className="request-source">
+                    <code>{intent.actor_type && intent.actor_type+' · '}{intent.actor_id}</code>
+                    {intent.agent_id && <code>Agent · {intent.agent_id}</code>}
+                    {intent.subject_id && <code>subject_id · {intent.subject_id}</code>}
+                    {intent.request_id && <CopyHash value={intent.request_id}/>}
+                  </div>
+                  <Values wide data={intent.action?.arguments}/>
+                </section>
+                <section className="info-panel">
+                  <h3><Database size={15}/>{c.verified} <small className="font-normal text-slate-500">{c.atCheck}</small>
+                    {intent.fact_source_version && <code title={c.source}>{intent.fact_source_version}</code>}
+                  </h3>
+                  <Values wide data={intent.fact_snapshot}/>
+                </section>
                 {claims && (
                   <section className="rounded-[5px] border border-border bg-[#fafafa] px-4 py-3">
                     <h3 className="text-[13px] font-semibold text-slate-900">{ui.claim}<span className="ml-3 font-normal text-slate-500">{ui.claimHint}</span></h3>
@@ -437,9 +470,22 @@ export function Inbox() {
                   </section>
                 )}
 
-            <section aria-label={ui.decide} className={`space-y-3 panel px-4 py-2.5 ${pending ? 'dock' : ''}`}>
-              <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
-                <h3 className="card-title">{pending || review || intent.state === 'UNKNOWN' ? ui.decide : ui.result}</h3>
+            <section className="info-panel space-y-3">
+              <h3><ListChecks size={16}/>{c.checks}
+                <Link title={intent.policy_version} to={'/policies?tool='+encodeURIComponent(intent.tool_name)}>{intent.policy_version.slice(0,18)} ↗</Link>
+              </h3>
+              {matched.map((hit,i) => {
+                const main = !!primary && hit.reason_code === primary;
+                return <div className="rule-hit" data-main={main} key={hit.rule_id+i}>
+                  {primary && hit.reason_code && <span>{main ? c.primary : c.other}</span>}
+                  <code>{hit.rule_id}</code>
+                  {hit.reason_code && <small>{reasonWord(hit.reason_code)}</small>}
+                  {hit.decision && <StatusBadge value={hit.decision}/>}
+                </div>;
+              })}
+              {!matched.length && <p className="text-xs text-slate-500">{decisionReason ? reasonWord(decisionReason) : c.noData}</p>}
+              <ActionChecks detail={detail!} />
+              <div className="flex flex-wrap items-center gap-2">
                 {intent.required_routes.length > 0 && (
                   <>
                     <ul className="flex flex-wrap gap-2.5">
@@ -492,15 +538,7 @@ export function Inbox() {
                   </div>
                 </div>
               )}
-              {nextRole && (
-                <Note>
-                  <p>{review ? B.quarantineRoleNote : pending ? `${B.awaitingPrefix} ${remaining.map(routeWord).join(` ${B.andWord} `)}` : B.unknownRoleNote}</p>
-                  <button type="button" disabled={actionDisabled} className="btn-primary mt-3" onClick={() => { setNotice(null); void switchDemoRole(nextRole.id); }}>
-                    {B.switchToPrefix} {roleLabel(nextRole.id, nextRole.label)}
-                  </button>
-                  <p className="mt-2 text-xs">{B.roleSwitchNote}</p>
-                </Note>
-              )}
+              {missing && <p className="text-slate-600">{pending ? B.awaitingPrefix+' '+remaining.map(routeWord).join(' + ') : review ? B.quarantineRoleNote : B.unknownRoleNote}</p>}
               {ownAction && <Note kind="warn">{t.errors.SELF_REVIEW_FORBIDDEN}</Note>}
               {intent.state === 'PENDING_APPROVAL' && (
                 <>
@@ -514,9 +552,73 @@ export function Inbox() {
                     <Note key={r.route_id}>{fill(I.assigned, { person: r.assigned_to!, route: routeWord(r.route_id) })}</Note>
                   ))}
                   {way?.delegation && <Note>{fill(I.behalfHint, { person: way.delegation.delegator, time: formatTime(way.delegation.ends_at) })}</Note>}
-                  <div className="flex flex-wrap items-end gap-3">
+                </>
+              )}
+              {review && <Note kind="warn">{failure && failure+' '}{B.quarantineBanner}</Note>}
+              {intent.state==='UNKNOWN' && <>
+                <Note kind="warn">{failure && failure+' '}{B.unknownBanner}</Note>
+                <ReconcileNote detail={detail!} status={polling.status} onRefresh={polling.resume}/>
+              </>}
+            </section>
+            {pending && (
+              <HandOver key={`${intent.action_id}|${round}|${routes.filter((r) => r.may_reassign).map((r) => r.route_id + r.assigned_to).join()}`}
+                intent={intent} routes={routes.filter((r) => r.may_reassign)} disabled={actionDisabled}
+                onSend={(body) => void runAction(async () => {
+                  const res = await api.reassign(token, intent, body);
+                  const to = { person: res.reassignment.assigned_to, route: routeWord(res.reassignment.route_id) };
+                  const text = fill(people.handOver.done, to);
+                  return res.verified ? { intent: res.intent, text } : { intent: res.intent, kind: 'warn', text: `${text} ${fill(people.handOver.unverified, to)}` };
+                })} />
+            )}
+              </div>
+              <aside className="detail-records">
+              <Link className="btn-link" to={'/audit?action_id='+encodeURIComponent(intent.action_id)}>{B.viewAuditTrail} ↗</Link>
+              {detail?.notification_previews?.map(group => <NotificationPreviewCard key={group.channel_id} groups={[group]}/>)}
+              {intent.state === 'SUCCEEDED' && intent.result && (
+                <Section title={c.executionResult}>
+                  <pre className="max-h-64 overflow-auto text-xs">{JSON.stringify(intent.result, null, 2)}</pre>
+                </Section>
+              )}
+              <ActionRecord detail={detail!} timeline={timeline} />
+              <Section title={ui.technical}>
+                <dl className="grid gap-x-10 gap-y-2 md:grid-cols-2">
+                  {([
+                    [ui.actionId, <CopyHash value={intent.action_id} length={24} />],
+                    [ui.toolName, intent.tool_name],
+                    [ui.stateCode, `${intent.state} · v${intent.version}`],
+                    [ui.whyResult, reasonCode || '—'],
+                    [ui.rules, matched.map(hit => hit.rule_id).join(', ') || '—'],
+                    ['tenant_id', intent.tenant_id],
+                    ['subject_id', intent.subject_id || '—'],
+                    ['policy_version', <CopyHash value={intent.policy_version} />],
+                    ['source_version', intent.fact_source_version || '—'],
+                    ['snapshot_hash', <CopyHash value={intent.fact_snapshot_hash} />],
+                    ['action_hash', <CopyHash value={intent.action_hash} />],
+                    ...(evalResult?.notify_channels?.length ? [[ui.notifies, evalResult.notify_channels.join(', ')]] : []),
+                    ...(intent.manual_resolve_evidence_ref ? [['evidence_ref', intent.manual_resolve_evidence_ref]] : []),
+                  ] as [string, React.ReactNode][]).map(([name, value]) => (
+                    <div key={name} className="flex items-baseline justify-between gap-3 border-b border-slate-100 py-1.5">
+                      <dt className="shrink-0 text-slate-500">{name}</dt>
+                      <dd className="min-w-0 text-right font-mono text-xs text-slate-800">{value}</dd>
+                    </div>
+                  ))}
+                </dl>
+                <div className="mt-3 grid gap-3 md:grid-cols-2">
+                  {([[ui.rawRequest, intent.action?.arguments], [ui.rawFacts, intent.fact_snapshot]] as const).map(([name, value]) => value && (
+                    <div key={name} className="min-w-0">
+                      <p className="font-mono text-xs text-slate-500">{name}</p>
+                      <pre className="mt-1.5 max-h-56 overflow-auto rounded-[5px] border border-border bg-[#f4f4f5] p-3.5 font-mono text-xs text-slate-800">{JSON.stringify(value, null, 2)}</pre>
+                    </div>
+                  ))}
+                </div>
+              </Section>
+              </aside>
+            </div>
+            {!!detail?.manual_actions?.length && <section aria-label={ui.decide} className="disposition">
+              {pending && (may('approve') || may('reject')) && (<>
+                  <div className="approval-form">
                     {(ways.length > 1 || (ways.length === 1 && !way)) && (
-                      <div className="min-w-[13rem] flex-1 sm:flex-none">
+                      <div className="route-select">
                         <label className="label" htmlFor="way">{ui.approveAs}</label>
                         <select id="way" value={way?.key || ''} onChange={(e) => setWayKey(e.target.value)} className="input">
                           {!way && <option value="">{I.choose}</option>}
@@ -524,7 +626,7 @@ export function Inbox() {
                         </select>
                       </div>
                     )}
-                    <div className="min-w-[15rem] flex-[1_1_100%] md:flex-1">
+                    <div className="approval-comment">
                       <label className="label" htmlFor="comment">{B.commentLabel}</label>
                       <input
                         id="comment"
@@ -534,7 +636,7 @@ export function Inbox() {
                         className="input"
                       />
                     </div>
-                    <button
+                    {may('approve') && <button
                       type="button"
                       disabled={actionDisabled || waitsForPolicy || !way}
                       onClick={() =>
@@ -543,11 +645,11 @@ export function Inbox() {
                           return { intent: res.intent, text: `${routeWord(way!.route)} ${B.routeApprovedMid} ${stateWord(res.intent.state)}` };
                         })
                       }
-                      className="btn-approve min-w-[9rem] max-w-full flex-1 sm:flex-none"
+                      className="btn-approve"
                     >
                       <span className="truncate">{way?.delegation ? fill(I.approveFor, { person: way.delegation.delegator }) : B.approveBtn}</span>
-                    </button>
-                    <button
+                    </button>}
+                    {may('reject') && <button
                       type="button"
                       disabled={actionDisabled || (!managing && !intent.required_routes.some(canApproveRoute) && !rejectWith(detail!, canApproveRoute)) || !reason.trim()}
                       onClick={() =>
@@ -556,17 +658,16 @@ export function Inbox() {
                           return { intent: res.intent, text: B.intentRejected };
                         })
                       }
-                      className="btn-danger min-w-[7rem] flex-1 sm:flex-none"
+                      className="btn-danger"
                     >
                       <span>{B.rejectBtn}</span>
-                    </button>
+                    </button>}
                   </div>
                 </>
               )}
 
-              {intent.state === 'QUARANTINED' && (
+              {review && (may('release_quarantine') || may('close_quarantine')) && (
                 <>
-                  <Note kind="warn">{failure && `${failure} `}{B.quarantineBanner}</Note>
                   <div className="flex flex-wrap items-end gap-3">
                   <div className="min-w-[15rem] flex-[1_1_100%] md:flex-1">
                     <label className="label">{B.reviewReasonLabel}</label>
@@ -578,7 +679,7 @@ export function Inbox() {
                     />
                   </div>
                   <div className="flex flex-wrap gap-2">
-                    <button
+                    {may('release_quarantine') && <button
                       type="button"
                       disabled={actionDisabled || !!missing || !may('release_quarantine') || !reason.trim()}
                       onClick={() =>
@@ -590,8 +691,8 @@ export function Inbox() {
                       className="btn-approve"
                     >
                       <span>{B.releaseRecheckBtn}</span>
-                    </button>
-                    <button
+                    </button>}
+                    {may('close_quarantine') && <button
                       type="button"
                       disabled={actionDisabled || !!missing || !may('close_quarantine') || !reason.trim()}
                       onClick={() =>
@@ -603,20 +704,18 @@ export function Inbox() {
                       className="btn-danger"
                     >
                       <span>{B.rejectCloseBtn}</span>
-                    </button>
+                    </button>}
                   </div>
                   </div>
                 </>
               )}
 
-              {intent.state === 'UNKNOWN' && (
+              {intent.state === 'UNKNOWN' && may('resolve_unknown') && (
                 <>
-                  <Note kind="warn">{failure && `${failure} `}{B.unknownBanner}</Note>
-                  <ReconcileNote detail={detail!} status={polling.status} onRefresh={polling.resume} />
                   <fieldset disabled={actionDisabled || !!missing || !may('resolve_unknown') || confirming}>
                     <legend className="label">{B.resolveQuestion}</legend>
                     <div className="mt-1.5 grid gap-3 xl:grid-cols-3">
-                      {RESOLUTIONS.map((value) => (
+                      {RESOLUTIONS.filter(value => value !== 'NOT_APPLIED' || may('resolve_not_applied')).map((value) => (
                         <label
                           key={value}
                           className={`flex cursor-pointer items-start gap-2.5 px-3 py-2.5 text-sm ${
@@ -707,58 +806,9 @@ export function Inbox() {
                   )}
                 </>
               )}
-            </section>
-            {pending && (
-              <HandOver key={`${intent.action_id}|${round}|${routes.filter((r) => r.may_reassign).map((r) => r.route_id + r.assigned_to).join()}`}
-                intent={intent} routes={routes.filter((r) => r.may_reassign)} disabled={actionDisabled}
-                onSend={(body) => void runAction(async () => {
-                  const res = await api.reassign(token, intent, body);
-                  const to = { person: res.reassignment.assigned_to, route: routeWord(res.reassignment.route_id) };
-                  const text = fill(people.handOver.done, to);
-                  return res.verified ? { intent: res.intent, text } : { intent: res.intent, kind: 'warn', text: `${text} ${fill(people.handOver.unverified, to)}` };
-                })} />
-            )}
-              </div>
-            </div>
-
-              <ActionChecks detail={detail!} className="card px-4 py-3" />
-              <div className="folds">
-              <ActionRecord detail={detail!} timeline={timeline} />
-              <Section title={ui.technical}>
-                <dl className="grid gap-x-10 gap-y-2 md:grid-cols-2">
-                  {([
-                    [ui.actionId, <CopyHash value={intent.action_id} length={24} />],
-                    [ui.toolName, intent.tool_name],
-                    [ui.stateCode, `${intent.state} · v${intent.version}`],
-                    [ui.whyResult, reasonCode || '—'],
-                    [ui.rules, evalResult?.matched_rules?.join(', ') || '—'],
-                    ['tenant_id', intent.tenant_id],
-                    ['subject_id', intent.subject_id || '—'],
-                    ['policy_version', <CopyHash value={intent.policy_version} />],
-                    ['source_version', intent.fact_source_version || '—'],
-                    ['snapshot_hash', <CopyHash value={intent.fact_snapshot_hash} />],
-                    ['action_hash', <CopyHash value={intent.action_hash} />],
-                    ...(evalResult?.notify_channels?.length ? [[ui.notifies, evalResult.notify_channels.join(', ')]] : []),
-                    ...(intent.manual_resolve_evidence_ref ? [['evidence_ref', intent.manual_resolve_evidence_ref]] : []),
-                  ] as [string, React.ReactNode][]).map(([name, value]) => (
-                    <div key={name} className="flex items-baseline justify-between gap-3 border-b border-slate-100 py-1.5">
-                      <dt className="shrink-0 text-slate-500">{name}</dt>
-                      <dd className="min-w-0 text-right font-mono text-xs text-slate-800">{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-                <div className="mt-3 grid gap-3 md:grid-cols-2">
-                  {([[ui.rawRequest, intent.action?.arguments], [ui.rawFacts, intent.fact_snapshot]] as const).map(([name, value]) => value && (
-                    <div key={name} className="min-w-0">
-                      <p className="font-mono text-xs text-slate-500">{name}</p>
-                      <pre className="mt-1.5 max-h-56 overflow-auto rounded-[5px] border border-border bg-[#f4f4f5] p-3.5 font-mono text-xs text-slate-800">{JSON.stringify(value, null, 2)}</pre>
-                    </div>
-                  ))}
-                </div>
-              </Section>
-              </div>
-          </div>
-        )}
+            </section>}
+          </>}
+        </article>
       </div>
     </div>
   );

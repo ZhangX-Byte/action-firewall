@@ -34,7 +34,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
-const Version = "1.0.0"
+const Version = "1.1.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -137,6 +137,9 @@ func New(opts Options) (*Server, error) {
 	s.mountSignIn()
 	s.mux.Handle("GET /api/v1/meta", s.requireApprover(s.handleMeta))
 	s.mux.Handle("GET /api/v1/stats", s.requireApprover(s.handleStats))
+	s.mux.Handle("GET /api/v1/actions", s.requireApprover(s.handleActions))
+	s.mux.Handle("GET /api/v1/actions/{tool_name}", s.requireApprover(s.handleActions))
+	s.mux.Handle("GET /api/v1/intents/counts", s.requireApprover(s.handleQueue))
 	s.mux.Handle("GET /api/v1/intents", s.requireApprover(s.handleListIntents))
 	s.mux.Handle("GET /api/v1/intents/{action_id}", s.requireApprover(s.handleGetIntent))
 	s.mux.Handle("GET /api/v1/intents/{action_id}/timeline", s.requireApprover(s.handleTimeline))
@@ -166,6 +169,7 @@ func New(opts Options) (*Server, error) {
 				"default_tenant": defaultTenant,
 				"default_role":   defaultRole,
 				"workspaces":     workspaces,
+				"roles":          publicDemoRoles(opts.Demo.Roles()),
 			})
 		})
 		s.mux.Handle("GET /api/v1/demo/state", s.requireApprover(s.handleDemoState))
@@ -446,6 +450,9 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request, approver id
 // Intents listing, detail and lifecycle disposition
 
 type intentSummary struct {
+	AgentID                  string          `json:"agent_id,omitempty"`
+	ActorType                string          `json:"actor_type,omitempty"`
+	RequestID                string          `json:"request_id,omitempty"`
 	TenantID                 string          `json:"tenant_id"`
 	ActionID                 string          `json:"action_id"`
 	ActorID                  string          `json:"actor_id"`
@@ -555,6 +562,14 @@ func toIntentSummary(it staging.Intent, includePayload bool) intentSummary {
 		out.RequiredRoutes = []string{}
 	}
 	if includePayload {
+		var e envelope.ActionEnvelope
+		if json.Unmarshal(it.ActionPayload, &e) == nil {
+			out.ActorType = redact.Text(e.TrustedContext.Actor.Type)
+			out.RequestID = redact.Text(e.RequestID)
+			if agent := e.TrustedContext.Agent; agent != nil {
+				out.AgentID = redact.Text(agent.ID)
+			}
+		}
 		out.Action = firewall.ShownAction(it)
 		out.Result = redact.JSON(it.ResultPayload)
 		out.FactSnapshot = redact.JSON(it.FactSnapshot)
@@ -579,6 +594,10 @@ func (s *Server) handleListIntents(w http.ResponseWriter, r *http.Request, appro
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
+	if q.Has("view") || q.Has("q") {
+		s.handleQueue(w, r, approver)
+		return
+	}
 	items, total, err := s.opts.Service.Store().ListIntents(r.Context(), ports.ListIntentsFilter{
 		TenantID: approver.TenantID,
 		State:    staging.State(strings.TrimSpace(q.Get("state"))),
@@ -660,6 +679,9 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 		"reassignments":   history,
 		"manual_actions":  manualActions(approver, who, it, routes, s.opts.Service.OpenReviews(it, grants, attempts, approver.ApproverID)),
 	}
+	if previews := notificationPreviews(it); len(previews) > 0 {
+		detail["notification_previews"] = previews
+	}
 	if len(told.Limits) > 0 {
 		detail["limits"] = told.Limits
 	}
@@ -678,7 +700,7 @@ func manualActions(approver identity.ApproverIdentity, who firewall.Reviewer, it
 		name string
 		may  bool
 	}{
-		{"approve", slices.ContainsFunc(routes, func(r firewall.RouteReview) bool { return r.Own || len(r.Lent) > 0 })},
+		{"approve", slices.ContainsFunc(routes, mayApproveRoute)},
 		{"reject", open.Reject && (canReject(approver, it) || mayRejectWith(who, it))},
 		{"release_quarantine", open.Release && canReviewQuarantine(approver)},
 		{"close_quarantine", open.Close && canReviewQuarantine(approver)},

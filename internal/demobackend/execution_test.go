@@ -164,6 +164,40 @@ func TestQueryAnswers(t *testing.T) {
 	r.wantApplied("in the end", "att_2")
 }
 
+func TestConsoleSampleWaitsForReview(t *testing.T) {
+	r := newRig(t)
+	req, err := http.NewRequest(http.MethodPost, r.url+"/demo/samples", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer synthetic-token")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res.Body.Close()
+	if res.StatusCode != http.StatusNoContent {
+		t.Fatal(res.Status)
+	}
+	a := first()
+	scope := r.scope(a, executor.PurposeExecute)
+	scope.TenantID, scope.Tool = WorkspaceCommerce, "refund_order"
+	scope.Target = envelope.TargetRef{Type: "order", ID: "order_8452"}
+	send := r.request(a)
+	send.Envelope.TrustedContext.TenantID = scope.TenantID
+	send.Envelope.Action = envelope.UntrustedAction{Tool: envelope.ToolRef{Name: scope.Tool, Version: "1"}, Target: scope.Target, Arguments: json.RawMessage(`{"amount":380,"currency":"CNY"}`)}
+	send.Credential = r.issue(scope)
+	r.wantState("accepted without receipt", executor.Run(t.Context(), r.ex, send), staging.Unknown)
+	// The original credential has expired. A fresh query must still be
+	// inconclusive and the downstream must not have applied a payment.
+	r.backendTime(r.now.Add(2 * time.Minute))
+	scope.Purpose, scope.ExpiresAt = executor.PurposeQuery, r.now.Add(3*time.Minute)
+	answer := executor.RunQuery(t.Context(), r.ex, executor.QueryRequest{TenantID: scope.TenantID, ActionID: a.id, AttemptID: a.attempt, IdempotencyKey: a.key, ActionHash: a.hash, Credential: r.issue(scope)})
+	if answer.Status != executor.QueryInProgress || len(r.b.Journal().Applied) != 0 {
+		t.Fatalf("unexpected sample result %s", answer.Status)
+	}
+}
+
 func TestQueryCredentialCannotExecute(t *testing.T) {
 	r := newRig(t)
 	req := r.request(first())

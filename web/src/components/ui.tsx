@@ -96,13 +96,12 @@ export function Values({ data, wide }: { data?: Record<string, unknown>; wide?: 
 export function PageHead({ title, children }: { title: string; children?: React.ReactNode }) {
   return (
     <>
-      <h1 className="sr-only">{title}</h1>
+      <h1 className="page-title">{title}</h1>
       {children && <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-border pb-2">{children}</div>}
     </>
   );
 }
 
-// Website [role="tab"] underline grammar: clean baseline + 2px #2563EB bottom bar.
 export function Tabs<K extends string>({ label, items, value, disabled, onChange }: {
   label: string; items: { key: K; label: React.ReactNode; title?: string; badge?: React.ReactNode; urgent?: boolean }[]; value: K; disabled?: boolean; onChange: (key: K) => void;
 }) {

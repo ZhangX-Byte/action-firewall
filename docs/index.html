@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <title>Action Firewall – Write permissions and approvals for AI agents</title>
-  <meta name="description" content="Set rules for database changes, pull requests and refunds. Check the caller and business records before an AI agent can write.">
+  <title>Action Firewall – Permissions for AI coding tools over MCP</title>
+  <meta name="description" content="Connect an AI coding tool over MCP. Set rules for database changes, pull request merges and refunds. Run a local demo or deploy for your team.">
   <link rel="canonical" href="https://zhangx-byte.github.io/action-firewall/">
-  <meta property="og:title" content="Action Firewall – Write permissions and approvals for AI agents">
-  <meta property="og:description" content="Set rules for database changes, pull requests and refunds. Check the caller and business records before an AI agent can write.">
+  <meta property="og:title" content="Action Firewall – Permissions for AI coding tools over MCP">
+  <meta property="og:description" content="Connect an AI coding tool over MCP. Set rules for database changes, pull request merges and refunds. Run a local demo or deploy for your team.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zhangx-byte.github.io/action-firewall/">
   <link rel="icon" href="./mark.svg" type="image/svg+xml">
@@ -54,11 +54,12 @@
     <div class="wrap bar">
       <a class="brand" href="#top"><img src="./mark.svg" width="25" height="28" alt=""><span>Action Firewall</span></a>
       <nav id="menu" aria-label="Main">
-        <a href="#playground" data-i18n="nav.playground">Playground</a>
-        <a href="#capabilities" data-i18n="nav.capabilities">Capabilities</a>
-        <a href="#how" data-i18n="nav.how">How it works</a>
+        <a href="#connect" data-i18n="nav.connect">MCP setup</a>
+        <a href="#fit" data-i18n="nav.fit">Use cases</a>
+        <a href="#playground" data-i18n="nav.playground">Policy preview</a>
+        <a href="#capabilities" data-i18n="nav.capabilities">For teams</a>
         <a href="#blueprints" data-i18n="nav.blueprints">Blueprints</a>
-        <a href="#quickstart" data-i18n="nav.quickstart">Quickstart</a>
+        <a href="#quickstart" data-i18n="nav.quickstart">Install</a>
       </nav>
       <div class="bar-actions">
         <label class="lang-switch" title="Switch language">
@@ -83,132 +84,200 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <a class="release-pill" href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer">
-            <span class="release-ver">v1.0.0</span><span aria-hidden="true">·</span>
+            <span class="release-ver">v1.1.0</span><span aria-hidden="true">·</span>
             <span data-i18n="hero.releaseText">Stable 1.x, Go SDK &amp; OIDC sign-in</span>
           </a>
-          <h1 data-i18n-html="hero.title"><span>Set the rules for</span> <em>what AI can do.</em></h1>
-          <p class="hero-sub" data-i18n="hero.desc">Before an AI agent changes a database, merges code or issues a refund, Action Firewall checks who made the request and what your records show. Your rules decide which requests can run, which need approval and which to block.</p>
+          <h1 data-i18n-html="hero.title"><span>Set permissions for</span><em>your AI coding tools.</em></h1>
+          <p class="hero-sub" data-i18n="hero.desc">Connect your coding assistant over MCP. Let it update staging, ask a teammate before it writes to production, and block changes without a WHERE clause.</p>
           <div class="hero-actions">
-            <a class="btn btn-primary btn-lg" href="./demo/"><span data-i18n="hero.ctaDemo">Try in your browser</span><svg><use href="#arrow"/></svg></a>
-            <a class="btn btn-secondary btn-lg" href="https://www.bilibili.com/video/BV1yjUVzUEAW/" target="_blank" rel="noopener noreferrer"><svg class="play-icon"><use href="#play"/></svg><span data-i18n="hero.ctaVideo">Watch Video</span></a>
-            <a class="btn btn-ghost btn-lg" href="https://github.com/ZhangX-Byte/action-firewall" target="_blank" rel="noopener noreferrer"><svg><use href="#github"/></svg><span>GitHub</span></a>
+            <a class="btn btn-primary btn-lg" href="#connect"><span data-i18n="hero.connect">Connect a tool</span><svg><use href="#arrow"/></svg></a>
+            <a class="btn btn-secondary btn-lg" href="./demo/"><svg class="play-icon"><use href="#play"/></svg><span data-i18n="hero.ctaDemo">Try in browser</span></a>
+            <a class="btn btn-ghost btn-lg" href="#capabilities"><span data-i18n="hero.teams">For teams</span><svg class="sm"><use href="#arrow"/></svg></a>
           </div>
         </div>
 
-        <figure class="arch-card">
-          <figcaption class="arch-top">
-            <span class="arch-label" data-i18n="hero.archLabel">Request flow</span>
-            <span class="arch-badge">MCP · REST · CLI</span>
-          </figcaption>
-          <div class="arch-stage">
-            <div class="arch-sources" role="group" aria-labelledby="source-label">
-              <span id="source-label" class="sr-only" data-i18n="hero.archSourceKicker">Incoming requests</span>
-              <span><svg><use href="#agent"/></svg>Agent / MCP</span>
-              <span title="GitHub / GitLab / Yunxiao CI"><svg><use href="#git"/></svg>CI Pipeline</span>
-              <span><svg><use href="#code"/></svg>REST</span>
-            </div>
-            <svg class="rails incoming" viewBox="0 0 600 68" preserveAspectRatio="none" aria-hidden="true">
-              <g class="traces">
-                <path id="in-a" d="M100 0v13l18 18h82l20 20v17"/>
-                <path id="in-b" d="M300 0v68"/>
-                <path id="in-c" d="M500 0v13l-18 18h-82l-20 20v17"/>
-              </g>
-              <g class="pins"><path d="M96 0h8m192 0h8m192 0h8M216 68h8m72 0h8m72 0h8"/></g>
-              <g class="signals"><use href="#in-a"/><use href="#in-b"/><use href="#in-c"/></g>
-            </svg>
-            <div class="arch-core">
-              <div class="core-head">
-                <span class="core-brand"><img src="./mark.svg" width="20" height="22" alt="">Action Firewall</span>
-                <span class="core-sub" data-i18n="hero.archCoreSub">Policy engine · No LLM calls</span>
-              </div>
-              <ol class="core-pillars">
-                <li><span data-i18n="hero.pillarIdentity">Identity</span></li>
-                <li><span data-i18n="hero.pillarFacts">Records &amp; limits</span></li>
-                <li><span data-i18n="hero.pillarCel">CEL + SQL</span></li>
-                <li><span data-i18n="hero.pillarCas">Worker + CAS</span></li>
-              </ol>
-            </div>
-            <svg class="rails outgoing" viewBox="0 0 600 68" preserveAspectRatio="none" aria-hidden="true">
-              <g class="traces">
-                <path id="out-a" d="M165 0v12l-20 20H95L75 52v16"/>
-                <path id="out-b" d="M255 0v20l-30 30v18"/>
-                <path id="out-c" d="M345 0v20l30 30v18"/>
-                <path id="out-d" d="M435 0v12l20 20h50l20 20v16"/>
-              </g>
-              <g class="pins"><path d="M161 0h8m82 0h8m82 0h8m82 0h8M71 68h8m142 0h8m142 0h8m142 0h8"/></g>
-              <g class="signals"><use href="#out-a"/><use href="#out-b"/><use href="#out-c"/><use href="#out-d"/></g>
-            </svg>
-            <div class="arch-outcomes">
-              <a class="outcome-pill tone-allow" href="#playground" data-jump-tab="sql" data-jump-sql="staging_allow">
-                <strong>ALLOW</strong><em data-i18n="hero.outAllow">Run the action</em>
-              </a>
-              <a class="outcome-pill tone-deny" href="#playground" data-jump-tab="sql" data-jump-sql="subquery_deny">
-                <strong>DENY</strong><em data-i18n="hero.outDeny">Block request</em>
-              </a>
-              <a class="outcome-pill tone-approve" href="#playground" data-jump-tab="ci">
-                <strong>APPROVE</strong><em data-i18n="hero.outApprove">Peer approval</em>
-              </a>
-              <a class="outcome-pill tone-quarantine" href="#playground" data-jump-tab="refund">
-                <strong>QUARANTINE</strong><em data-i18n="hero.outQuarantine">Hold for review</em>
-              </a>
-            </div>
+        <figure class="trace" aria-labelledby="trace-title">
+          <figcaption id="trace-title" class="sr-only" data-i18n="trace.label">Sample SQL requests</figcaption>
+          <div class="trace-options" role="group" aria-labelledby="trace-title">
+            <button type="button" data-example="staging_allow" aria-pressed="false"><svg><use href="#terminal"/></svg><span data-i18n="trace.staging">Staging</span></button>
+            <button type="button" data-example="prod_approve" aria-pressed="true"><svg><use href="#database"/></svg><span data-i18n="trace.prod">Production</span></button>
+            <button type="button" data-example="subquery_deny" aria-pressed="false"><svg><use href="#code"/></svg><span data-i18n="trace.unsafe">No WHERE</span></button>
           </div>
-          <div class="arch-targets">
-            <span class="target-tag"><svg><use href="#database"/></svg>DB / SQL</span>
-            <span class="target-tag"><svg><use href="#git"/></svg>Git / CI</span>
-            <span class="target-tag"><svg><use href="#receipt"/></svg>ERP / Go SDK</span>
-            <span class="target-tag"><svg><use href="#bell"/></svg>Feishu · Slack · DingTalk</span>
+          <svg class="rails" viewBox="0 0 600 54" preserveAspectRatio="none" aria-hidden="true">
+            <path d="M100 0v11l15 15h153l15 15v13" />
+            <path d="M300 0v54" />
+            <path d="M500 0v11l-15 15H332l-15 15v13" />
+          </svg>
+          <div class="trace-window" aria-live="polite" aria-atomic="true">
+            <div class="trace-title"><svg><use href="#terminal"/></svg><strong>execute_sql</strong><span data-i18n="trace.sample">MCP example</span></div>
+            <div class="trace-query">
+              <code id="trace-target"></code>
+              <pre><code id="trace-sql"></code></pre>
+            </div>
+            <div class="trace-rule">
+              <div><img src="./mark.svg" alt="" width="18" height="20"><strong>Action Firewall</strong><span id="trace-rows"></span></div>
+              <code id="trace-match"></code>
+            </div>
+            <a id="trace-link" href="#playground" data-jump-tab="sql" data-jump-sql="prod_approve">
+              <span class="verdict-badge" id="trace-decision"></span><span id="trace-summary"></span><svg><use href="#arrow"/></svg>
+            </a>
           </div>
         </figure>
       </div>
-      <div class="wrap proof-strip" role="list" aria-label="Key characteristics">
-        <span role="listitem"><svg><use href="#code"/></svg><span data-i18n="hero.proofGo">Go + Zero-Dep SDK</span></span>
-        <span role="listitem"><svg><use href="#cpu"/></svg><span data-i18n="hero.proofNoLlm">No LLM calls</span></span>
-        <span role="listitem"><svg><use href="#shield"/></svg><span data-i18n="hero.proofStable">Stable 1.x API</span></span>
-        <span role="listitem"><svg><use href="#database"/></svg>MySQL 8.0+ / 8.4</span>
-        <a role="listitem" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE"><svg><use href="#license"/></svg>Apache-2.0</a>
-      </div>
     </section>
 
-    <!-- 2. When to Use vs. When NOT to Use -->
-    <section id="fit" class="section">
+    <section id="connect" class="section">
       <div class="wrap">
         <div class="section-head">
           <div>
-            <p class="eyebrow" data-i18n="fit.eyebrow">Use cases</p>
-            <h2 data-i18n="fit.title">When to use Action Firewall</h2>
+            <p class="eyebrow" data-i18n="nav.connect">MCP setup</p>
+            <h2 id="client-heading" data-i18n="connect.title">Which tool do you use?</h2>
+          </div>
+          <div class="switch-group" id="connection-mode">
+            <button type="button" data-mode="local" aria-pressed="true" data-i18n="connect.local">Local demo</button>
+            <button type="button" data-mode="team" aria-pressed="false" data-i18n="connect.team">Team server</button>
           </div>
         </div>
-        <p class="lead" data-i18n="fit.lead">An agent only needs read access to summarize a complaint. To issue a refund it must also check who owns the order, how much was paid and whether someone needs to approve it.</p>
-        <div class="fit-grid">
-          <div class="fit-card fit-no">
-            <div class="fit-card-head">
-              <span class="fit-type" data-i18n="fit.noBadge">Application code</span>
-              <h3 data-i18n="fit.noTitle">When existing checks are enough</h3>
+        <div class="client-list" role="group" aria-labelledby="client-heading">
+          <button type="button" data-client="codex" aria-pressed="true"><img src="./clients/codex.svg" width="23" height="23" alt="">Codex</button>
+          <button type="button" data-client="claudecode" aria-pressed="false"><img src="./clients/claudecode.svg" width="23" height="23" alt="">Claude Code</button>
+          <button type="button" data-client="cursor" aria-pressed="false"><img src="./clients/cursor.svg" width="23" height="23" alt="">Cursor</button>
+          <button type="button" data-client="antigravity" aria-pressed="false"><img src="./clients/antigravity.svg" width="23" height="23" alt="">Antigravity</button>
+          <button type="button" data-client="workbuddy" aria-pressed="false"><img src="./clients/workbuddy.svg" width="23" height="23" alt="">WorkBuddy</button>
+          <button type="button" data-client="opencode" aria-pressed="false"><img src="./clients/opencode.svg" width="23" height="23" alt="">OpenCode</button>
+        </div>
+        <div class="setup-grid">
+          <div class="setup-start">
+            <h3><span>01</span><span id="start-label"></span></h3>
+            <div id="local-setup">
+              <p data-i18n="connect.localInfo"></p>
+              <div class="code-box" data-code-group="start">
+                <div class="code-box-head"><span>macOS / Linux</span><button type="button" class="copy-btn" data-copy-group="start"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
+                <pre><code>curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.sh | sh
+action-firewall demo</code></pre>
+              </div>
+              <p data-i18n-html="connect.caller"></p>
             </div>
-            <ul>
-              <li data-i18n="fit.no1">Standard checkout, scheduled payments, or fixed fee splits that already follow rules in your application.</li>
-              <li data-i18n="fit.no2">Read-only work such as answering questions, searching documents, or summarizing logs.</li>
-              <li data-i18n="fit.no3">Local scripts where the person running the command can confirm it in the terminal.</li>
-            </ul>
+            <div id="team-setup" hidden>
+              <p data-i18n-html="connect.teamInfo"></p>
+              <a class="source-link" href="#deployment"><span data-i18n="connect.deploy"></span><svg><use href="#arrow"/></svg></a>
+            </div>
+            <p id="credential-note"></p>
+            <details id="shell-setup" class="scope-details">
+              <summary data-i18n="connect.shell"></summary>
+              <p data-i18n="connect.shellHelp"></p>
+              <div class="code-box" data-code-group="variable">
+                <div class="code-box-head"><span>bash / zsh</span><button type="button" class="copy-btn" data-copy-group="variable"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
+                <pre><code>read -rs AF_CALLER_TOKEN &amp;&amp; export AF_CALLER_TOKEN</code></pre>
+              </div>
+            </details>
           </div>
-          <div class="fit-card fit-yes">
-            <div class="fit-card-head">
-              <span class="fit-type" data-i18n="fit.yesBadge">Action Firewall</span>
-              <h3 data-i18n="fit.yesTitle">When writes need a separate check</h3>
+          <div class="setup-config">
+            <h3><span>02</span><span id="client-title"></span></h3>
+            <p id="client-help"></p>
+            <div class="code-box" data-code-group="client">
+              <div class="code-box-head"><span id="client-path"></span><button type="button" class="copy-btn" data-copy-group="client"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
+              <pre><code id="client-code"></code></pre>
             </div>
-            <ul>
-              <li data-i18n="fit.yes1">Database changes need an estimate of the rows affected and a second person to approve production writes.</li>
-              <li data-i18n="fit.yes2">Pull requests that need peer approval because an AI agent changed a sensitive file or submitted a large diff.</li>
-              <li data-i18n="fit.yes3">Refunds and settlements depend on several systems. A retry after a timeout could duplicate a payment.</li>
-            </ul>
-            <p class="fit-note" data-i18n="fit.note">For example, you can allow refunds up to ¥500 and ask Finance to review larger amounts.</p>
+            <a id="client-docs" class="source-link" target="_blank" rel="noopener noreferrer"><span data-i18n="connect.guide">Client documentation</span><svg><use href="#external"/></svg></a>
+          </div>
+          <div class="setup-test">
+            <h3><span>03</span><span data-i18n="connect.check"></span></h3>
+            <p id="connection-check"></p>
+            <div class="code-box" id="prompt-box" data-code-group="prompt">
+              <div class="code-box-head"><span data-i18n="connect.prompt"></span><button type="button" class="copy-btn" data-copy-group="prompt"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
+              <pre><code id="client-prompt"></code></pre>
+            </div>
+            <p id="connection-result"></p>
           </div>
         </div>
+        <p class="scope-note"><svg><use href="#shield"/></svg><span data-i18n="connect.scope"></span></p>
       </div>
     </section>
 
-    <!-- 3. Interactive 3-Tab Playground -->
+    <section id="fit" class="section">
+      <div class="wrap">
+        <p class="eyebrow" data-i18n="nav.fit">Use cases</p>
+        <h2 id="cases-heading" data-i18n="cases.title"></h2>
+        <div class="case-tabs" role="group" aria-labelledby="cases-heading">
+          <button type="button" data-case="personal" aria-pressed="true"><svg><use href="#terminal"/></svg><span data-i18n="cases.personal.name"></span></button>
+          <button type="button" data-case="ci" aria-pressed="false"><svg><use href="#git"/></svg><span data-i18n="cases.ci.name"></span></button>
+          <button type="button" data-case="engineering" aria-pressed="false"><svg><use href="#database"/></svg><span data-i18n="cases.engineering.name"></span></button>
+          <button type="button" data-case="finance" aria-pressed="false"><svg><use href="#receipt"/></svg><span data-i18n="cases.finance.name"></span></button>
+        </div>
+        <article class="case-body">
+          <div>
+            <h3 id="case-title"></h3>
+            <p id="case-details"></p>
+            <a class="source-link" id="case-link"><span></span><svg><use href="#arrow"/></svg></a>
+          </div>
+          <ol id="case-flow"></ol>
+        </article>
+        <details class="scope-details">
+          <summary data-i18n="fit.title"></summary>
+          <p class="lead" data-i18n="fit.lead"></p>
+          <div class="fit-grid">
+            <div class="fit-card fit-no">
+              <div class="fit-card-head">
+                <span class="fit-type" data-i18n="fit.noBadge">Application code</span>
+                <h3 data-i18n="fit.noTitle">When existing checks are enough</h3>
+              </div>
+              <ul>
+                <li data-i18n="fit.no1">Standard checkout, scheduled payments, or fixed fee splits that already follow rules in your application.</li>
+                <li data-i18n="fit.no2">Read-only work such as answering questions, searching documents, or summarizing logs.</li>
+                <li data-i18n="fit.no3">Local tasks that only read files and have no write credentials.</li>
+              </ul>
+            </div>
+            <div class="fit-card fit-yes">
+              <div class="fit-card-head">
+                <span class="fit-type" data-i18n="fit.yesBadge">Action Firewall</span>
+                <h3 data-i18n="fit.yesTitle">When writes need a separate check</h3>
+              </div>
+              <ul>
+                <li data-i18n="fit.yes1">Database changes need an estimate of the rows affected and a second person to approve production writes.</li>
+                <li data-i18n="fit.yes2">Pull requests that need peer approval because an AI agent changed a sensitive file or submitted a large diff.</li>
+                <li data-i18n="fit.yes3">Refunds and settlements depend on several systems. A retry after a timeout could duplicate a payment.</li>
+              </ul>
+              <p class="fit-note" data-i18n="fit.note">For example, you can allow refunds up to ¥500 and ask Finance to review larger amounts.</p>
+            </div>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <section id="custom" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow">Action Bundles</p>
+            <h2 data-i18n="custom.title"></h2>
+          </div>
+          <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/voucher-service"><span data-i18n="custom.source"></span><svg><use href="#external"/></svg></a>
+        </div>
+        <p class="lead" data-i18n="custom.lead"></p>
+        <div class="steps-grid">
+          <article class="step-card">
+            <div class="step-meta"><span>01</span><code>definition.yaml</code></div>
+            <h3 data-i18n="custom.define"></h3><p data-i18n="custom.args"></p>
+          </article>
+          <article class="step-card">
+            <div class="step-meta"><span>02</span><code>bundle.yaml</code></div>
+            <h3 data-i18n="custom.connect"></h3><p data-i18n="custom.facts"></p>
+          </article>
+          <article class="step-card">
+            <div class="step-meta"><span>03</span><code>policy.yaml</code></div>
+            <h3 data-i18n="custom.rules"></h3><p data-i18n="custom.limits"></p>
+          </article>
+        </div>
+        <div class="code-box" data-code-group="voucher">
+          <div class="code-box-head"><span data-i18n="custom.validate"></span><button type="button" class="copy-btn" data-copy-group="voucher"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
+          <pre><code>action-firewall bundle check examples/voucher-service/actions</code></pre>
+        </div>
+        <p class="scope-note"><a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/action-bundles.md" class="source-link"><span data-i18n="custom.guide"></span><svg><use href="#external"/></svg></a></p>
+      </div>
+    </section>
+
+    <!-- Interactive policy previews -->
     <section id="playground" class="section">
       <div class="wrap">
         <div class="section-head">
@@ -216,7 +285,7 @@
             <p class="eyebrow" data-i18n="pg.eyebrow">Playground</p>
             <h2 data-i18n="pg.title">Which requests would pass?</h2>
           </div>
-          <a class="source-link" data-console-link href="./demo/#/playground"><span data-i18n="pg.fullConsoleShort">Open WASM console</span><svg class="sm"><use href="#arrow"/></svg></a>
+          <a class="source-link" data-console-link href="./demo/#/inbox"><span data-i18n="pg.fullConsoleShort">Open WASM console</span><svg class="sm"><use href="#arrow"/></svg></a>
         </div>
         <p class="lead" data-i18n="pg.lead">Preview a SQL update, a merge or a refund. These results come from running the Go policies on sample data at build time. No actions or notifications are sent.</p>
 
@@ -386,23 +455,24 @@
           </div>
 
           <div class="pg-footer">
-            <span data-i18n="pg.footerNote">The console opens a related example with fixed sample data. Run it to inspect the decision, approvals and audit trail.</span>
-            <a class="btn btn-primary btn-sm" data-console-link href="./demo/#/playground"><span data-i18n="pg.footerCta">Try this in the console</span><svg class="sm"><use href="#arrow"/></svg></a>
+            <span data-i18n="pg.footerNote">Sign in with a demo account and select the highlighted sample to create a request. It uses fixed data, independent of the values above.</span>
+            <a class="btn btn-primary btn-sm" data-console-link href="./demo/#/inbox"><span data-i18n="pg.footerCta">Try this in the console</span><svg class="sm"><use href="#arrow"/></svg></a>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- 4. Core engineering matrix -->
+    <!-- Governance -->
     <section id="capabilities" class="section">
       <div class="wrap">
         <div class="section-head">
           <div>
             <p class="eyebrow" data-i18n="cap.eyebrow">Platform Capabilities</p>
-            <h2 data-i18n="cap.title">What Action Firewall checks</h2>
+            <h2 data-i18n="cap.title">Approvals, releases and audit records</h2>
           </div>
+          <a href="#deployment" class="source-link"><span data-i18n="connect.deploy"></span><svg><use href="#arrow"/></svg></a>
         </div>
-        <p class="lead" data-i18n="cap.lead">Define each action, who can request it and what evidence it needs. Review policy changes and trace a request from submission to execution.</p>
+        <p class="lead" data-i18n="cap.lead">Run one service for your team or separate the API and workers. Connect your identity provider, assign reviewers and keep each tenant’s requests and audit records separate.</p>
         <div class="cap-grid">
           <article class="cap-cell">
             <div class="cap-meta"><svg><use href="#database"/></svg><span>01 / SQL &amp; BUNDLES</span></div>
@@ -436,31 +506,105 @@
           </article>
         </div>
       </div>
+      <div class="wrap proof-strip" role="list" aria-label="Key characteristics">
+        <span role="listitem"><svg><use href="#code"/></svg><span data-i18n="hero.proofGo">Go + Zero-Dep SDK</span></span>
+        <span role="listitem"><svg><use href="#cpu"/></svg><span data-i18n="hero.proofNoLlm">No LLM calls</span></span>
+        <span role="listitem"><svg><use href="#shield"/></svg><span data-i18n="hero.proofStable">Stable 1.x API</span></span>
+        <span role="listitem"><svg><use href="#database"/></svg>MySQL 8.0+ / 8.4</span>
+        <a role="listitem" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE"><svg><use href="#license"/></svg>Apache-2.0</a>
+      </div>
     </section>
 
-    <!-- 5. How It Works -->
+    <!-- Request flow -->
     <section id="how" class="section">
       <div class="wrap">
         <p class="eyebrow" data-i18n="how.eyebrow">How It Works</p>
         <h2 data-i18n="how.title">How a request is handled</h2>
         <p class="lead" data-i18n="how.lead">A customer asks for a ¥680 refund. Your policy requires Finance to review amounts over ¥500. Here is what the gateway checks.</p>
-        <ol class="steps-grid">
-          <li class="step-card">
-            <div class="step-meta"><span>01</span><code>OIDC / MCP / V2</code></div>
-            <h3 data-i18n="how.s1Title">Identify the caller</h3>
-            <p data-i18n="how.s1Desc">The gateway identifies the caller and tenant from verified credentials. It rejects requests that supply their own identity or business facts.</p>
-          </li>
-          <li class="step-card">
-            <div class="step-meta"><span>02</span><code>FACTS + LIMITS + CEL</code></div>
-            <h3 data-i18n="how.s2Title">Check the order and apply the rules</h3>
-            <p data-i18n="how.s2Desc">First the gateway reads the owner and amount paid from the order service. It then checks any configured limits and evaluates CEL rules. A denial takes precedence over review or approval.</p>
-          </li>
-          <li class="step-card">
-            <div class="step-meta"><span>03</span><code>WORKER + EXEC/V2</code></div>
-            <h3 data-i18n="how.s3Title">Recheck before refunding</h3>
-            <p data-i18n="how.s3Desc">After Finance approves, the worker reads the order again. If the checks still pass, it submits the refund with an idempotency key and a version check.</p>
-          </li>
-        </ol>
+        <div class="architecture">
+          <figure class="arch-card">
+            <figcaption class="arch-top">
+              <span class="arch-label" data-i18n="hero.archLabel">Request flow</span>
+              <span class="arch-badge">MCP · REST · CLI</span>
+            </figcaption>
+            <div class="arch-stage">
+              <div class="arch-sources" role="group" aria-labelledby="source-label">
+                <span id="source-label" class="sr-only" data-i18n="hero.archSourceKicker">Incoming requests</span>
+                <span><svg><use href="#agent"/></svg>Agent / MCP</span>
+                <span title="GitHub / GitLab / Yunxiao CI"><svg><use href="#git"/></svg>CI Pipeline</span>
+                <span><svg><use href="#code"/></svg>REST</span>
+              </div>
+              <svg class="rails incoming" viewBox="0 0 600 68" preserveAspectRatio="none" aria-hidden="true">
+                <g class="traces">
+                  <path id="in-a" d="M100 0v13l18 18h82l20 20v17"/>
+                  <path id="in-b" d="M300 0v68"/>
+                  <path id="in-c" d="M500 0v13l-18 18h-82l-20 20v17"/>
+                </g>
+                <g class="pins"><path d="M96 0h8m192 0h8m192 0h8M216 68h8m72 0h8m72 0h8"/></g>
+                <g class="signals"><use href="#in-a"/><use href="#in-b"/><use href="#in-c"/></g>
+              </svg>
+              <div class="arch-core">
+                <div class="core-head">
+                  <span class="core-brand"><img src="./mark.svg" width="20" height="22" alt="">Action Firewall</span>
+                  <span class="core-sub" data-i18n="hero.archCoreSub">Policy engine · No LLM calls</span>
+                </div>
+                <ol class="core-pillars">
+                  <li><span data-i18n="hero.pillarIdentity">Identity</span></li>
+                  <li><span data-i18n="hero.pillarFacts">Records &amp; limits</span></li>
+                  <li><span data-i18n="hero.pillarCel">CEL + SQL</span></li>
+                  <li><span data-i18n="hero.pillarCas">Worker + CAS</span></li>
+                </ol>
+              </div>
+              <svg class="rails outgoing" viewBox="0 0 600 68" preserveAspectRatio="none" aria-hidden="true">
+                <g class="traces">
+                  <path id="out-a" d="M165 0v12l-20 20H95L75 52v16"/>
+                  <path id="out-b" d="M255 0v20l-30 30v18"/>
+                  <path id="out-c" d="M345 0v20l30 30v18"/>
+                  <path id="out-d" d="M435 0v12l20 20h50l20 20v16"/>
+                </g>
+                <g class="pins"><path d="M161 0h8m82 0h8m82 0h8m82 0h8M71 68h8m142 0h8m142 0h8m142 0h8"/></g>
+                <g class="signals"><use href="#out-a"/><use href="#out-b"/><use href="#out-c"/><use href="#out-d"/></g>
+              </svg>
+              <div class="arch-outcomes">
+                <a class="outcome-pill tone-allow" href="#playground" data-jump-tab="sql" data-jump-sql="staging_allow">
+                  <strong>ALLOW</strong><em data-i18n="hero.outAllow">Run the action</em>
+                </a>
+                <a class="outcome-pill tone-deny" href="#playground" data-jump-tab="sql" data-jump-sql="subquery_deny">
+                  <strong>DENY</strong><em data-i18n="hero.outDeny">Block request</em>
+                </a>
+                <a class="outcome-pill tone-approve" href="#playground" data-jump-tab="ci">
+                  <strong>APPROVE</strong><em data-i18n="hero.outApprove">Peer approval</em>
+                </a>
+                <a class="outcome-pill tone-quarantine" href="#playground" data-jump-tab="refund">
+                  <strong>QUARANTINE</strong><em data-i18n="hero.outQuarantine">Hold for review</em>
+                </a>
+              </div>
+            </div>
+            <div class="arch-targets">
+              <span class="target-tag"><svg><use href="#database"/></svg>DB / SQL</span>
+              <span class="target-tag"><svg><use href="#git"/></svg>Git / CI</span>
+              <span class="target-tag"><svg><use href="#receipt"/></svg>ERP / Go SDK</span>
+              <span class="target-tag"><svg><use href="#bell"/></svg>Feishu · Slack · DingTalk</span>
+            </div>
+          </figure>
+          <ol class="steps-grid">
+            <li class="step-card">
+              <div class="step-meta"><span>01</span><code>OIDC / MCP / V2</code></div>
+              <h3 data-i18n="how.s1Title">Identify the caller</h3>
+              <p data-i18n="how.s1Desc">The gateway identifies the caller and tenant from verified credentials. It rejects requests that supply their own identity or business facts.</p>
+            </li>
+            <li class="step-card">
+              <div class="step-meta"><span>02</span><code>FACTS + LIMITS + CEL</code></div>
+              <h3 data-i18n="how.s2Title">Check the order and apply the rules</h3>
+              <p data-i18n="how.s2Desc">First the gateway reads the owner and amount paid from the order service. It then checks any configured limits and evaluates CEL rules. A denial takes precedence over review or approval.</p>
+            </li>
+            <li class="step-card">
+              <div class="step-meta"><span>03</span><code>WORKER + EXEC/V2</code></div>
+              <h3 data-i18n="how.s3Title">Recheck before refunding</h3>
+              <p data-i18n="how.s3Desc">After Finance approves, the worker reads the order again. If the checks still pass, it submits the refund with an idempotency key and a version check.</p>
+            </li>
+          </ol>
+        </div>
         <div class="callout-box">
           <svg><use href="#shield"/></svg>
           <p data-i18n-html="how.callout"><strong>Deployment</strong> · Give write credentials to Action Firewall only. Block direct agent access to the downstream service. Requests, approvals and audit records are scoped by <code>tenant_id</code>.</p>
@@ -468,7 +612,7 @@
       </div>
     </section>
 
-    <!-- 6. All 6 Policy Blueprints (2x3 Grid) -->
+    <!-- Policy blueprints -->
     <section id="blueprints" class="section">
       <div class="wrap">
         <div class="section-head">
@@ -517,13 +661,13 @@
       </div>
     </section>
 
-    <!-- 7. CI/CD & Ecosystem Integration Code Switcher -->
+    <!-- SDK, CI and API examples -->
     <section id="integrate" class="section">
       <div class="wrap">
         <div class="section-head">
           <div>
             <p class="eyebrow" data-i18n="int.eyebrow">Integration</p>
-            <h2 data-i18n="int.title">Connect your tools</h2>
+            <h2 data-i18n="int.title">SDK, CI and REST examples</h2>
           </div>
           <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/ci-gate" target="_blank" rel="noopener noreferrer"><span data-i18n="int.moreLink">View all CI templates</span><svg class="sm"><use href="#external"/></svg></a>
         </div>
@@ -535,7 +679,7 @@
               <button type="button" role="tab" data-tab="int-sdk" aria-selected="true">Go SDK</button>
               <button type="button" role="tab" data-tab="int-bundle" aria-selected="false" data-i18n="int.tabBundle">Action Bundle</button>
               <button type="button" role="tab" data-tab="int-ci" aria-selected="false" data-i18n="int.tabCi">CI Gates</button>
-              <button type="button" role="tab" data-tab="int-mcp" aria-selected="false">MCP / REST v2</button>
+              <button type="button" role="tab" data-tab="int-mcp" aria-selected="false">REST v2</button>
             </div>
             <button type="button" class="copy-btn" data-copy-group="integrate"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button>
           </div>
@@ -590,11 +734,11 @@ curl -sS -X POST http://127.0.0.1:8080/v2/actions \
       </div>
     </section>
 
-    <!-- 8. Updated Quickstart (4 Tabs) -->
+    <!-- Deployment -->
     <section id="quickstart" class="section">
       <div class="wrap">
         <p class="eyebrow" data-i18n="qs.eyebrow">Quickstart</p>
-        <h2 data-i18n="qs.title">Run Action Firewall locally</h2>
+        <h2 data-i18n="qs.title">Install and run Action Firewall</h2>
         <p class="lead" data-i18n="qs.lead">On macOS or Linux, the standalone demo runs in memory and includes the console. To run the full MySQL 8.4 + worker stack, use Docker Compose.</p>
 
         <div class="code-tabs-card" data-code-group="quickstart">
@@ -640,10 +784,28 @@ action-firewall eval --ci-exit-code \
           </div>
         </div>
 
-        <p class="qs-note" data-i18n-html="qs.note">For production, use <code>action-firewall serve</code> with MySQL, your own secrets and <code>ACTION_FIREWALL_DEMO_MODE=false</code>.</p>
+        <div id="deployment">
+          <h3 data-i18n="connect.deploy">Deploy for your team</h3>
+          <p data-i18n="deploy.info"></p>
+          <div class="code-box" data-code-group="deploy">
+            <div class="code-box-head"><span>MySQL · bash / zsh</span><button type="button" class="copy-btn" data-copy-group="deploy"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
+            <pre><code>export ACTION_FIREWALL_DEMO_MODE=false
+action-firewall bundle check "${ACTION_FIREWALL_ACTIONS_DIR:?Set ACTION_FIREWALL_ACTIONS_DIR}" &amp;&amp;
+  action-firewall migrate &amp;&amp;
+  action-firewall serve --actions-dir "$ACTION_FIREWALL_ACTIONS_DIR"</code></pre>
+          </div>
+          <div class="qs-links">
+            <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/.env.example">.env.example <svg class="sm"><use href="#external"/></svg></a>
+            <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/operations/sign-in.md">OIDC <svg class="sm"><use href="#external"/></svg></a>
+            <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/policy-releases.md"><span data-i18n="deploy.publish"></span><svg class="sm"><use href="#external"/></svg></a>
+            <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/operations/runbook.md"><span data-i18n="deploy.runbook"></span><svg class="sm"><use href="#external"/></svg></a>
+          </div>
+        </div>
+
         <div class="qs-links">
           <a href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer"><span data-i18n="qs.releases">Releases &amp; checksums</span><svg class="sm"><use href="#external"/></svg></a>
           <a href="https://github.com/ZhangX-Byte/action-firewall#readme" target="_blank" rel="noopener noreferrer"><span data-i18n="qs.docs">Read the docs</span><svg class="sm"><use href="#external"/></svg></a>
+          <a href="https://www.bilibili.com/video/BV1yjUVzUEAW/" target="_blank" rel="noopener noreferrer"><svg><use href="#play"/></svg><span data-i18n="hero.ctaVideo">Watch video</span></a>
           <a href="./demo/"><span data-i18n="qs.liveDemo">Open Live WASM Demo</span><svg class="sm"><use href="#arrow"/></svg></a>
         </div>
       </div>

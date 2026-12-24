@@ -98,6 +98,27 @@ func (r *resettableAuditFile) Reset() error {
 	return nil
 }
 
+// For the private temporary demo mirror only, sync the ten initial
+// submissions together before exposing the round. The same JSONL writer
+// formats every event. Explicit audit files keep per-event durability.
+func (r *resettableAuditFile) writeSamples(run func() error) error {
+	f, err := os.OpenFile(r.path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		return err
+	}
+	r.mu.Lock()
+	original := r.writer
+	r.writer = audit.New(f)
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		r.writer = original
+		r.mu.Unlock()
+		_ = f.Close()
+	}()
+	return errors.Join(run(), f.Sync())
+}
+
 func (r *resettableAuditFile) Close() error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -143,6 +164,7 @@ func registerEmbeddedRefund(svc *firewall.Service, factEndpoint, factToken, exec
 }
 
 type demoRuntime struct {
+	console    *demoConsole
 	handler    http.Handler
 	auditPath  string
 	apiVersion string
@@ -158,7 +180,7 @@ type demoRuntime struct {
 //   - loopback HTTP demobackend on 127.0.0.1:0
 //   - outermost sync.RWMutex serializing POST /api/v1/demo/reset exclusively
 //     against all normal requests without re-entrant RLocking on internal
-//     Playground dispatch.
+//     demo dispatch.
 func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
 	credHex, err := randomBytesHex(32)
 	if err != nil {
@@ -225,6 +247,9 @@ func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
 	if err != nil {
 		cleanup()
 		return nil, err
+	}
+	if tempDir != "" {
+		rt.console.tempAudit = auditMgr
 	}
 	rt.auditPath, rt.close = resolvedAudit, cleanup
 	return rt, nil
@@ -299,7 +324,7 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		factToken:  factToken,
 		roles:      demoRoles,
 		client:     &http.Client{Timeout: 10 * time.Second},
-		// Internal Playground dispatch calls the raw apiServer.Handler()
+		// Internal demo dispatch calls the raw apiServer.Handler()
 		// directly to avoid a second acquisition of the demo guard.
 		selfHandle: func() http.Handler { return apiServer.Handler() },
 		onReset: func() error {
@@ -330,8 +355,9 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		return nil, err
 	}
 
+	dc := &demoConsole{Handler: guardDemo(apiServer.Handler()), demo: demoHandler, svc: svc}
 	return &demoRuntime{
-		handler:    guardDemo(apiServer.Handler()),
+		console: dc, handler: dc,
 		apiVersion: apiVer,
 		backendURL: backendURL,
 		factToken:  factToken,
@@ -368,6 +394,9 @@ func runDemo(args []string, out io.Writer) error {
 		return err
 	}
 	defer rt.close()
+	if err := rt.console.start(context.Background()); err != nil {
+		return err
+	}
 
 	ln, err := net.Listen("tcp", listenAddr)
 	if err != nil {
@@ -388,7 +417,6 @@ func runDemo(args []string, out io.Writer) error {
 	fmt.Fprintf(out, "  REST API:   %s/v1/actions/submit\n", actualURL)
 	fmt.Fprintf(out, "  Audit Log:  %s\n", rt.auditPath)
 	fmt.Fprintf(out, "\n")
-	fmt.Fprintf(out, "  Open the Playground and run the ¥680 refund as Finance Approver.\n")
 	fmt.Fprintf(out, "  Press Ctrl+C to stop and clean up temporary state.\n\n")
 
 	go func() {

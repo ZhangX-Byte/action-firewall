@@ -1,26 +1,26 @@
-import { useEffect, useState } from 'react';
+import { lazy, useEffect, useState } from 'react';
 import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api';
 import { AuthProvider, explainSignIn, useAuth } from './AuthContext';
-import { DemoProvider } from './DemoContext';
+import { Accounts } from './components/Accounts';
 import { fill, I18nProvider, LangToggle, useI18n } from './i18n';
 import { isLive } from './live';
 import { startSignIn } from './signin';
-import { BrandMark, FlowSchematic } from './components/art';
+import { BrandMark } from './components/art';
 import { Layout } from './components/Layout';
 import { Note } from './components/ui';
-import { useWords } from './i18n/words';
-import { Audit } from './pages/Audit';
-import { Delegations } from './pages/Delegations';
-import { Inbox } from './pages/Inbox';
-import { Overview } from './pages/Overview';
-import { Playground } from './pages/Playground';
-import { Policies } from './pages/Policies';
+
+const Actions = lazy(() => import('./pages/Actions').then(module => ({ default: module.Actions })));
+const Audit = lazy(() => import('./pages/Audit').then(module => ({ default: module.Audit })));
+const Delegations = lazy(() => import('./pages/Delegations').then(module => ({ default: module.Delegations })));
+const Inbox = lazy(() => import('./pages/Inbox').then(module => ({ default: module.Inbox })));
+const Overview = lazy(() => import('./pages/Overview').then(module => ({ default: module.Overview })));
+const Policies = lazy(() => import('./pages/Policies').then(module => ({ default: module.Policies })));
 
 function LoginScreen() {
-  const { login, loading, error } = useAuth();
+  const { login, loading, error, demo, switchDemoRole } = useAuth();
   const { t } = useI18n();
-  const { ui } = useWords();
+
   const [input, setInput] = useState('');
   const [providers, setProviders] = useState<string[]>(); // unknown until the gateway has answered
   const [byToken, setByToken] = useState(false);
@@ -29,13 +29,14 @@ function LoginScreen() {
   const withToken = byToken || providers?.length === 0;
 
   useEffect(() => {
+    if (demo) return;
     let current = true;
     api.signIns().then((r) => r.providers, () => []).then((names) => { if (current) setProviders(names); });
     // Somebody who comes back with the button of the browser finds the page as it was left.
     const shown = (e: PageTransitionEvent) => { if (e.persisted) setOpening(''); };
     window.addEventListener('pageshow', shown);
     return () => { current = false; window.removeEventListener('pageshow', shown); };
-  }, []);
+  }, [demo]);
 
   const open = async (name: string) => {
     setOpening(name);
@@ -49,33 +50,24 @@ function LoginScreen() {
   };
 
   return (
-    <main className="grid min-h-screen bg-white lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
-      <div className="bg-dots hidden flex-col justify-between border-r border-border bg-slate-50/70 p-12 lg:flex xl:p-16">
-        <div className="flex items-center gap-2 font-mono text-xs text-slate-500">
-          <span className="rounded border border-border bg-white px-2 py-0.5 font-semibold text-slate-900">v1.0.0</span>
-          <span>Action Firewall · Control Plane</span>
-        </div>
-        <div className="mx-auto w-full max-w-lg">
-          <FlowSchematic mode="login" />
-        </div>
-        <p className="font-mono text-xs text-slate-500">OIDC PKCE · MySQL 8.0+ CAS · Anchored Audit · Apache-2.0</p>
-      </div>
-      <div className="flex min-w-0 flex-col bg-white px-6 py-6 sm:px-12 xl:px-20">
+    <main className="entry">
+      <div className="entry-card">
         <div className="flex items-center justify-between gap-3">
-          <span className="flex items-center gap-2 text-base font-bold tracking-[-0.04em] text-slate-900"><BrandMark className="h-6 w-6" />{t.common.brand}</span>
+          <span className="brand"><BrandMark className="h-6 w-6"/>{t.common.brand}</span>
           <LangToggle />
         </div>
-        <div className="my-auto w-full max-w-[30rem] space-y-6 py-10">
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 xl:text-3xl">{ui.welcome.split(/(?<=[，、])/).map((part) => <span key={part} className="inline-block">{part}</span>)}</h1>
+        <div className="space-y-4">
+          <h1>{demo ? t.console.choose : t.console.signIn}</h1>
+          {demo && <Accounts onSelect={(id, workspace) => void switchDemoRole(id, workspace)} />}
           {(failure || error) && <Note kind="err">{failure || error}</Note>}
-          {providers?.map((name) => (
+          {!demo && providers?.map((name) => (
             <button key={name} type="button" autoFocus={name === providers[0]} disabled={loading || opening !== ''} onClick={() => void open(name)}
               className="btn-primary w-full !whitespace-normal !py-3.5 text-lg [overflow-wrap:anywhere] [text-autospace:normal]">
               {opening === name ? t.login.opening : fill(t.login.signInWith, { name })}
             </button>
           ))}
-          {providers && !withToken && <button type="button" className="btn-link" onClick={() => setByToken(true)}>{t.login.useToken}</button>}
-          {withToken && (
+          {!demo && providers && !withToken && <button type="button" className="btn-link" onClick={() => setByToken(true)}>{t.login.useToken}</button>}
+          {!demo && withToken && (
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -104,7 +96,6 @@ function LoginScreen() {
             </form>
           )}
         </div>
-        <p className="text-xs text-slate-500">{t.common.consoleSubtitle} · v1.0.0</p>
       </div>
     </main>
   );
@@ -122,29 +113,22 @@ function AppRoutes() {
       </div>
     );
   }
-  if (!meta && isLive) return (
-    <div className="mx-auto max-w-lg p-8">
-      <p>{t.common.demoStartError}</p>
-      <button className="underline" onClick={() => location.reload()}>{t.common.restartDemo}</button>
-    </div>
-  );
   if (!meta) return <LoginScreen />;
 
   return (
-    <DemoProvider key={meta.demo_workspace}>
-    <Routes>
+    <Routes key={JSON.stringify([meta.approver.tenant_id,meta.approver.approver_id,meta.approver.issuer])}>
       <Route element={<Layout />}>
-        <Route index element={meta.demo_mode ? <Navigate to="/playground" replace /> : <Overview />} />
-        {meta.demo_mode && <Route path="/overview" element={<Overview />} />}
+        <Route index element={<Navigate to="/inbox" replace />} />
+        <Route path="/overview" element={<Overview />} />
+        <Route path="/actions" element={<Actions />} />
+        <Route path="/actions/:tool" element={<Actions />} />
         <Route path="/inbox" element={<Inbox />} />
         <Route path="/delegations" element={<Delegations />} />
         <Route path="/policies" element={<Policies />} />
         <Route path="/audit" element={<Audit />} />
-        {meta.demo_mode && <Route path="/playground" element={<Playground />} />}
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>
-    </DemoProvider>
   );
 }
 
