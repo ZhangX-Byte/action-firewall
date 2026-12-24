@@ -5,16 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
   <title>Action Firewall – Write permissions and approvals for AI agents</title>
-  <meta name="description" content="Set rules for SQL updates, pull request merges, and refunds. Action Firewall checks the caller and business records before allowing a write or requesting approval.">
+  <meta name="description" content="Set rules for database changes, pull requests and refunds. Check the caller and business records before an AI agent can write.">
   <link rel="canonical" href="https://zhangx-byte.github.io/action-firewall/">
   <meta property="og:title" content="Action Firewall – Write permissions and approvals for AI agents">
-  <meta property="og:description" content="Set rules for SQL updates, pull request merges, and refunds. Action Firewall checks the caller and business records before allowing a write or requesting approval.">
+  <meta property="og:description" content="Set rules for database changes, pull requests and refunds. Check the caller and business records before an AI agent can write.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zhangx-byte.github.io/action-firewall/">
   <link rel="icon" href="./mark.svg" type="image/svg+xml">
   <link rel="preload" href="./fonts/inter-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./style.css">
   <script defer src="./i18n.js"></script>
+  <script defer src="./previews.js"></script>
   <script defer src="./site.js"></script>
 </head>
 <body id="top">
@@ -83,12 +84,12 @@
         <div class="hero-copy">
           <a class="release-pill" href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer">
             <span class="release-ver">v1.0.0</span><span aria-hidden="true">·</span>
-            <span data-i18n="hero.releaseText">Stable formats, OIDC sign-in &amp; a Go SDK</span>
+            <span data-i18n="hero.releaseText">Stable 1.x, Go SDK &amp; OIDC sign-in</span>
           </a>
-          <h1 data-i18n-html="hero.title"><span>Write permissions and</span> <em>approvals for AI agents</em></h1>
-          <p class="hero-sub" data-i18n="hero.desc">Action Firewall sits between AI agents and your APIs. Before an agent updates a database, merges code, or issues a refund, Action Firewall checks the caller’s identity and your business records against your rules.</p>
+          <h1 data-i18n-html="hero.title"><span>Set the rules for</span> <em>what AI can do.</em></h1>
+          <p class="hero-sub" data-i18n="hero.desc">Before an AI agent changes a database, merges code or issues a refund, Action Firewall checks who made the request and what your records show. Your rules decide which requests can run, which need approval and which to block.</p>
           <div class="hero-actions">
-            <a class="btn btn-primary btn-lg" href="./demo/"><span data-i18n="hero.ctaDemo">Try Live WASM Demo</span><svg><use href="#arrow"/></svg></a>
+            <a class="btn btn-primary btn-lg" href="./demo/"><span data-i18n="hero.ctaDemo">Try in your browser</span><svg><use href="#arrow"/></svg></a>
             <a class="btn btn-secondary btn-lg" href="https://www.bilibili.com/video/BV1yjUVzUEAW/" target="_blank" rel="noopener noreferrer"><svg class="play-icon"><use href="#play"/></svg><span data-i18n="hero.ctaVideo">Watch Video</span></a>
             <a class="btn btn-ghost btn-lg" href="https://github.com/ZhangX-Byte/action-firewall" target="_blank" rel="noopener noreferrer"><svg><use href="#github"/></svg><span>GitHub</span></a>
           </div>
@@ -122,9 +123,9 @@
               </div>
               <ol class="core-pillars">
                 <li><span data-i18n="hero.pillarIdentity">Identity</span></li>
-                <li><span data-i18n="hero.pillarFacts">Facts</span></li>
+                <li><span data-i18n="hero.pillarFacts">Records &amp; limits</span></li>
                 <li><span data-i18n="hero.pillarCel">CEL + SQL</span></li>
-                <li><span data-i18n="hero.pillarCas">CAS + If-Match</span></li>
+                <li><span data-i18n="hero.pillarCas">Worker + CAS</span></li>
               </ol>
             </div>
             <svg class="rails outgoing" viewBox="0 0 600 68" preserveAspectRatio="none" aria-hidden="true">
@@ -139,7 +140,7 @@
             </svg>
             <div class="arch-outcomes">
               <a class="outcome-pill tone-allow" href="#playground" data-jump-tab="sql" data-jump-sql="staging_allow">
-                <strong>ALLOW</strong><em data-i18n="hero.outAllow">Run and notify</em>
+                <strong>ALLOW</strong><em data-i18n="hero.outAllow">Run the action</em>
               </a>
               <a class="outcome-pill tone-deny" href="#playground" data-jump-tab="sql" data-jump-sql="subquery_deny">
                 <strong>DENY</strong><em data-i18n="hero.outDeny">Block request</em>
@@ -155,15 +156,15 @@
           <div class="arch-targets">
             <span class="target-tag"><svg><use href="#database"/></svg>DB / SQL</span>
             <span class="target-tag"><svg><use href="#git"/></svg>Git / CI</span>
-            <span class="target-tag"><svg><use href="#receipt"/></svg>ERP / Payments</span>
+            <span class="target-tag"><svg><use href="#receipt"/></svg>ERP / Go SDK</span>
             <span class="target-tag"><svg><use href="#bell"/></svg>Feishu · Slack · DingTalk</span>
           </div>
         </figure>
       </div>
       <div class="wrap proof-strip" role="list" aria-label="Key characteristics">
-        <span role="listitem"><svg><use href="#code"/></svg><span data-i18n="hero.proofGo">Written in Go</span></span>
-        <span role="listitem"><svg><use href="#cpu"/></svg><span data-i18n="hero.proofNoLlm">No LLM API Key</span></span>
-        <span role="listitem"><svg><use href="#pulse"/></svg>~12µs CEL P95</span>
+        <span role="listitem"><svg><use href="#code"/></svg><span data-i18n="hero.proofGo">Go + Zero-Dep SDK</span></span>
+        <span role="listitem"><svg><use href="#cpu"/></svg><span data-i18n="hero.proofNoLlm">No LLM calls</span></span>
+        <span role="listitem"><svg><use href="#shield"/></svg><span data-i18n="hero.proofStable">Stable 1.x API</span></span>
         <span role="listitem"><svg><use href="#database"/></svg>MySQL 8.0+ / 8.4</span>
         <a role="listitem" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE"><svg><use href="#license"/></svg>Apache-2.0</a>
       </div>
@@ -178,7 +179,7 @@
             <h2 data-i18n="fit.title">When to use Action Firewall</h2>
           </div>
         </div>
-        <p class="lead" data-i18n="fit.lead">A support agent can summarize a complaint with read access. Issuing a refund also requires checking who owns the order, how much was paid, and who can approve the amount.</p>
+        <p class="lead" data-i18n="fit.lead">An agent only needs read access to summarize a complaint. To issue a refund it must also check who owns the order, how much was paid and whether someone needs to approve it.</p>
         <div class="fit-grid">
           <div class="fit-card fit-no">
             <div class="fit-card-head">
@@ -197,11 +198,11 @@
               <h3 data-i18n="fit.yesTitle">When writes need a separate check</h3>
             </div>
             <ul>
-              <li data-i18n="fit.yes1">A shared database where SQL updates need a row estimate and a second person must approve production changes.</li>
-              <li data-i18n="fit.yes2">Pull requests that need a teammate’s approval because an AI agent changed a sensitive file or submitted a large diff.</li>
-              <li data-i18n="fit.yes3">Refunds, settlements, and ledger updates that depend on records from several systems and must run only once.</li>
+              <li data-i18n="fit.yes1">Database changes need an estimate of the rows affected and a second person to approve production writes.</li>
+              <li data-i18n="fit.yes2">Pull requests that need peer approval because an AI agent changed a sensitive file or submitted a large diff.</li>
+              <li data-i18n="fit.yes3">Refunds and settlements depend on several systems. A retry after a timeout could duplicate a payment.</li>
             </ul>
-            <p class="fit-note" data-i18n="fit.note">For example, a refund policy can check the order record, require a second person to approve the payment, and block a duplicate request after a restart.</p>
+            <p class="fit-note" data-i18n="fit.note">For example, you can allow refunds up to ¥500 and ask Finance to review larger amounts.</p>
           </div>
         </div>
       </div>
@@ -213,11 +214,11 @@
         <div class="section-head">
           <div>
             <p class="eyebrow" data-i18n="pg.eyebrow">Playground</p>
-            <h2 data-i18n="pg.title">Would this request go through?</h2>
+            <h2 data-i18n="pg.title">Which requests would pass?</h2>
           </div>
-          <a class="source-link" href="./demo/#/playground"><span data-i18n="pg.fullConsoleShort">Open WASM console</span><svg class="sm"><use href="#arrow"/></svg></a>
+          <a class="source-link" data-console-link href="./demo/#/playground"><span data-i18n="pg.fullConsoleShort">Open WASM console</span><svg class="sm"><use href="#arrow"/></svg></a>
         </div>
-        <p class="lead" data-i18n="pg.lead">Pick a SQL statement, change the checks on a pull request, or raise a refund from ¥499 to ¥680. The examples use sample data in your browser and show which rules apply.</p>
+        <p class="lead" data-i18n="pg.lead">Preview a SQL update, a merge or a refund. These results come from running the Go policies on sample data at build time. No actions or notifications are sent.</p>
 
         <div class="pg-shell">
           <div class="pg-toolbar">
@@ -273,11 +274,11 @@
               </div>
               <div class="verdict-row">
                 <span class="verdict-badge" id="sql-verdict-badge">ALLOW</span>
-                <span class="verdict-code" id="sql-reason-code">STAGING_SCOPED_WRITE</span>
+                <span class="verdict-code" id="sql-reason-code">STAGING_SMALL_WRITE_ALLOWED</span>
               </div>
               <p class="verdict-explain" id="sql-explain"></p>
               <dl class="kv-grid">
-                <dt data-i18n="pg.labelLexer">SQL Lexer</dt><dd id="sql-lexer"></dd>
+                <dt data-i18n="pg.labelLexer">SQL Gate</dt><dd id="sql-lexer"></dd>
                 <dt data-i18n="pg.labelFacts">Trusted Facts</dt><dd id="sql-facts"></dd>
                 <dt data-i18n="pg.labelRules">Matched Rules</dt><dd id="sql-rules"></dd>
               </dl>
@@ -313,7 +314,7 @@
               </div>
               <div class="verdict-row">
                 <span class="verdict-badge" id="ci-verdict-badge">APPROVE</span>
-                <span class="verdict-code" id="ci-reason-code">SENSITIVE_PATH_APPROVAL</span>
+                <span class="verdict-code" id="ci-reason-code">SENSITIVE_PATH_CHANGE</span>
               </div>
               <p class="verdict-explain" id="ci-explain"></p>
               <dl class="kv-grid">
@@ -350,18 +351,19 @@
               </div>
 
               <div id="fin-settlement-controls" hidden>
-                <p class="mini-desc" data-i18n="pg.settleDesc">Bank receipt ¥450 applied across Legacy (¥600 avail) and New (¥400 avail) ledgers. Remaining balance stays untouched.</p>
+                <p class="mini-desc" data-i18n="pg.settleDesc">Split ¥450 between the two ledgers. Each allocation must fit its own available balance.</p>
                 <div class="range-group">
                   <div class="range-head">
                     <label for="settle-new" data-i18n="pg.settleNewLabel">New ledger allocation</label>
-                    <output for="settle-new" id="settle-new-val">¥250</output>
+                    <output for="settle-new" id="settle-new-val">¥300</output>
                   </div>
-                  <input id="settle-new" type="range" min="0" max="450" step="10" value="250">
-                  <div class="range-scale"><span>¥0</span><span data-i18n="pg.settleNewLimit">New ledger cap: ¥400</span><span>¥450</span></div>
+                  <input id="settle-new" type="range" min="0" max="450" step="10" value="300">
+                  <div class="range-scale"><span>¥0</span><span><span data-i18n="pg.settleNewLimit">New ledger available</span> <span id="settle-limit">¥700</span></span><span>¥450</span></div>
                 </div>
+                <label class="toggle-row"><span data-i18n="pg.settleLowerBalance">Use the account with only ¥200 on the new ledger</span><input type="checkbox" id="settle-lower-balance"><i></i></label>
                 <dl class="kv-grid compact-kv">
-                  <dt data-i18n="pg.settleLegacyAlloc">Legacy allocation</dt><dd id="settle-legacy-val">¥200 / ¥600 avail</dd>
-                  <dt data-i18n="pg.settleReceipt">Bank receipt total</dt><dd>¥450 (bank_rcpt_2026_045)</dd>
+                  <dt data-i18n="pg.settleLegacyAlloc">Legacy allocation</dt><dd id="settle-legacy-val">¥150 / ¥300 avail</dd>
+                  <dt data-i18n="pg.settleReceipt">Settlement total</dt><dd>¥450</dd>
                 </dl>
               </div>
             </div>
@@ -384,8 +386,8 @@
           </div>
 
           <div class="pg-footer">
-            <span data-i18n="pg.footerNote">In the console, try approving a teammate’s request, switching tenants, or comparing two policy versions.</span>
-            <a class="btn btn-primary btn-sm" href="./demo/#/playground"><span data-i18n="pg.footerCta">Open the WebAssembly console</span><svg class="sm"><use href="#arrow"/></svg></a>
+            <span data-i18n="pg.footerNote">The console opens a related example with fixed sample data. Run it to inspect the decision, approvals and audit trail.</span>
+            <a class="btn btn-primary btn-sm" data-console-link href="./demo/#/playground"><span data-i18n="pg.footerCta">Try this in the console</span><svg class="sm"><use href="#arrow"/></svg></a>
           </div>
         </div>
       </div>
@@ -396,41 +398,41 @@
       <div class="wrap">
         <div class="section-head">
           <div>
-            <p class="eyebrow" data-i18n="cap.eyebrow">Features</p>
-            <h2 data-i18n="cap.title">Write checks, approvals, and audit logs</h2>
+            <p class="eyebrow" data-i18n="cap.eyebrow">Platform Capabilities</p>
+            <h2 data-i18n="cap.title">What Action Firewall checks</h2>
           </div>
         </div>
-        <p class="lead" data-i18n="cap.lead">Use CEL rules to specify which writes can run, who needs to approve them, and which teams get notified. The audit log records each decision.</p>
+        <p class="lead" data-i18n="cap.lead">Define each action, who can request it and what evidence it needs. Review policy changes and trace a request from submission to execution.</p>
         <div class="cap-grid">
           <article class="cap-cell">
-            <div class="cap-meta"><svg><use href="#database"/></svg><span>01 / SQL</span></div>
-            <h3 data-i18n="cap.c1Title">SQL statement checks</h3>
-            <p data-i18n="cap.c1Desc">A MySQL parser reads every statement before the rules. Second statements, other tables, files and unknown functions are refused, and a rule can allow only statements that name their rows. The browser demo uses a simpler word scanner.</p>
+            <div class="cap-meta"><svg><use href="#database"/></svg><span>01 / SQL &amp; BUNDLES</span></div>
+            <h3 data-i18n="cap.c1Title">SQL checks and usage limits</h3>
+            <p data-i18n="cap.c1Desc">An Action Bundle defines a tool, its policy and its endpoints. Native SQL bundles can check a MySQL statement against a table list. Limits can cap hourly or daily totals across concurrent requests.</p>
           </article>
           <article class="cap-cell">
-            <div class="cap-meta"><svg><use href="#approve"/></svg><span>02 / FOUR-EYES</span></div>
-            <h3 data-i18n="cap.c2Title">Peer and multi-team approval</h3>
-            <p data-i18n="cap.c2Desc">Nobody approves an own action, and several routes can need different people. An approver can hand an action over or let a colleague stand in for up to 14 days, and a reminder goes out when an action waits too long.</p>
+            <div class="cap-meta"><svg><use href="#approve"/></svg><span>02 / APPROVALS</span></div>
+            <h3 data-i18n="cap.c2Title">Approval rights and delegation</h3>
+            <p data-i18n="cap.c2Desc">Bundles block self-approval by default. You can require different reviewers for each route, reassign one request or delegate a route for up to 14 days.</p>
           </article>
           <article class="cap-cell">
-            <div class="cap-meta"><svg><use href="#bell"/></svg><span>03 / NOTIFY</span></div>
-            <h3 data-i18n="cap.c3Title">Chat and webhook notifications</h3>
-            <p data-i18n="cap.c3Desc">Send redacted notifications to Feishu, Slack, WeCom, DingTalk, or an HMAC-signed webhook. Delivery is optional and does not follow redirects.</p>
+            <div class="cap-meta"><svg><use href="#eye"/></svg><span>03 / RELEASES</span></div>
+            <h3 data-i18n="cap.c3Title">Testing and publishing rules</h3>
+            <p data-i18n="cap.c3Desc">Replay a draft against up to 2,000 recent actions or compare decisions in shadow mode. A second administrator reviews publication. Roll back if needed.</p>
           </article>
           <article class="cap-cell">
-            <div class="cap-meta"><svg><use href="#git"/></svg><span>04 / CI/CD</span></div>
-            <h3 data-i18n="cap.c4Title">CI checks before a merge</h3>
-            <p data-i18n="cap.c4Desc">Use the CLI exit code or check the response from /v1/actions/submit. The repository includes examples for GitHub Actions, GitLab CI, and Yunxiao Flow.</p>
+            <div class="cap-meta"><svg><use href="#lock"/></svg><span>04 / WORKER &amp; CAS</span></div>
+            <h3 data-i18n="cap.c4Title">Interrupted and repeated requests</h3>
+            <p data-i18n="cap.c4Desc">Workers recheck records before executing a write. When a result is unknown, query the downstream service through exec/v2 or have an operator reconcile it with evidence.</p>
           </article>
           <article class="cap-cell">
-            <div class="cap-meta"><svg><use href="#lock"/></svg><span>05 / EXECUTION</span></div>
-            <h3 data-i18n="cap.c5Title">Duplicate writes and version conflicts</h3>
-            <p data-i18n="cap.c5Desc">While an action holds its slot in MySQL 8.0+ it is never sent a second time, also when processes crash or an answer is lost. Unknown results are asked for at the downstream, or resolved by a person with evidence.</p>
+            <div class="cap-meta"><svg><use href="#shield"/></svg><span>05 / OIDC &amp; AUDIT</span></div>
+            <h3 data-i18n="cap.c5Title">Sign-in and audit records</h3>
+            <p data-i18n="cap.c5Desc">Use OIDC for sign-in, rotate service credentials and export redacted records. External anchors let you verify the audit chain independently.</p>
           </article>
           <article class="cap-cell">
-            <div class="cap-meta"><svg><use href="#eye"/></svg><span>06 / AUDIT</span></div>
-            <h3 data-i18n="cap.c6Title">Policy releases and provable audit</h3>
-            <p data-i18n="cap.c6Desc">Compare new rules with recent actions, watch them in shadow, let a second person approve them and go back at any time. Hash chains with hourly anchors show whether somebody has changed or shortened the audit log.</p>
+            <div class="cap-meta"><svg><use href="#code"/></svg><span>06 / GO SDK &amp; 1.X</span></div>
+            <h3 data-i18n="cap.c6Title">Go SDK and API compatibility</h3>
+            <p data-i18n="cap.c6Desc">The Go SDK uses only the standard library. Test services in other languages with the conformance command. Existing 1.x integrations keep their API contracts.</p>
           </article>
         </div>
       </div>
@@ -440,28 +442,28 @@
     <section id="how" class="section">
       <div class="wrap">
         <p class="eyebrow" data-i18n="how.eyebrow">How It Works</p>
-        <h2 data-i18n="how.title">How a write request is processed</h2>
-        <p class="lead" data-i18n="how.lead">Suppose an agent requests a ¥680 refund. The example policy requires finance approval above ¥500. Action Firewall checks who owns the order and how much was paid before requesting approval.</p>
+        <h2 data-i18n="how.title">How a request is handled</h2>
+        <p class="lead" data-i18n="how.lead">A customer asks for a ¥680 refund. Your policy requires Finance to review amounts over ¥500. Here is what the gateway checks.</p>
         <ol class="steps-grid">
           <li class="step-card">
-            <div class="step-meta"><span>01</span><code>MCP / REST / CLI</code></div>
-            <h3 data-i18n="how.s1Title">Identify the caller and tenant</h3>
-            <p data-i18n="how.s1Desc">The service uses the caller’s credentials to identify the requester and tenant. It rejects requests that supply their own trusted_context or facts.</p>
+            <div class="step-meta"><span>01</span><code>OIDC / MCP / V2</code></div>
+            <h3 data-i18n="how.s1Title">Identify the caller</h3>
+            <p data-i18n="how.s1Desc">The gateway identifies the caller and tenant from verified credentials. It rejects requests that supply their own identity or business facts.</p>
           </li>
           <li class="step-card">
-            <div class="step-meta"><span>02</span><code>FACTS + CEL</code></div>
-            <h3 data-i18n="how.s2Title">Check records against the rules</h3>
-            <p data-i18n="how.s2Desc">Action Firewall reads current records from your Fact Provider and evaluates CEL rules. If several rules match, the priority is deny &gt; quarantine &gt; approve &gt; allow.</p>
+            <div class="step-meta"><span>02</span><code>FACTS + LIMITS + CEL</code></div>
+            <h3 data-i18n="how.s2Title">Check the order and apply the rules</h3>
+            <p data-i18n="how.s2Desc">First the gateway reads the owner and amount paid from the order service. It then checks any configured limits and evaluates CEL rules. A denial takes precedence over review or approval.</p>
           </li>
           <li class="step-card">
-            <div class="step-meta"><span>03</span><code>CAS + EXECUTOR</code></div>
-            <h3 data-i18n="how.s3Title">Recheck after approval</h3>
-            <p data-i18n="how.s3Desc">If the request needs approval, execution pauses. After approval, the service checks the latest records again. If the request still qualifies, it submits the write with an idempotency key and If-Match.</p>
+            <div class="step-meta"><span>03</span><code>WORKER + EXEC/V2</code></div>
+            <h3 data-i18n="how.s3Title">Recheck before refunding</h3>
+            <p data-i18n="how.s3Desc">After Finance approves, the worker reads the order again. If the checks still pass, it submits the refund with an idempotency key and a version check.</p>
           </li>
         </ol>
         <div class="callout-box">
           <svg><use href="#shield"/></svg>
-          <p data-i18n-html="how.callout"><strong>Deployment &amp; multi-tenant boundary:</strong> Grant downstream write credentials exclusively to Action Firewall and block direct agent writes. Every query, intent, stat, and audit search is strictly scoped by <code>tenant_id</code>.</p>
+          <p data-i18n-html="how.callout"><strong>Deployment</strong> · Give write credentials to Action Firewall only. Block direct agent access to the downstream service. Requests, approvals and audit records are scoped by <code>tenant_id</code>.</p>
         </div>
       </div>
     </section>
@@ -471,17 +473,20 @@
       <div class="wrap">
         <div class="section-head">
           <div>
-            <p class="eyebrow" data-i18n="bp.eyebrow">Policy blueprints</p>
-            <h2 data-i18n="bp.title">Six example policies in YAML</h2>
+            <p class="eyebrow" data-i18n="bp.eyebrow">Policy blueprints &amp; bundles</p>
+            <h2 data-i18n="bp.title">Six example policies</h2>
           </div>
-          <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/tree/main/blueprints" target="_blank" rel="noopener noreferrer"><span data-i18n="bp.guide">View all policies</span><svg class="sm"><use href="#external"/></svg></a>
+          <div class="bp-links">
+            <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/actions" target="_blank" rel="noopener noreferrer"><span data-i18n="bp.bundles">Action Bundles (v1)</span><svg class="sm"><use href="#external"/></svg></a>
+            <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/tree/main/blueprints" target="_blank" rel="noopener noreferrer"><span data-i18n="bp.guide">View all policies</span><svg class="sm"><use href="#external"/></svg></a>
+          </div>
         </div>
-        <p class="lead" data-i18n="bp.lead">Choose a policy that matches your workflow, then adapt the inputs and the data your Fact Provider returns. CI compiles and tests all six examples.</p>
+        <p class="lead" data-i18n="bp.lead">Start with the closest YAML policy. Map its inputs to your tool and the records your service provides.</p>
         <div class="bp-grid">
           <a class="bp-card" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/team-sql-write.yaml" target="_blank" rel="noopener noreferrer">
             <div class="bp-head"><svg><use href="#database"/></svg><code>team-sql-write.yaml</code><svg class="sm ext"><use href="#external"/></svg></div>
             <h3 data-i18n="bp.b1Title">Shared database writes</h3>
-            <p data-i18n="bp.b1Desc">Fail-closed SQL lexer blocking unscoped UPDATE/DELETE, writable CTEs, and FOR UPDATE; routes prod or &gt;50-row writes to non-self Tech Lead (+1) approval.</p>
+            <p data-i18n="bp.b1Desc">Block unscoped updates, writable CTEs and locking reads. Ask a technical lead to review production writes, unknown estimates and changes above 50 rows.</p>
           </a>
           <a class="bp-card" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/ci-merge-gate.yaml" target="_blank" rel="noopener noreferrer">
             <div class="bp-head"><svg><use href="#git"/></svg><code>ci-merge-gate.yaml</code><svg class="sm ext"><use href="#external"/></svg></div>
@@ -491,12 +496,12 @@
           <a class="bp-card" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/cross-system-settlement.yaml" target="_blank" rel="noopener noreferrer">
             <div class="bp-head"><svg><use href="#layers"/></svg><code>cross-system-settlement.yaml</code><svg class="sm ext"><use href="#external"/></svg></div>
             <h3 data-i18n="bp.b3Title">Partial settlement across systems</h3>
-            <p data-i18n="bp.b3Desc">Supports partial/installment settlement bound to bank_receipt_no and settlement_item_id, verifying each ledger's available balance without overdraw.</p>
+            <p data-i18n="bp.b3Desc">Supports partial/installment settlement bound to bank_receipt_no and settlement_item_id, verifying each ledger’s available balance without overdraw.</p>
           </a>
           <a class="bp-card" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/customer-refund.yaml" target="_blank" rel="noopener noreferrer">
             <div class="bp-head"><svg><use href="#receipt"/></svg><code>customer-refund.yaml</code><svg class="sm ext"><use href="#external"/></svg></div>
             <h3 data-i18n="bp.b4Title">Refunds for disputed orders</h3>
-            <p data-i18n="bp.b4Desc">Check the order owner, previous refunds, and request frequency. Refunds above the amount paid require finance approval.</p>
+            <p data-i18n="bp.b4Desc">Check ownership, previous refunds and frequency. This blueprint asks Finance to review requests above the amount paid.</p>
           </a>
           <a class="bp-card" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/reconciliation-writeback.yaml" target="_blank" rel="noopener noreferrer">
             <div class="bp-head"><svg><use href="#swap"/></svg><code>reconciliation-writeback.yaml</code><svg class="sm ext"><use href="#external"/></svg></div>
@@ -518,24 +523,43 @@
         <div class="section-head">
           <div>
             <p class="eyebrow" data-i18n="int.eyebrow">Integration</p>
-            <h2 data-i18n="int.title">CI configuration and API calls</h2>
+            <h2 data-i18n="int.title">Connect your tools</h2>
           </div>
           <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/ci-gate" target="_blank" rel="noopener noreferrer"><span data-i18n="int.moreLink">View all CI templates</span><svg class="sm"><use href="#external"/></svg></a>
         </div>
-        <p class="lead" data-i18n="int.lead">Run the CLI in a pipeline and use its exit code to decide whether to continue. Agents can submit requests over REST or MCP using Streamable HTTP.</p>
+        <p class="lead" data-i18n="int.lead">Use the Go SDK to provide records, package a tool as an Action Bundle or submit an action over REST or MCP. CI jobs can use the CLI exit code.</p>
 
         <div class="code-tabs-card" data-code-group="integrate">
           <div class="code-tabs-head">
             <div class="code-modes" role="tablist" aria-label="Integration platforms">
-              <button type="button" role="tab" data-tab="int-gh" aria-selected="true">GitHub Actions</button>
-              <button type="button" role="tab" data-tab="int-gl" aria-selected="false">GitLab CI</button>
-              <button type="button" role="tab" data-tab="int-yx" aria-selected="false" data-i18n="int.tabYunxiao">Yunxiao Flow</button>
-              <button type="button" role="tab" data-tab="int-mcp" aria-selected="false">MCP / REST</button>
+              <button type="button" role="tab" data-tab="int-sdk" aria-selected="true">Go SDK</button>
+              <button type="button" role="tab" data-tab="int-bundle" aria-selected="false" data-i18n="int.tabBundle">Action Bundle</button>
+              <button type="button" role="tab" data-tab="int-ci" aria-selected="false" data-i18n="int.tabCi">CI Gates</button>
+              <button type="button" role="tab" data-tab="int-mcp" aria-selected="false">MCP / REST v2</button>
             </div>
             <button type="button" class="copy-btn" data-copy-group="integrate"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button>
           </div>
 
-          <div class="code-tab-panel" id="int-gh" role="tabpanel">
+          <div class="code-tab-panel" id="int-sdk" role="tabpanel">
+            <pre><code>import "github.com/ZhangX-Byte/action-firewall/sdk"
+
+factsHandler, err := sdk.FactProvider{
+  Token: os.Getenv("VOUCHER_FACT_TOKEN"),
+  Lookup: func(ctx context.Context, q sdk.FactsRequest) (sdk.Facts, error) {
+    rec, err := db.GetCustomer(ctx, q.TenantID, q.Target.ID)
+    if err != nil { return sdk.Facts{}, err }
+    return sdk.Facts{Version: rec.Version, Values: map[string]any{"active": rec.Active}}, nil
+  },
+}.Handler()</code></pre>
+            <p class="code-foot" data-i18n-html="int.sdkFoot">Stdlib-only Go package (<code>sdk.FactProvider</code>, <code>sdk.Executor</code>, <code>sdk.WebhookReceiver</code>, <code>sdk.Client</code>). <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/sdk.md" target="_blank" rel="noopener noreferrer">Go SDK docs</a> · <a href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/voucher-service" target="_blank" rel="noopener noreferrer">Voucher service example →</a></p>
+          </div>
+
+          <div class="code-tab-panel" id="int-bundle" role="tabpanel" hidden>
+            <pre><code id="bundle-source"></code></pre>
+            <p class="code-foot" data-i18n-html="int.bundleFoot">Use this file with the matching definition and policy in <a href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/actions/run_sql" target="_blank" rel="noopener noreferrer">examples/actions/run_sql</a> · <code>action-firewall bundle check examples/actions</code></p>
+          </div>
+
+          <div class="code-tab-panel" id="int-ci" role="tabpanel" hidden>
             <pre><code>set +e
 action-firewall eval \
   -definition examples/ci-gate/action-definition.yaml \
@@ -546,39 +570,13 @@ code=$?
 set -e
 cat decision.json
 [ "$code" -eq 0 ] || exit "$code"</code></pre>
-            <p class="code-foot" data-i18n-html="int.ghFoot">Exits <code>0</code> (allow), <code>10</code> (approve), <code>11</code> (quarantine), <code>12</code> (deny), or <code>20</code> (error). <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/examples/ci-gate/github-actions-pr-gate.yml" target="_blank" rel="noopener noreferrer">Full GitHub Actions workflow →</a></p>
-          </div>
-
-          <div class="code-tab-panel" id="int-gl" role="tabpanel" hidden>
-            <pre><code># Self-hosted GitLab &amp; GitLab.com (GIT_DEPTH: "0")
-git fetch --no-tags origin "${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}"
-git show "origin/${CI_MERGE_REQUEST_TARGET_BRANCH_NAME}:blueprints/ci-merge-gate.yaml" &gt; /tmp/policy.yaml
-
-set +e
-action-firewall eval -definition /tmp/def.yaml -policy /tmp/policy.yaml \
-  -input "${PR_FACTS_JSONL}" --ci-exit-code &gt; decision.json
-code=$?
-set -e
-[ "$code" -eq 0 ] || exit "$code"</code></pre>
-            <p class="code-foot" data-i18n-html="int.glFoot">Pulls policy strictly from the protected target branch and supports internal Harbor/ACR runner images. <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/examples/ci-gate/gitlab-ci-pr-gate.yml" target="_blank" rel="noopener noreferrer">Full GitLab CI template →</a></p>
-          </div>
-
-          <div class="code-tab-panel" id="int-yx" role="tabpanel" hidden>
-            <pre><code># Alibaba Cloud Yunxiao Flow (VPC-internal online gate)
-http_code=$(curl -sS -o response.json -w '%{http_code}' \
-  -X POST "${ACTION_FIREWALL_URL}/v1/actions/submit" \
-  -H "Authorization: Bearer ${ACTION_FIREWALL_CALLER_TOKEN}" \
-  -H "Content-Type: application/json" -d "${payload}")
-
-[ "${http_code}" -ge 200 ] &amp;&amp; [ "${http_code}" -lt 300 ] || exit 1
-jq -e '.status == "SUCCEEDED" and .executed == true and (.shadow_mode != true)' response.json</code></pre>
-            <p class="code-foot" data-i18n-html="int.yxFoot">Uses Alibaba Cloud ACR custom images, separate read-only policy Code Source, and DingTalk/Feishu alerts. <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/examples/ci-gate/yunxiao-flow-guide.md" target="_blank" rel="noopener noreferrer">Alibaba Cloud Yunxiao Flow guide →</a></p>
+            <p class="code-foot" data-i18n-html="int.ciFoot">Deterministic exit codes (<code>0</code>/<code>10</code>/<code>11</code>/<code>12</code>/<code>20</code>). Ready-to-use templates: <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/examples/ci-gate/github-actions-pr-gate.yml" target="_blank" rel="noopener noreferrer">GitHub Actions</a> · <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/examples/ci-gate/gitlab-ci-pr-gate.yml" target="_blank" rel="noopener noreferrer">GitLab CI</a> · <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/examples/ci-gate/yunxiao-flow-guide.md" target="_blank" rel="noopener noreferrer">Yunxiao Flow →</a></p>
           </div>
 
           <div class="code-tab-panel" id="int-mcp" role="tabpanel" hidden>
-            <pre><code># Streamable HTTP MCP endpoint: POST /mcp
-# Generic REST endpoint:        POST /v1/actions/submit
-curl -sS -X POST http://127.0.0.1:8080/v1/actions/submit \
+            <pre><code># Streamable HTTP MCP: POST /mcp (includes get_action_status)
+# Async REST v2:       POST /v2/actions · GET /v2/actions/{id} · POST /v2/actions/{id}/cancel
+curl -sS -X POST http://127.0.0.1:8080/v2/actions \
   -H "Authorization: Bearer ${CALLER_TOKEN}" \
   -H "Content-Type: application/json" \
   -d '{
@@ -586,7 +584,7 @@ curl -sS -X POST http://127.0.0.1:8080/v1/actions/submit \
     "target": {"type": "database", "id": "staging_orders_db"},
     "arguments": {"sql": "UPDATE orders SET status = '\''archived'\'' WHERE id = 1042"}
   }'</code></pre>
-            <p class="code-foot" data-i18n-html="int.mcpFoot">Identity is injected strictly from the Bearer token; authoritative facts are fetched server-side. Add <code>--shadow-mode</code> to observe traffic with zero downstream writes.</p>
+            <p class="code-foot" data-i18n-html="int.mcpFoot">Identity is bound from OIDC or Bearer tokens; facts are fetched server-side. Use <code>--shadow-mode</code> to observe traffic with zero downstream writes.</p>
           </div>
         </div>
       </div>
@@ -597,14 +595,14 @@ curl -sS -X POST http://127.0.0.1:8080/v1/actions/submit \
       <div class="wrap">
         <p class="eyebrow" data-i18n="qs.eyebrow">Quickstart</p>
         <h2 data-i18n="qs.title">Run Action Firewall locally</h2>
-        <p class="lead" data-i18n="qs.lead">On macOS or Linux, the standalone demo runs in memory and includes the console. To try it with MySQL 8.4, use Docker Compose.</p>
+        <p class="lead" data-i18n="qs.lead">On macOS or Linux, the standalone demo runs in memory and includes the console. To run the full MySQL 8.4 + worker stack, use Docker Compose.</p>
 
         <div class="code-tabs-card" data-code-group="quickstart">
           <div class="code-tabs-head">
             <div class="code-modes" role="tablist" aria-label="Quickstart setup options">
               <button type="button" role="tab" data-tab="qs-local" aria-selected="true" data-i18n="qs.tabLocal">Local demo</button>
               <button type="button" role="tab" data-tab="qs-docker" aria-selected="false" data-i18n="qs.tabDocker">Docker Compose + MySQL</button>
-              <button type="button" role="tab" data-tab="qs-ci" aria-selected="false" data-i18n="qs.tabCi">Offline CI checks</button>
+              <button type="button" role="tab" data-tab="qs-ci" aria-selected="false" data-i18n="qs.tabCi">Bundles and CI</button>
               <button type="button" role="tab" data-tab="qs-uninstall" aria-selected="false" data-i18n="qs.tabUninstall">Uninstall</button>
             </div>
             <button type="button" class="copy-btn" data-copy-group="quickstart"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button>
@@ -620,16 +618,20 @@ action-firewall demo</code></pre>
             <pre><code>git clone https://github.com/ZhangX-Byte/action-firewall.git
 cd action-firewall
 docker compose up --build</code></pre>
-            <p class="code-foot" data-i18n-html="qs.dockerFoot">Starts MySQL 8.4, auto-applies migrations <code>002</code>–<code>009</code>, and binds the console strictly to <code>127.0.0.1:8080</code>. Stop with <code>docker compose down</code>.</p>
+            <p class="code-foot" data-i18n-html="qs.dockerFoot">Runs <code>migrate</code> (migrations <code>002</code>–<code>009</code>), API, and background <code>worker</code> with MySQL 8.4, binding the console strictly to <code>127.0.0.1:8080</code>. Stop with <code>docker compose down</code>.</p>
           </div>
 
           <div class="code-tab-panel" id="qs-ci" role="tabpanel" hidden>
-            <pre><code>action-firewall eval --ci-exit-code \
+            <pre><code># Validate multi-tool bundles offline (no database needed)
+action-firewall bundle check examples/actions
+
+# Run deterministic CI merge gate (exits 0/10/11/12/20)
+action-firewall eval --ci-exit-code \
   -definition examples/ci-gate/action-definition.yaml \
   -policy blueprints/ci-merge-gate.yaml \
   -input examples/ci-gate/pr-cases.jsonl \
   -case small-green-pr-allow</code></pre>
-            <p class="code-foot" data-i18n-html="qs.ciFoot">Outputs complete JSON decisions while returning deterministic CI exit codes (<code>0</code>/<code>10</code>/<code>11</code>/<code>12</code>/<code>20</code>) with zero server required.</p>
+            <p class="code-foot" data-i18n-html="qs.ciFoot">Also run <code>action-firewall conformance</code> to verify any downstream service in any language, and <code>action-firewall audit verify -anchors DIR</code> to prove log integrity.</p>
           </div>
 
           <div class="code-tab-panel" id="qs-uninstall" role="tabpanel" hidden>
@@ -638,7 +640,7 @@ docker compose up --build</code></pre>
           </div>
         </div>
 
-        <p class="qs-note" data-i18n-html="qs.note">For production deployments, run <code>action-firewall serve</code> with MySQL 8.0+ / 8.4, unique secrets, and <code>ACTION_FIREWALL_DEMO_MODE=false</code> (default).</p>
+        <p class="qs-note" data-i18n-html="qs.note">For production, use <code>action-firewall serve</code> with MySQL, your own secrets and <code>ACTION_FIREWALL_DEMO_MODE=false</code>.</p>
         <div class="qs-links">
           <a href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer"><span data-i18n="qs.releases">Releases &amp; checksums</span><svg class="sm"><use href="#external"/></svg></a>
           <a href="https://github.com/ZhangX-Byte/action-firewall#readme" target="_blank" rel="noopener noreferrer"><span data-i18n="qs.docs">Read the docs</span><svg class="sm"><use href="#external"/></svg></a>

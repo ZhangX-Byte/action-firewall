@@ -15,20 +15,21 @@ const PRIMARY = 'btn-primary';
 const SECONDARY = 'btn-quiet';
 const DANGER = 'btn-danger';
 
-const BADGES: Record<ReleaseState, string> = {
-  DRAFT: 'bg-slate-100 text-slate-700 ring-slate-200',
-  VALIDATED: 'bg-sky-50 text-sky-800 ring-sky-200',
-  SHADOW: 'bg-sky-50 text-sky-900 ring-sky-200',
-  APPROVED: 'bg-amber-50 text-amber-800 ring-amber-200',
-  ACTIVE: 'bg-emerald-50 text-emerald-700 ring-emerald-200',
-  RETIRED: 'bg-slate-100 text-slate-600 ring-slate-200',
-  REJECTED: 'bg-rose-50 text-rose-700 ring-rose-200',
+const BADGE_DOT: Record<ReleaseState, string> = {
+  DRAFT: '#a1a1aa',
+  VALIDATED: '#2563eb',
+  SHADOW: '#2563eb',
+  APPROVED: '#d97706',
+  ACTIVE: '#16a34a',
+  RETIRED: '#a1a1aa',
+  REJECTED: '#dc2626',
 };
 
 function ReleaseBadge({ state }: { state: ReleaseState }) {
   const { t } = useI18n();
   return (
-    <span className={`inline-flex items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${BADGES[state] || BADGES.DRAFT}`}>
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-border bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
+      <span className="h-1.5 w-1.5 rounded-full" style={{ background: BADGE_DOT[state] || BADGE_DOT.DRAFT }} />
       {word(t.releases.states, state)}
     </span>
   );
@@ -130,7 +131,7 @@ export function ReleaseSteps({ release, policy, me, waiting, shadowing, busy, no
     <section>
       <h4 className={HEADING}>{R.stepsTitle}</h4>
       {!steps.some(replacesRules) && <p className="mt-1 text-slate-500">{fill(R.waitingUnchanged, { n: total ?? '—' })}</p>}
-      <ul className="mt-2 divide-y divide-slate-100 rounded-xl border border-border">
+      <ul className="mt-2 divide-y divide-border rounded-[5px] border border-border">
         {steps.map((step, i) => {
           const { button, effect } = R.steps[step];
           const label = step === 'validate' && release.state !== 'DRAFT' ? R.validateAgain : button;
@@ -156,13 +157,13 @@ export function ReleaseSteps({ release, policy, me, waiting, shadowing, busy, no
               </p>
               {replaces && <Affected release={release} policy={policy} waiting={waiting} />}
               {inTheWay && (
-                <p id={`obstacle-${step}`} className="flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2 text-amber-900">
+                <p id={`obstacle-${step}`} className="flex items-start gap-2 rounded-[5px] border border-border border-l-2 border-l-[#d97706] bg-[#fafafa] px-3 py-2 text-slate-800">
                   <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /><span className="min-w-0 [overflow-wrap:anywhere]">{fill(R.obstacles[inTheWay], { id: shadowing || '' })}</span>
                 </p>
               )}
               {step === 'approve' && !inTheWay && validationTooOld(release, now) && <p className="font-medium text-amber-900">{R.tooOld}</p>}
               {open === step && !inTheWay && (
-                <div role="group" aria-label={label} tabIndex={-1} ref={focusOnMount} className="space-y-2 rounded-lg bg-slate-50 p-3">
+                <div role="group" aria-label={label} tabIndex={-1} ref={focusOnMount} className="space-y-2 rounded-[5px] border border-border bg-[#fafafa] p-3">
                   {replaces && <p className="font-semibold text-slate-900">{R.confirmActivate}</p>}
                   {step === 'approve' && findings.map((f) => (
                     <label key={f} className="flex cursor-pointer items-start gap-2 text-slate-900">
@@ -216,12 +217,12 @@ export function ActivationHistory({ items, policy, nameOf = (id) => id, onSelect
   if (!items.length) return null;
   return (
     <Section title={R.historyTitle}>
-      <div className="overflow-x-auto rounded-xl border border-border bg-white">
+      <div className="overflow-x-auto rounded-[5px] border border-border bg-white">
         <table className="w-full min-w-[32rem] text-left text-sm">
-          <thead className="border-b border-border bg-slate-50 text-xs font-medium text-slate-500">
+          <thead className="border-b border-border bg-[#fafafa] font-mono text-[11px] font-medium uppercase tracking-[0.05em] text-slate-500">
             <tr>{[R.colSeq, R.colPolicy, R.colTime, R.colPerson, R.colReason].map((label) => <th key={label} className="px-3 py-2">{label}</th>)}</tr>
           </thead>
-          <tbody className="divide-y divide-slate-100">
+          <tbody className="divide-y divide-border">
             {items.map((a) => (
               <tr key={a.seq}>
                 <td className="px-3 py-2">{a.seq}</td>
@@ -362,11 +363,11 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
             {total > 0 && <h3 className={HEADING}>{fill(R.listTitle, { n: total })}</h3>}
             {current && !items.length && <p className="text-sm text-slate-600">{R.empty}</p>}
             {items.length > 0 && (
-              <ul className="divide-y divide-slate-100 overflow-hidden rounded-xl border border-border">
+              <ul className="divide-y divide-border overflow-hidden rounded-[5px] border border-border bg-white">
                 {items.map((it) => (
                   <li key={it.release_id}>
                     <button type="button" aria-current={it.release_id === selected} onClick={() => select(it.release_id)}
-                      className={`w-full px-3 py-2 text-left transition-colors ${it.release_id === selected ? 'bg-accent-50' : 'hover:bg-slate-50'}`}>
+                      className={`relative w-full px-3 py-2 text-left transition-colors ${it.release_id === selected ? 'bg-[#fafafa] before:absolute before:inset-y-1.5 before:left-0 before:w-[2px] before:bg-accent-600 before:content-[""]' : 'hover:bg-[#fafafa]'}`}>
                       <span className="flex items-center justify-between gap-2">
                         <span className="truncate text-sm font-semibold text-slate-900" title={it.release_id}>{nameOf(it.release_id)}</span><ReleaseBadge state={it.state} />
                       </span>
@@ -386,9 +387,9 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
             <div ref={result} aria-live="polite" className="scroll-mt-20">
               {busy && <p className="flex items-center gap-2 text-slate-600"><RefreshCw className="h-4 w-4 motion-safe:animate-spin" aria-hidden="true" />{R.working}</p>}
               {!busy && message && (
-                <p className={`flex items-start gap-2 rounded-xl border px-3 py-2 leading-relaxed [overflow-wrap:anywhere] ${
-                  message.kind === 'ok' ? 'border-emerald-200 bg-emerald-50 text-emerald-800' : message.kind === 'info' ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-rose-200 bg-rose-50 text-rose-700'}`}>
-                  {message.kind === 'ok' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" /> : <Info className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />}
+                <p className={`flex items-start gap-2 rounded-[5px] border border-border border-l-2 bg-[#fafafa] px-3.5 py-2.5 leading-relaxed text-slate-900 [overflow-wrap:anywhere] ${
+                  message.kind === 'ok' ? 'border-l-[#16a34a]' : message.kind === 'info' ? 'border-l-[#d97706]' : 'border-l-[#dc2626]'}`}>
+                  {message.kind === 'ok' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#16a34a]" aria-hidden="true" /> : <Info className={`mt-0.5 h-4 w-4 shrink-0 ${message.kind === 'info' ? 'text-[#d97706]' : 'text-[#dc2626]'}`} aria-hidden="true" />}
                   {message.text}
                 </p>
               )}
@@ -432,7 +433,7 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
                   shadowing={current?.shadowing} busy={!!busy} onStep={(step, input) => void run(step, input)} />
                 </div>
                 <Section title={R.textTitle}>
-                  <pre tabIndex={0} aria-label={R.textTitle} className="max-h-96 overflow-auto rounded-xl bg-slate-950 p-3 font-mono text-xs leading-relaxed text-slate-100">{release.yaml}</pre>
+                  <pre tabIndex={0} aria-label={R.textTitle} className="max-h-96 overflow-auto rounded-[5px] border border-border bg-[#f4f4f5] p-3 font-mono text-xs leading-relaxed text-slate-900">{release.yaml}</pre>
                   <button type="button" onClick={() => onWrite(release.yaml)} className={`mt-2 ${SECONDARY}`}>{R.useText}</button>
                 </Section>
               </>

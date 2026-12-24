@@ -25,11 +25,12 @@ export function DelegationCard({ item, busy, onEnd }: { item: DelegationView; bu
     <li className="space-y-2 px-4 py-4">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 [overflow-wrap:anywhere]">
-          <p className="text-base font-bold text-slate-900">{fill(D.pair, { delegate: item.delegate, delegator: item.delegator })}</p>
-          <p className="mt-0.5 text-slate-600" title={item.route_id}>{route(item.route_id)} · {fill(D.from, { time: formatTime(item.created_at) })} · {until}</p>
+          <p className="text-[15px] font-semibold text-slate-900">{fill(D.pair, { delegate: item.delegate, delegator: item.delegator })}</p>
+          <p className="mt-0.5 text-xs text-slate-600" title={item.route_id}>{route(item.route_id)} · {fill(D.from, { time: formatTime(item.created_at) })} · {until}</p>
           {item.reason && <p className="mt-0.5 text-slate-600">{item.reason}</p>}
         </div>
-        <span className={`rounded-full px-3 py-1 text-xs font-semibold ${item.active ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-100 text-slate-700'}`}>
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-border bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: item.active ? '#16a34a' : '#a1a1aa' }} aria-hidden="true" />
           {item.active ? D.active : D.over}
         </span>
       </div>
@@ -54,7 +55,7 @@ function List({ title, items, none, busy, onEnd, children }: { title: string; it
     <section className="card">
       <div className="card-head min-h-14"><h2 className="card-title">{title}</h2>{children && <div className="flex flex-wrap items-center gap-x-4 gap-y-2">{children}</div>}</div>
       {!items ? <p className="px-4 pb-3 pt-1 text-slate-600">…</p> : items.length === 0 ? <p className="px-4 pb-3 pt-1 text-slate-600">{none}</p>
-        : <ul className="divide-y divide-slate-100">{items.map((d) => <DelegationCard key={d.delegation_id} item={d} busy={busy} onEnd={onEnd} />)}</ul>}
+        : <ul className="divide-y divide-border">{items.map((d) => <DelegationCard key={d.delegation_id} item={d} busy={busy} onEnd={onEnd} />)}</ul>}
     </section>
   );
 }
@@ -192,7 +193,7 @@ export function Delegations() {
       {all && <List title={D.all} items={items && others} none={D.noneAll} busy={busy} onEnd={end} />}
       {over.length > 0 && (
         <Section title={D.earlier} meta={<span className="text-slate-500">{over.length}</span>}>
-          <ul className="divide-y divide-slate-100">{over.map((d) => <DelegationCard key={d.delegation_id} item={d} busy={busy} onEnd={end} />)}</ul>
+          <ul className="divide-y divide-border">{over.map((d) => <DelegationCard key={d.delegation_id} item={d} busy={busy} onEnd={end} />)}</ul>
         </Section>
       )}
     </div>

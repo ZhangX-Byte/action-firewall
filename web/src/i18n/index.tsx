@@ -94,6 +94,12 @@ export function detectInitialLang(): Lang {
 
 const DICTIONARIES: Record<Lang, Messages> = { en, zh, ja, ko };
 
+export function startupMessages() {
+  const lang = detectInitialLang();
+  document.documentElement.lang = HTML_LANG[lang];
+  return DICTIONARIES[lang].startup;
+}
+
 // Replaces {name} in a message. Word order differs too much between the
 // languages to join fragments around a value.
 export function fill(message: string, values: Record<string, string | number>): string {
@@ -176,8 +182,8 @@ export function useI18n(): I18nContextValue {
 export function LangToggle() {
   const { lang, setLang, t } = useI18n();
   return (
-    <label title={t.common.languageToggleAria} className="relative inline-flex shrink-0 items-center rounded-xl text-slate-700 hover:bg-slate-100">
-      <Globe className="pointer-events-none absolute left-2.5 h-4 w-4 text-slate-500" aria-hidden="true" />
+    <label title={t.common.languageToggleAria} className="relative inline-flex h-[32px] shrink-0 items-center rounded-md border border-border bg-white text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50">
+      <Globe className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
       <select
         aria-label={t.common.languageToggleAria}
         value={lang}
@@ -185,7 +191,7 @@ export function LangToggle() {
           const parsed = parseLangValue(e.target.value);
           if (parsed) setLang(parsed);
         }}
-        className="cursor-pointer appearance-none rounded-xl bg-transparent py-2.5 pl-8 pr-3 text-sm font-semibold [field-sizing:content]"
+        className="cursor-pointer appearance-none rounded-md bg-transparent py-1 pl-7 pr-5 text-xs font-medium text-slate-900 [field-sizing:content]"
       >
         {LANG_OPTIONS.map((opt) => (
           <option key={opt.value} value={opt.value}>
@@ -193,6 +199,7 @@ export function LangToggle() {
           </option>
         ))}
       </select>
+      <span aria-hidden="true" className="pointer-events-none absolute right-2 h-1.5 w-1.5 -translate-y-0.5 rotate-45 border-b border-r border-slate-400" />
     </label>
   );
 }

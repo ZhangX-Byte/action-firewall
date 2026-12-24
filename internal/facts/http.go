@@ -53,7 +53,15 @@ type answerV2 struct {
 func (p HTTPProvider) request(q Query) ([]byte, error) {
 	switch p.Protocol {
 	case "", ProtocolV1:
-		return json.Marshal(q)
+		payload, err := json.Marshal(q)
+		if err != nil {
+			return nil, err
+		}
+		// The facts/v1 wire format predates this implementation and records an
+		// invalid UTF-8 byte as the escaped replacement character. encoding/json
+		// emits that replacement character as UTF-8, which is semantically equal
+		// JSON but changes the byte-level protocol. Preserve the recorded form.
+		return bytes.ReplaceAll(payload, []byte("\xef\xbf\xbd"), []byte(`\ufffd`)), nil
 	case ProtocolV2:
 	default:
 		return nil, fmt.Errorf("unknown fact protocol %q", p.Protocol)

@@ -7,6 +7,9 @@ mkdir -p "$(dirname "$out")"
 mkdir "$out"
 out=$(cd "$out" && pwd)
 cp -R docs/. "$out/"
+# Re-evaluate the landing page examples and check the exact SQL bundle shown.
+AF_SITE_PREVIEW_DIR="$out" go test -count=1 -run '^TestSitePreviews$' ./cmd/action-firewall
+test -s "$out/previews.js"
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$build/engine.wasm" ./cmd/action-firewall

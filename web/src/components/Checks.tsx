@@ -31,9 +31,9 @@ function Row({ label, children }: { label: string; children: React.ReactNode }) 
   );
 }
 
-const LIMIT_STATES: Record<string, string> = {
-  held: 'bg-amber-50 text-amber-900 ring-amber-200',
-  settled: 'bg-emerald-50 text-emerald-800 ring-emerald-200',
+const LIMIT_DOT: Record<string, string> = {
+  held: '#d97706',
+  settled: '#16a34a',
 };
 
 function LimitCard({ use }: { use: LimitUse }) {
@@ -41,18 +41,19 @@ function LimitCard({ use }: { use: LimitUse }) {
   const C = t.checks;
   const figures: [string, string][] = [[C.before, amount(use.before)], [C.amount, '+ ' + amount(use.amount)], [C.together, '= ' + together(use)]];
   return (
-    <li className="rounded-xl border border-border bg-white p-3 text-sm">
+    <li className="rounded-[5px] border border-border bg-white p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <code className="font-mono font-semibold text-slate-900 [overflow-wrap:anywhere]">{use.name}</code>
-        <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${LIMIT_STATES[use.state] || 'bg-slate-100 text-slate-700 ring-slate-200'}`}>
+        <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
+          <span className="h-1.5 w-1.5 rounded-full" style={{ background: LIMIT_DOT[use.state] || '#a1a1aa' }} />
           {word(C.states, use.state)}
         </span>
       </div>
-      <dl className="mt-2 grid grid-cols-3 gap-2 rounded-xl bg-slate-50 px-3 py-2">
+      <dl className="mt-2 grid grid-cols-3 divide-x divide-border rounded-[5px] border border-border bg-[#fafafa] py-2">
         {figures.map(([label, value]) => (
-          <div key={label} className="flex min-w-0 flex-col">
-            <dt className="text-xs text-slate-500">{label}</dt>
-            <dd className="mt-auto font-mono text-base font-semibold text-slate-900 [overflow-wrap:anywhere]">{value}</dd>
+          <div key={label} className="flex min-w-0 flex-col px-3">
+            <dt className="font-mono text-[11px] text-slate-500">{label}</dt>
+            <dd className="mt-0.5 font-mono text-sm font-semibold text-slate-900 [overflow-wrap:anywhere]">{value}</dd>
           </div>
         ))}
       </dl>
@@ -76,7 +77,7 @@ function InspectionCard({ report }: { report: Inspection }) {
   const C = t.checks;
   const kind = (C.kinds as Record<string, string>)[report.statement];
   return (
-    <div className="rounded-xl border border-border bg-white p-3 text-sm">
+    <div className="rounded-[5px] border border-border bg-white p-3 text-sm">
       <p className="text-slate-900">
         <code className="mr-2 font-mono font-semibold">{report.statement.replaceAll('_', ' ')}</code>{kind}
       </p>

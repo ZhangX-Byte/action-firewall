@@ -182,13 +182,13 @@ export function Policies() {
               <tbody className="table-body">
                 {rules.map((r) => (
                   <tr key={r.id}>
-                    <td className="font-bold text-slate-900" title={r.reason_code}>{reason(r.reason_code)}</td>
+                    <td className="font-semibold text-slate-900" title={r.reason_code}>{reason(r.reason_code)}</td>
                     <td><StatusBadge value={r.decision} /></td>
                     <td className="text-slate-800">
-                      {r.approval_route ? <span title={r.approval_route} className="font-semibold">{route(r.approval_route)}</span> : '—'}
-                      {r.disallow_self_approval && <span className="ml-2 text-xs text-slate-600">{P.noSelfApproval}</span>}
+                      {r.approval_route ? <span title={r.approval_route} className="font-medium">{route(r.approval_route)}</span> : '—'}
+                      {r.disallow_self_approval && <span className="ml-2 text-xs text-slate-500">{P.noSelfApproval}</span>}
                     </td>
-                    {notifies && <td className="text-slate-700">{r.notify?.join(', ') || '—'}</td>}
+                    {notifies && <td className="font-mono text-xs text-slate-700">{r.notify?.join(', ') || '—'}</td>}
                     <td className="font-mono text-xs text-slate-500 [overflow-wrap:anywhere]">{r.id}</td>
                   </tr>
                 ))}
@@ -241,7 +241,7 @@ export function Policies() {
               onChange={(e) => setDraftYAML(e.target.value)}
               spellCheck={false}
               rows={12}
-              className="min-h-[18rem] w-full flex-1 resize-none rounded-b-2xl border-t border-border bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-900 xl:min-h-[calc(100vh-19.5rem)]"
+              className="min-h-[18rem] w-full flex-1 resize-none rounded-b-[6px] border-t border-border bg-[#fafafa] p-4 font-mono text-xs leading-relaxed text-slate-900 xl:min-h-[calc(100vh-19.5rem)]"
             />
           </section>
 
@@ -262,7 +262,7 @@ export function Policies() {
                   <option value={selectedTool || 'refund_order'}>{isBundle ? P.noBuiltinCases : `${P.builtinPrefix} ${toolWord(selectedTool || 'refund_order')}`}</option>
                   {uploadedJSONL && <option value="upload">{P.filePrefix} {uploadName}</option>}
                 </select>
-                <label className="btn-quiet cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-navy-500">
+                <label className="btn-quiet cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-accent-600">
                   <Upload className="h-4 w-4" aria-hidden="true" />JSONL
                   <input type="file" accept=".jsonl,.json,.txt" className="sr-only" onChange={(e) => void onFileUpload(e.target.files?.[0])} />
                 </label>
@@ -273,13 +273,21 @@ export function Policies() {
             </div>
 
             {!report ? (
-              <div className="flex min-h-[14rem] flex-1 flex-col items-center justify-center p-4 text-center text-slate-600"><Art name="records" className="h-24 w-24" />{P.emptyReplay}</div>
+              <div className="flex min-h-[14rem] flex-1 flex-col items-center justify-center p-4 text-center text-sm text-slate-500"><Art name="records" className="mb-2.5 h-9 w-9" />{P.emptyReplay}</div>
             ) : (
               <div className="flex-1 overflow-auto xl:max-h-[calc(100vh-19.5rem)]">
-                <p className="flex flex-wrap gap-x-6 gap-y-1 px-4 pb-2.5">
-                  <span>{P.totalLabel} <strong>{report.total}</strong></span>
-                  <span className={report.changed > 0 ? 'text-amber-800' : ''}>{P.changedLabel} <strong>{report.changed}</strong></span>
-                  {invalidCount > 0 && <span className="text-rose-700">{P.invalidLabel} <strong>{invalidCount}</strong></span>}
+                <p className="flex flex-wrap gap-x-6 gap-y-1 border-b border-border bg-[#fafafa] px-4 py-2 font-mono text-xs text-slate-700">
+                  <span>{P.totalLabel} <strong className="text-slate-900">{report.total}</strong></span>
+                  <span className="inline-flex items-center gap-1.5">
+                    {report.changed > 0 && <span className="h-1.5 w-1.5 rounded-full bg-accent-600" aria-hidden="true" />}
+                    {P.changedLabel} <strong className="text-slate-900">{report.changed}</strong>
+                  </span>
+                  {invalidCount > 0 && (
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-1.5 w-1.5 rounded-full bg-[#dc2626]" aria-hidden="true" />
+                      {P.invalidLabel} <strong className="text-slate-900">{invalidCount}</strong>
+                    </span>
+                  )}
                 </p>
                 <table className="w-full min-w-[40rem] text-left">
                   <thead className="table-head">
@@ -287,9 +295,12 @@ export function Policies() {
                   </thead>
                   <tbody className="table-body">
                     {report.results.map((r) => (
-                      <tr key={r.case} className={r.changed ? 'bg-accent-50' : ''}>
+                      <tr key={r.case} className={r.changed ? 'bg-[#fafafa]' : ''}>
                         <td>
-                          <span className="text-slate-900" title={r.baseline.reason_code}>{reason(r.baseline.reason_code)}{r.changed && r.candidate ? ` → ${reason(r.candidate.reason_code)}` : ''}</span>
+                          <span className="inline-flex items-center gap-1.5 text-slate-900" title={r.baseline.reason_code}>
+                            {r.changed && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-600" aria-hidden="true" />}
+                            <span className={r.changed ? 'font-semibold' : ''}>{reason(r.baseline.reason_code)}{r.changed && r.candidate ? ` → ${reason(r.candidate.reason_code)}` : ''}</span>
+                          </span>
                           <span className="block font-mono text-xs text-slate-500">{r.case}</span>
                         </td>
                         <td><StatusBadge value={r.baseline.decision} /></td>

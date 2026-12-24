@@ -6,12 +6,8 @@ import { currentGrants, isFinal, isRunning } from './execution';
 import { useI18n } from './i18n';
 import { explainError } from './i18n/explain';
 import type { AuditEvent, DemoAuditSummary, DemoRun, IntentDetailResponse, Ledger, UntrustedAction } from './types';
+import { advanceSnapshot, readDemoSnapshot, type Guide } from './demoSnapshot';
 
-interface Guide {
-  id: string;
-  approved: boolean;
-  inspected: boolean;
-}
 const emptyGuide: Guide = { id: '', approved: false, inspected: false };
 
 function useDemoSession() {
@@ -31,7 +27,6 @@ function useDemoSession() {
   const reading = useRef(0);
   const writing = useRef(false);
   const currentRound = useRef('');
-  const prevWorkspace = useRef('');
   const summaries = useRef<Record<string, DemoAuditSummary>>({});
   const response = run?.steps.at(-1)?.response;
   const actionId = response?.action_id;
@@ -51,16 +46,6 @@ function useDemoSession() {
     setError('');
     summaries.current = {};
   }, []);
-
-  // Clear local inspector state cleanly when switching demo workspaces.
-  useEffect(() => {
-    if (!enabled) return;
-    if (prevWorkspace.current && prevWorkspace.current !== workspace) {
-      currentRound.current = '';
-      clear();
-    }
-    prevWorkspace.current = workspace;
-  }, [enabled, workspace, clear]);
 
   const findPendingApproval = useCallback(async (request: UntrustedAction, actorID?: string): Promise<string | undefined> => {
     try {
@@ -108,13 +93,12 @@ function useDemoSession() {
       throw e;
     });
     try {
-      const [current, audit, latest, guided] = await Promise.all([
-        api.demoState(token), api.audit(token, { limit: 6 }),
-        actionId && follow ? read(actionId) : undefined,
-        guide.id && guide.id !== actionId && !guide.approved ? read(guide.id) : undefined,
-      ]);
+      const { state, audit, detail: latest, approvedId } = await readDemoSnapshot({
+        intent: read,
+        ledger: () => api.demoState(token),
+        audit: () => api.audit(token, { limit: 6 }),
+      }, follow ? actionId : undefined, guide.approved ? undefined : guide.id);
       if (seq !== reading.current) return;
-      let state = current;
       const round = state.tenant_id + '/' + state.round;
       const changed = currentRound.current && currentRound.current !== round;
       currentRound.current = round;
@@ -122,19 +106,14 @@ function useDemoSession() {
         clear();
         void refreshMeta();
       } else {
-        if (latest && latest.intent.action_id === actionId && latest.intent.tenant_id === state.tenant_id) {
+        if (latest && latest.intent.action_id === actionId) {
           setDetail(latest);
-          if (latest.intent.state !== initial && latest.intent.version !== detail?.intent.version) {
-            // The ledger above was read at the same time and may be older than the action.
-            state = await api.demoState(token);
-            if (seq !== reading.current) return;
-            const after = state;
-            setRun(prev => prev && { ...prev, after });
+          if (latest.intent.version !== detail?.intent.version) {
+            setRun(prev => advanceSnapshot(prev, latest, state));
           }
         }
-        const target = actionId === guide.id ? latest : guided;
-        if (target?.intent.state === 'SUCCEEDED' && currentGrants(target).length > 0) {
-          setGuide(prev => prev.id === target.intent.action_id && !prev.approved ? { ...prev, approved: true } : prev);
+        if (approvedId) {
+          setGuide(prev => prev.id === approvedId && !prev.approved ? { ...prev, approved: true } : prev);
         }
       }
       setLedger(state);
@@ -150,7 +129,7 @@ function useDemoSession() {
         setError(t.playground.inspector.refreshError);
       }
     }
-  }, [enabled, token, actionId, follow, initial, guide.id, guide.approved, detail?.intent.version, clear, refreshMeta, t.playground.inspector.refreshError]);
+  }, [enabled, token, actionId, follow, guide.id, guide.approved, detail?.intent.version, clear, refreshMeta, t.playground.inspector.refreshError]);
 
   useEffect(() => {
     if (!enabled || pathname !== '/playground' || active) return;
@@ -224,36 +203,23 @@ function useDemoSession() {
     if (!canQuickApprove || !detail) return;
     const shown = detail.intent;
     setSelfApprovalBlockedMsg('');
-    if (isEngineering) {
-      const routesToApprove = approverId === 'user_alice' ? [eligiblePendingRoutes[0]] : eligiblePendingRoutes;
-      try {
-        for (const rt of routesToApprove) {
-          await api.approve(token, shown, { route_id: rt, comment: `Approved via Playground as ${approverId}` });
-        }
-        const [latest, state, audit] = await Promise.all([
-          api.getIntent(token, shown.action_id),
-          api.demoState(token),
-          api.audit(token, { limit: 6 }),
-        ]);
-        setDetail(latest);
-        setLedger(state);
-        setRun(prev => prev && { ...prev, after: state });
-        setEvents((audit.events || []).filter(e => e.tenant_id === state.tenant_id));
-        if (latest.intent.state === 'SUCCEEDED') {
-          setGuide(prev => prev.id === latest.intent.action_id ? { ...prev, approved: true } : prev);
-        }
-      } catch (e) {
-        if (e instanceof ApiError && e.status === 403 && e.message.includes('SELF_APPROVAL_FORBIDDEN')) {
-          setSelfApprovalBlockedMsg(t.playground.inspector.selfApprovalDetail);
-          const audit = await api.audit(token, { limit: 6 }).catch(() => null);
-          if (audit) setEvents((audit.events || []).filter(ev => ev.tenant_id === meta?.approver.tenant_id));
-          return;
-        }
-        throw e;
+    // Both workspaces use the same refresh after perform clears active.
+    // A route change still requires a separate user action.
+    const routes = !isEngineering ? ['finance']
+      : approverId === 'user_alice' ? eligiblePendingRoutes.slice(0, 1) : eligiblePendingRoutes;
+    try {
+      for (const route_id of routes) {
+        await api.approve(token, shown, {
+          route_id, comment: isEngineering ? `Approved via Playground as ${approverId}` : undefined,
+        });
       }
-      return;
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 403 && e.message.includes('SELF_APPROVAL_FORBIDDEN')) {
+        setSelfApprovalBlockedMsg(t.playground.inspector.selfApprovalDetail);
+        return;
+      }
+      throw e;
     }
-    await api.approve(token, shown, { route_id: 'finance' });
   });
 
   const inspected = useCallback((audit?: AuditEvent[]) => {

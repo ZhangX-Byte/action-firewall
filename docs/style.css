@@ -179,7 +179,8 @@ code, pre { font-family: var(--mono); letter-spacing: 0; }
 .release-pill {
   display: inline-flex;
   align-items: center;
-  white-space: nowrap;
+  max-width: 100%;
+  flex-wrap: wrap;
   gap: 8px;
   border-radius: 100px;
   padding: 5px 12px;
@@ -212,9 +213,9 @@ h1 {
 h1 span, h1 em { display: block; }
 h1 em { color: var(--meta); }
 h1:lang(zh), h1:lang(ja), h1:lang(ko) { letter-spacing: -.035em; line-height: 1.28; }
-h1:lang(zh) { font-size: 9.3cqi; word-break: keep-all; }
+h1:lang(zh) { font-size: 8.85cqi; word-break: keep-all; }
 h1:lang(ja) { font-size: 8cqi; }
-h1:lang(ko) { font-size: 8.1cqi; }
+h1:lang(ko) { font-size: 7.9cqi; }
 .hero-sub { max-width: 55ch; font-size: clamp(15px, 3cqi, 18px); line-height: 1.68; letter-spacing: -.016em; }
 .hero-actions { display: flex; gap: 10px; margin-top: 32px; flex-wrap: wrap; }
 
@@ -392,6 +393,7 @@ main { counter-reset: section; }
 .bp-head .ext { margin-left: auto; color: var(--meta); }
 .bp-card:hover .ext { transform: translate(2px, -2px); }
 .cap-cell p, .bp-card p, .step-card p { margin-top: 10px; font-size: 14px; line-height: 1.75; }
+.bp-links { display: flex; flex-wrap: wrap; align-items: center; gap: 18px; }
 .steps-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--inset); }
 .step-meta span {
   display: grid;
@@ -561,6 +563,7 @@ pre {
   tab-size: 2;
   background: var(--code);
 }
+#int-bundle pre { max-height: 28rem; overflow: auto; }
 .code-box pre { background: none; font-size: 12px; padding: 13px 14px; }
 .code-foot, .qs-note { font-size: 14px; line-height: 1.8; }
 .code-foot { padding: 16px 24px; border-top: 1px solid var(--line); }

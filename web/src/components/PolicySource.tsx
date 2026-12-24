@@ -22,8 +22,8 @@ export function PolicySource({ policy, admin }: { policy: ActivePolicy; admin: b
         {!!policy.seq && <span className="text-slate-500">{fill(R.activation, { n: policy.seq })}</span>}
       </div>
       {policy.unavailable && (
-        <div role="alert" className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 leading-relaxed text-rose-800">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <div role="alert" className="flex items-start gap-2 rounded-[5px] border border-border border-l-2 border-l-[#dc2626] bg-[#fafafa] px-3 py-2 leading-relaxed text-slate-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#dc2626]" aria-hidden="true" />
           <div className="min-w-0 [overflow-wrap:anywhere]">
             <p>{R.unavailable}</p>
             {admin && <p className="mt-1">{fill(R.unavailableAdmin, { tool: policy.tool })}</p>}

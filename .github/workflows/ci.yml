@@ -84,6 +84,9 @@ jobs:
         env:
           ACTION_FIREWALL_MYSQL_DSN: "root:ci-root-password@tcp(127.0.0.1:3306)/action_firewall?parseTime=true&loc=UTC"
           REQUIRE_MYSQL_TESTS: '1'
+          # One rotation takes three rounds of at least 60 submissions each.
+          # Allow time for all three on a shared runner with -race enabled.
+          ACTION_FIREWALL_STRESS: '20s'
         # internal/faulttest starts real processes and waits for real deadlines.
         run: go test -count=1 -race -timeout 40m ./...
 

@@ -12,9 +12,9 @@ its own homework before touching real money or production state.
 
 ## Quickstart
 
-**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)** · Run the 680 CNY refund, open it in Approvals, approve it, then check Records.
+**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)** · Run the **Engineering** track (staging/prod SQL write gate and PR #412 four-eyes `+1` merge gate) or switch to **Payments** (¥680 refund and cross-system settlement), approve in *Approvals*, then verify the hash-chained *Records*.
 
-The live demo runs the Go engine and synthetic backend in a dedicated WebAssembly worker per tab. It uses in-memory storage and in-process request handling. Refreshing, closing the tab or leaving it idle for 20 minutes clears the session. Use sample data only. For HTTP and MCP clients, run the local demo below.
+The live demo runs the Go engine and synthetic backend in a dedicated WebAssembly worker per tab (with **EN / 中文 / 日本語 / 한국어** UI switching). It uses in-memory storage and in-process request handling. Refreshing, closing the tab or leaving it idle for 20 minutes clears the session. Use sample data only. For HTTP and MCP clients, run the local demo below.
 
 ### Option 1: 5-Second Local Trial (No Docker, No MySQL)
 
@@ -50,11 +50,14 @@ downstream backend.
 docker compose up --build
 ```
 
-Open **http://127.0.0.1:8080**. Demo mode starts on the page *Try it out* as Finance Approver. Run the ¥680 refund, approve it, and compare the Live Ledger with the audit trail. For a dual approval, switch to Security under *Approvals* and approve separately.
+Open **http://127.0.0.1:8080**. Demo mode starts on *Try it out* with two isolated demo workspaces:
 
-**Reset Demo** starts a fresh round for everyone on this server. Compose preserves previous MySQL rows and audit records under their original demo tenant. Restarting only the firewall keeps the current round. Replacing the in-memory demo backend starts a new one. Browser demos are isolated per tab.
+- **Engineering (`tenant_engineering`)** — test shared-database SQL write gates, see `403 SELF_APPROVAL_FORBIDDEN` when Alice tries to self-approve PR #412, then switch to Bob (`+1` Tech Lead) to approve and merge.
+- **Payments (`tenant_commerce`)** — run the ¥680 refund, approve as Finance Approver (or test dual Finance + Security approval), and compare the Live Ledger with the audit trail.
 
-Explore the console:
+**Reset Demo** starts a fresh round for both demo tenants on this server. Compose preserves previous MySQL rows and audit records under their original demo tenant. Restarting only the firewall keeps the current round. Replacing the in-memory demo backend starts a new one. Browser demos are isolated per tab.
+
+Explore the console (available in **EN / 中文 / 日本語 / 한국어**):
 
 - **Overview (`/`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
 - **Approvals (`/inbox`)** — approve/reject `PENDING_APPROVAL`, hand an approval over, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
@@ -343,7 +346,7 @@ The customer-service refund demonstration lives under
 
 [Watch the 40-second English demo on Bilibili](https://www.bilibili.com/video/BV1yjUVzUEAW/)
 
-## Local checks
+## Local checks & MySQL integration tests
 
 ```sh
 make test          # go vet ./... && go test -race ./...
@@ -355,15 +358,7 @@ go run ./cmd/action-firewall bench -n 10000
 go run ./cmd/action-firewall replay -policy policies/refund.yaml
 ```
 
-## Local Quickstart
-
-The offline CLI commands require no private service or tunnel:
-
-```sh
-go run ./cmd/action-firewall eval
-go run ./cmd/action-firewall bench -n 10000
-go run ./cmd/action-firewall replay -policy policies/refund.yaml
-```
+The offline CLI commands (`eval`, `bench`, `replay`) require no database, private service, or tunnel.
 
 To reproduce the MySQL integration environment locally, start MySQL 8.4 with
 Docker, create the test database, apply the migrations, and run the suite:

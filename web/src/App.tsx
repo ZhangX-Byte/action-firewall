@@ -6,7 +6,7 @@ import { DemoProvider } from './DemoContext';
 import { fill, I18nProvider, LangToggle, useI18n } from './i18n';
 import { isLive } from './live';
 import { startSignIn } from './signin';
-import { Art } from './components/art';
+import { BrandMark, FlowSchematic } from './components/art';
 import { Layout } from './components/Layout';
 import { Note } from './components/ui';
 import { useWords } from './i18n/words';
@@ -49,18 +49,24 @@ function LoginScreen() {
   };
 
   return (
-    <main className="grid min-h-screen lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
-      <div className="relative hidden overflow-hidden bg-canvas lg:block">
-        <Art name="login" className="absolute inset-0 h-full w-full !object-cover object-[50%_72%] !mix-blend-normal" />
+    <main className="grid min-h-screen bg-white lg:grid-cols-[minmax(0,11fr)_minmax(0,9fr)]">
+      <div className="bg-dots hidden flex-col justify-between border-r border-border bg-slate-50/70 p-12 lg:flex xl:p-16">
+        <div className="flex items-center gap-2 font-mono text-xs text-slate-500">
+          <span className="rounded border border-border bg-white px-2 py-0.5 font-semibold text-slate-900">v1.0.0</span>
+          <span>Action Firewall · Control Plane</span>
+        </div>
+        <div className="mx-auto w-full max-w-lg">
+          <FlowSchematic mode="login" />
+        </div>
+        <p className="font-mono text-xs text-slate-500">OIDC PKCE · MySQL 8.0+ CAS · Anchored Audit · Apache-2.0</p>
       </div>
       <div className="flex min-w-0 flex-col bg-white px-6 py-6 sm:px-12 xl:px-20">
         <div className="flex items-center justify-between gap-3">
-          <span className="flex items-center gap-2.5 text-lg font-extrabold text-slate-900"><Art name="gate" className="h-11 w-11" />{t.common.brand}</span>
+          <span className="flex items-center gap-2 text-base font-bold tracking-[-0.04em] text-slate-900"><BrandMark className="h-6 w-6" />{t.common.brand}</span>
           <LangToggle />
         </div>
-        <div className="my-auto w-full max-w-[34rem] space-y-6 py-10">
-          {/* A line may end after a comma, not within a phrase. */}
-          <h1 className="text-3xl font-black text-slate-900 xl:text-4xl">{ui.welcome.split(/(?<=[，、])/).map((part) => <span key={part} className="inline-block">{part}</span>)}</h1>
+        <div className="my-auto w-full max-w-[30rem] space-y-6 py-10">
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 xl:text-3xl">{ui.welcome.split(/(?<=[，、])/).map((part) => <span key={part} className="inline-block">{part}</span>)}</h1>
           {(failure || error) && <Note kind="err">{failure || error}</Note>}
           {providers?.map((name) => (
             <button key={name} type="button" autoFocus={name === providers[0]} disabled={loading || opening !== ''} onClick={() => void open(name)}
@@ -125,7 +131,7 @@ function AppRoutes() {
   if (!meta) return <LoginScreen />;
 
   return (
-    <DemoProvider>
+    <DemoProvider key={meta.demo_workspace}>
     <Routes>
       <Route element={<Layout />}>
         <Route index element={meta.demo_mode ? <Navigate to="/playground" replace /> : <Overview />} />

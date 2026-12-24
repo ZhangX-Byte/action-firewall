@@ -11,7 +11,7 @@ import { ActionHistory, LiveState } from './ActionRecord';
 import { ActionChecks } from './Checks';
 import { Art, stateArt } from './art';
 import { NotificationPreviewCard } from './NotificationPreview';
-import { formatTime, Note, Section, StatusBadge, Values } from './ui';
+import { formatTime, Note, Section, stateDotColor, StatusBadge, Values } from './ui';
 
 const money = (minor: number) => '¥' + (minor / 100).toLocaleString('en-US', { maximumFractionDigits: 2 });
 const auditURL = (id: string) => '/audit?action_id=' + encodeURIComponent(id);
@@ -163,7 +163,7 @@ function PolicyCheck({ step }: { step: DemoStep }) {
     <div className="mt-2 space-y-3">
       <p className="flex flex-wrap items-center gap-2.5"><StatusBadge value={response.decision} /><span title={code} className="text-slate-900">{reason(code) || I.noIndividualRule}</span></p>
       {others.length > 0 && <p className="text-slate-600">{I.alsoMatched} {others.map(reason).join(' · ')}</p>}
-      <div className="rounded-xl border border-border px-4 py-1"><Values data={checked.facts} /></div>
+      <div className="rounded-[5px] border border-border bg-[#fafafa] px-3.5 py-1"><Values data={checked.facts} /></div>
     </div>
   );
 }
@@ -203,11 +203,14 @@ export function ActionInspector({ run }: { run: DemoRun }) {
   const isAlice = meta?.approver.approver_id === 'user_alice';
   const showSwitchToBob = isEngineering && pending && isAlice;
 
-  const tone = isProbe || duplicate || replayed || running ? 'bg-sky-50 text-sky-950'
-    : state === 'SUCCEEDED' ? 'bg-emerald-50 text-emerald-950'
-    : state === 'QUARANTINED' ? 'bg-violet-50 text-violet-950'
-    : state === 'REJECTED' || state === 'FAILED' ? 'bg-rose-50 text-rose-950'
-    : state === 'PENDING_APPROVAL' ? 'bg-accent-50 text-accent-950' : state === 'UNKNOWN' ? 'bg-amber-50 text-amber-950' : 'bg-slate-100 text-slate-900';
+  // Website .preview-box grammar: #fafafa wash + 1px border + 2px semantic left bar (zero pastel color blocks).
+  const outcomeEdge = isProbe || duplicate || replayed || running ? 'border-l-accent-600'
+    : state === 'SUCCEEDED' ? 'border-l-[#16a34a]'
+    : state === 'QUARANTINED' ? 'border-l-[#7c3aed]'
+    : state === 'REJECTED' || state === 'FAILED' ? 'border-l-[#dc2626]'
+    : state === 'PENDING_APPROVAL' || state === 'UNKNOWN' ? 'border-l-[#d97706]'
+    : 'border-l-slate-900';
+  const outcomeDot = isProbe || duplicate || replayed || running ? '#2563eb' : stateDotColor(state);
 
   return (
     <div className="space-y-3 px-4 pb-4">
@@ -215,21 +218,21 @@ export function ActionInspector({ run }: { run: DemoRun }) {
         <li>
           <strong>{isProbe ? I.crossTenantProbe : t.playground.flowStep1Title}</strong>
           {isProbe ? (
-            <p className="mt-1 text-slate-700">{response.caller_workspace} → {response.foreign_workspace}</p>
+            <p className="mt-1 font-mono text-xs text-slate-700">{response.caller_workspace} → {response.foreign_workspace}</p>
           ) : isSQL ? (
-            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-xl bg-slate-100 px-4 py-3 font-mono text-sm text-slate-900">{String(request.arguments.sql || '')}</pre>
+            <pre className="mt-2 overflow-x-auto whitespace-pre-wrap rounded-[5px] border border-border bg-[#f4f4f5] px-3.5 py-2.5 font-mono text-xs text-slate-900">{String(request.arguments.sql || '')}</pre>
           ) : isPR ? (
-            <p className="mt-1 text-slate-700">{I.mergeInto} <code title={String(request.arguments.head_sha || '')}>{id}</code> → <code>{String(request.arguments.base_branch || 'main')}</code></p>
+            <p className="mt-1 text-slate-700">{I.mergeInto} <code className="rounded-[4px] border border-border bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-xs text-slate-900" title={String(request.arguments.head_sha || '')}>{id}</code> → <code className="rounded-[4px] border border-border bg-[#f4f4f5] px-1.5 py-0.5 font-mono text-xs text-slate-900">{String(request.arguments.base_branch || 'main')}</code></p>
           ) : (
-            <p className="mt-1 text-slate-700"><b className="card-title">{batch ? run.steps.length + ' × ' : ''}{money(Number(amount))}</b> {request.target.type === 'order' ? I.refundWord : I.settlementWord} · {batch ? I.sixOrders : id}</p>
+            <p className="mt-1 text-slate-700"><b className="card-title font-mono">{batch ? run.steps.length + ' × ' : ''}{money(Number(amount))}</b> {request.target.type === 'order' ? I.refundWord : I.settlementWord} · <span className="font-mono text-xs">{batch ? I.sixOrders : id}</span></p>
           )}
-          {!isProbe && <p className="mt-1 text-slate-600">{I.callerVerified} {response.actor_id || I.unavailable}</p>}
+          {!isProbe && <p className="mt-1 text-slate-600">{I.callerVerified} <span className="font-mono text-xs text-slate-800">{response.actor_id || I.unavailable}</span></p>}
           {request.evidence_refs && <p className="mt-1 text-slate-600">{I.agentClaim} {request.evidence_refs.join(', ')}</p>}
           {batch && (
-            <div className="mt-3 divide-y divide-slate-100 rounded-xl border border-border px-4">
+            <div className="mt-3 divide-y divide-border rounded-[5px] border border-border bg-white px-4">
               {run.steps.map((s, i) => (
                 <details key={i} className="py-2.5">
-                  <summary className="cursor-pointer">{i + 1}. {s.request.target.id} · {money(Number(s.request.arguments.amount) * 100)} <StatusBadge value={s.response.status} /></summary>
+                  <summary className="cursor-pointer font-mono text-xs">{i + 1}. {s.request.target.id} · {money(Number(s.request.arguments.amount) * 100)} <StatusBadge value={s.response.status} /></summary>
                   <PolicyCheck step={s} />
                 </details>
               ))}
@@ -243,38 +246,40 @@ export function ActionInspector({ run }: { run: DemoRun }) {
         </li>
         <li>
           <strong>{t.playground.flowStep3Title}{batch && ' · ' + id}</strong>
-          <div className={`mt-2 flex items-center gap-3 rounded-xl px-4 py-3 ${tone}`}>
+          <div className={`mt-2 flex items-center gap-3 rounded-[5px] border border-border border-l-2 bg-[#fafafa] px-4 py-3 text-slate-900 ${outcomeEdge}`}>
             <div className="min-w-0 flex-1">
-            <div className="flex flex-wrap items-center gap-2.5 text-lg font-extrabold">
-              {(duplicate || replayed || isProbe) && <ShieldCheck className="h-5 w-5" aria-hidden="true" />}
-              {running ? <LiveState state={state} /> : <span title={state}>{isProbe ? I.probeBlocked : stateWord(state)}</span>}
-              {round > 1 && <span className="text-sm font-medium">{fill(t.execution.round, { n: round })}</span>}
+              <div className="flex flex-wrap items-center gap-2 text-[15px] font-semibold">
+                <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: outcomeDot }} aria-hidden="true" />
+                {(duplicate || replayed || isProbe) && <ShieldCheck className="h-4 w-4 text-slate-700" aria-hidden="true" />}
+                {running ? <LiveState state={state} /> : <span title={state}>{isProbe ? I.probeBlocked : stateWord(state)}</span>}
+                {round > 1 && <span className="font-mono text-xs font-medium text-slate-500">{fill(t.execution.round, { n: round })}</span>}
+              </div>
+              {replayed && <p className="mt-1 text-slate-700">{I.outcomeReplayed}</p>}
+              <div className="mt-1 text-slate-700" role="status">{label}{meaning && <p className="mt-1">{meaning}</p>}</div>
+              {state === 'UNKNOWN' && <p className="mt-1 text-slate-600">{checking?.phase === 'waiting' ? fill(t.execution.reconcileWaiting, { time: formatTime(checking.nextAt) }) : I.unknownVerifyNote}</p>}
+              {waiting && waiting.length > 0 && state === 'PENDING_APPROVAL' && (
+                <p className="mt-1 text-slate-600">
+                  {I.stillRequired} <strong className="font-medium text-slate-900">{waiting.map(route).join(' + ')}</strong>
+                  {response.self_approval_disallowed && Object.keys(response.self_approval_disallowed).length > 0 && ` ${I.fourEyesSuffix}`}
+                </p>
+              )}
+              {duplicate && before && before.kind === 'money' && (before.numericValue || 0) > 0 && request.target.type === 'order' && change === 0 && <p className="mt-1 text-slate-600">{I.alreadyRefundedNote}</p>}
             </div>
-            {replayed && <p className="mt-1">{I.outcomeReplayed}</p>}
-            <div className="mt-1" role="status">{label}{meaning && <p className="mt-1">{meaning}</p>}</div>
-            {state === 'UNKNOWN' && <p className="mt-1">{checking?.phase === 'waiting' ? fill(t.execution.reconcileWaiting, { time: formatTime(checking.nextAt) }) : I.unknownVerifyNote}</p>}
-            {waiting && waiting.length > 0 && state === 'PENDING_APPROVAL' && (
-              <p className="mt-1">
-                {I.stillRequired} {waiting.map(route).join(' + ')}
-                {response.self_approval_disallowed && Object.keys(response.self_approval_disallowed).length > 0 && ` ${I.fourEyesSuffix}`}
-              </p>
-            )}
-            {duplicate && before && before.kind === 'money' && (before.numericValue || 0) > 0 && request.target.type === 'order' && change === 0 && <p className="mt-1">{I.alreadyRefundedNote}</p>}
-            </div>
-            <Art name={isProbe ? 'blocked' : stateArt(state)} className="hidden h-16 w-16 shrink-0 sm:block" />
+            <Art name={isProbe ? 'blocked' : stateArt(state)} className="hidden h-9 w-9 shrink-0 sm:inline-grid" />
           </div>
 
           {selfApprovalBlockedMsg && <Note kind="err" className="mt-3"><strong className="font-semibold">{I.selfApprovalTitle}</strong><p className="mt-0.5">{selfApprovalBlockedMsg}</p></Note>}
 
           {before && (
-            <div className="mt-3 rounded-xl border border-border px-4 py-3">
-              <p className="text-slate-600">{before.name} · {id}</p>
-              <div className="mt-2 flex flex-wrap items-center gap-x-6 gap-y-2">
-                <span><span className="block text-xs text-slate-500">{I.before}</span><b className="text-lg font-extrabold">{before.headline}</b></span>
-                <ArrowRight className="h-5 w-5 text-slate-400" aria-hidden="true" />
-                <span><span className="block text-xs text-slate-500">{timedOut || running ? I.lastObserved : I.after}</span><b className="text-lg font-extrabold">{after ? after.headline : I.unavailable}</b></span>
+            <div className="mt-3 rounded-[5px] border border-border bg-white px-4 py-3">
+              <p className="font-mono text-xs text-slate-500">{before.name} · {id}</p>
+              <div className="mt-2 flex flex-wrap items-center gap-x-5 gap-y-2">
+                <span><span className="block text-xs text-slate-500">{I.before}</span><b className="font-mono text-[15px] font-semibold text-slate-900">{before.headline}</b></span>
+                <ArrowRight className="h-4 w-4 text-slate-400" aria-hidden="true" />
+                <span><span className="block text-xs text-slate-500">{timedOut || running ? I.lastObserved : I.after}</span><b className="font-mono text-[15px] font-semibold text-slate-900">{after ? after.headline : I.unavailable}</b></span>
                 {!timedOut && !running && change !== undefined && (
-                  <span className={`rounded-full px-3.5 py-1 font-semibold ${change === 0 ? 'bg-slate-100 text-slate-700' : 'bg-emerald-50 text-emerald-800'}`}>
+                  <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-white px-2.5 py-0.5 font-mono text-xs font-semibold text-slate-800">
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: change === 0 ? '#a1a1aa' : '#16a34a' }} aria-hidden="true" />
                     {before.kind === 'money' ? (change === 0 ? I.noChange : (change > 0 ? '+' : '−') + money(Math.abs(change)))
                       : before.kind === 'database' ? (change === 0 ? I.zeroRowsChanged : `+${change} ${I.rowsUpdatedSuffix}`)
                       : change === 0 ? I.prRemainsOpen : I.mergedIntoMain}
@@ -285,7 +290,7 @@ export function ActionInspector({ run }: { run: DemoRun }) {
           )}
 
           {actionId && (
-            <div className="mt-3 flex flex-wrap gap-3">
+            <div className="mt-3 flex flex-wrap gap-2.5">
               {canQuickApprove && <button disabled={busy} onClick={() => void approve()} className="btn-primary">{quickApproveLabel}</button>}
               {showSwitchToBob && (
                 <button type="button" disabled={busy} className="btn-quiet"
@@ -312,7 +317,7 @@ export function ActionInspector({ run }: { run: DemoRun }) {
         {run.steps.map((s, i) => (
           <div key={i} className="mt-2 first:mt-0">
             <p className="font-mono text-xs text-slate-600">{s.method} {s.path} · {s.http_status}</p>
-            <pre className="mt-1.5 max-h-80 overflow-auto whitespace-pre-wrap rounded-xl bg-slate-100 p-3 font-mono text-xs text-slate-800 [overflow-wrap:anywhere]">{JSON.stringify({ request: s.request, response: s.response }, null, 2)}</pre>
+            <pre className="mt-1.5 max-h-80 overflow-auto whitespace-pre-wrap rounded-[5px] border border-border bg-[#f4f4f5] p-3 font-mono text-xs text-slate-800 [overflow-wrap:anywhere]">{JSON.stringify({ request: s.request, response: s.response }, null, 2)}</pre>
           </div>
         ))}
       </Section>
@@ -321,7 +326,7 @@ export function ActionInspector({ run }: { run: DemoRun }) {
   );
 }
 
-export function LiveLedger() {
+export function LiveLedger({ initialTarget }: { initialTarget?: string }) {
   const { meta } = useAuth();
   const { t } = useI18n();
   const { tool, ago } = useWords();
@@ -332,7 +337,7 @@ export function LiveLedger() {
   const isEngineering = (ledger?.workspace || meta?.demo_workspace) === 'tenant_engineering';
   const step = run?.steps.at(-1);
   const defaultId = isEngineering ? 'pr_412' : 'order_approve';
-  const candidateId = step && step.method === 'POST' ? step.request.target.id : defaultId;
+  const candidateId = step && step.method === 'POST' ? step.request.target.id : initialTarget ?? defaultId;
   const id = target(ledger, candidateId, L, I.unavailable) ? candidateId : defaultId;
   const record = target(ledger, id, L, I.unavailable);
   const before = target(run?.before, id, L, I.unavailable);
@@ -363,28 +368,38 @@ export function LiveLedger() {
 
   return (
     <aside className="grid min-w-0 gap-3">
-      <section className="card pb-2">
+      <section className="card overflow-hidden">
         <div className="card-head"><h2 className="card-title">{isEngineering ? L.engineeringState : L.liveLedger}</h2></div>
         {ledger && record ? (
-          <div className="px-4 pb-4">
-            <p className="text-slate-600">{id}</p>
-            {result?.timedOut && <p className="mt-1 text-amber-800">{L.lastObservedOnly} {result.label}</p>}
-            <dl className="mt-1 divide-y divide-slate-100">
+          <div className="px-4 py-3">
+            <p className="font-mono text-xs text-slate-500">{id}</p>
+            {result?.timedOut && <p className="mt-1 text-xs text-slate-700">{L.lastObservedOnly} {result.label}</p>}
+            <dl className="mt-1.5 divide-y divide-border">
               {record.lines.map(([key, value], i) => (
-                <div key={key} className="flex flex-wrap items-baseline justify-between gap-3 py-[0.3rem]">
-                  <dt className="text-slate-600">{key}</dt>
-                  <dd key={id + value} className={'rounded font-semibold text-slate-900 ' + (before && before.lines[i]?.[1] !== value ? 'lab-change' : '')}>{value}</dd>
+                <div key={key} className="flex flex-wrap items-baseline justify-between gap-3 py-1.5">
+                  <dt className="text-xs text-slate-500">{key}</dt>
+                  <dd key={id + value} className={'rounded-[4px] font-mono text-xs font-semibold text-slate-900 ' + (before && before.lines[i]?.[1] !== value ? 'lab-change' : '')}>{value}</dd>
                 </div>
               ))}
             </dl>
-            {protectedAction && <p key={step?.response.action_id} className="mt-3 flex items-center gap-2 rounded-lg bg-emerald-50 px-3 py-1.5 font-semibold text-emerald-900"><ShieldCheck className="h-4 w-4 shrink-0" aria-hidden="true" />{protectedLabel}</p>}
+            {protectedAction && (
+              <p key={step?.response.action_id} className="mt-3 flex items-center gap-2 rounded-[5px] border border-border border-l-2 border-l-[#16a34a] bg-[#fafafa] px-3 py-1.5 text-xs font-medium text-slate-800">
+                <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-[#16a34a]" aria-hidden="true" />
+                {protectedLabel}
+              </p>
+            )}
           </div>
         ) : <p className="p-4 text-slate-500">{L.waitingSnapshot}</p>}
         {others.length > 0 && (
           <details className="border-t border-border px-4 py-2.5" open={isEngineering}>
-            <summary className="cursor-pointer font-medium text-slate-700">{isEngineering ? L.workspaceTargets : L.allOrdersAccounts} ({others.length})</summary>
-            <dl className="mt-1 divide-y divide-slate-100">
-              {others.map(([name, value]) => <div key={name} className="flex flex-wrap justify-between gap-3 py-2"><dt className="text-slate-600">{name}</dt><dd>{value}</dd></div>)}
+            <summary className="cursor-pointer text-xs font-medium text-slate-700">{isEngineering ? L.workspaceTargets : L.allOrdersAccounts} ({others.length})</summary>
+            <dl className="mt-1.5 divide-y divide-border text-[11px]">
+              {others.map(([name, value]) => (
+                <div key={name} className="flex items-center justify-between gap-2 py-1.5">
+                  <dt className="min-w-0 truncate font-mono text-slate-600" title={name}>{name}</dt>
+                  <dd className="shrink-0 whitespace-nowrap font-mono font-medium text-slate-800">{value}</dd>
+                </div>
+              ))}
             </dl>
           </details>
         )}
@@ -392,16 +407,16 @@ export function LiveLedger() {
       <section className="card overflow-hidden">
         <div className="card-head"><h2 className="card-title">{L.recentAudit}</h2><Link className="btn-link" to="/audit">{L.viewAll}</Link></div>
         {events.length ? (
-          <ul className="divide-y divide-slate-100">
+          <ul className="divide-y divide-border">
             {events.slice(0, isEngineering ? 4 : 6).map(e => (
               <li key={e.event_hash}>
-                <Link to={auditURL(e.action_id)} title={e.event_type + ' · ' + e.action_id} className="flex items-center justify-between gap-3 px-4 py-1.5 transition-colors hover:bg-slate-50">
+                <Link to={auditURL(e.action_id)} title={e.event_type + ' · ' + e.action_id} className="flex items-center justify-between gap-3 px-4 py-2 transition-colors hover:bg-[#fafafa]">
                   <span className="min-w-0">
-                    <span className="block truncate font-medium text-slate-900">
+                    <span className="block truncate text-[13px] font-medium text-slate-900">
                       {tool(e.tool) || eventWords[e.event_type] || e.event_type}
-                      {e.demo_summary?.amount_minor !== undefined && ` ${money(e.demo_summary.amount_minor)}`}
+                      {e.demo_summary?.amount_minor !== undefined && <span className="font-mono"> {money(e.demo_summary.amount_minor)}</span>}
                     </span>
-                    <span className="block text-xs text-slate-500">{ago(e.occurred_at)}</span>
+                    <span className="block font-mono text-[11px] text-slate-500">{ago(e.occurred_at)}</span>
                   </span>
                   <StatusBadge value={auditStatus(e)} />
                 </Link>

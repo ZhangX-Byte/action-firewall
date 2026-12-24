@@ -357,7 +357,7 @@ export function Inbox() {
             {listed !== tab ? (
               <p className="px-4 py-8 text-center text-slate-600">{loading ? t.overview.loadingIntents : B.loadListErr}</p>
             ) : items.length === 0 ? (
-              <div className="px-4 pb-6 pt-3 text-center text-slate-600"><Art name="tray" className="mx-auto h-20 w-20" />{ui.emptyQueue}</div>
+              <div className="px-4 py-8 text-center text-slate-500"><Art name="tray" className="mx-auto mb-2.5 h-9 w-9" /><p>{ui.emptyQueue}</p></div>
             ) : (
               items.map((it) => {
                 const current = it.action_id === selectedId;
@@ -373,9 +373,9 @@ export function Inbox() {
                   >
                     <ToolTile tool={it.tool_name} className="h-9 w-9" />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate text-base font-bold text-slate-900">{toolWord(it.tool_name)} {amount(it.action?.arguments)}</span>
-                      <span className="block truncate text-slate-600">{ago(it.created_at)}{it.required_routes?.length > 0 && ` · ${it.required_routes.map(routeWord).join(' + ')}`}</span>
-                      {it.failure_reason && <span className="block truncate text-slate-600" title={it.failure_reason}>{reasonWord(it.failure_reason)}</span>}
+                      <span className="block truncate text-[13px] font-semibold text-slate-900">{toolWord(it.tool_name)} {amount(it.action?.arguments)}</span>
+                      <span className="block truncate font-mono text-xs text-slate-500">{ago(it.created_at)}{it.required_routes?.length > 0 && ` · ${it.required_routes.map(routeWord).join(' + ')}`}</span>
+                      {it.failure_reason && <span className="block truncate text-xs text-slate-600" title={it.failure_reason}>{reasonWord(it.failure_reason)}</span>}
                       {(tab === 'RUNNING' || it.state !== tab) && <span className="mt-1 block"><LiveState state={it.state} /></span>}
                       <Marks marks={marksOf(it, myId)} />
                     </span>
@@ -387,53 +387,53 @@ export function Inbox() {
         </section>
 
         {nothing ? null : !intent ? (
-          <div className="card flex min-h-[16rem] flex-col items-center justify-center p-4 text-center text-base text-slate-600"><Art name="tray" className="h-24 w-24" />{B.selectPrompt}</div>
+          <div className="card flex min-h-[16rem] flex-col items-center justify-center p-4 text-center text-sm text-slate-500"><Art name="tray" className="mb-2.5 h-9 w-9" />{B.selectPrompt}</div>
         ) : (
           <div className="min-w-0 space-y-3 [overflow-wrap:anywhere]">
             <div className="card relative p-4">
               <Hero tool={intent.tool_name} />
               <div className="relative space-y-3">
-                <section className="xl:min-h-[7.5rem] xl:pr-[15.5rem]">
+                <section className="sm:pr-12">
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                    <h2 className="text-2xl font-black text-slate-900 sm:text-3xl">
-                      {toolWord(intent.tool_name)}{total && <span className="whitespace-nowrap"> {total}</span>}
+                    <h2 className="text-xl font-semibold tracking-[-0.025em] text-slate-900">
+                      {toolWord(intent.tool_name)}{total && <span className="whitespace-nowrap font-mono"> {total}</span>}
                     </h2>
                     <LiveState state={intent.state} />
                   </div>
-                  <dl className="mt-1.5 flex flex-wrap gap-x-6 gap-y-1">
+                  <dl className="mt-1.5 flex flex-wrap gap-x-6 gap-y-1 text-xs">
                     {([
                       ...(intent.action ? [[targetType(intent.action.target.type), intent.action.target.id]] : []),
                       [ui.who, intent.actor_id],
                       [ui.requestedAt, formatTime(intent.created_at)],
                       ...(pending || review ? [[ui.deadline, formatTime(intent.expires_at)]] : []),
                     ] as [string, string][]).map(([name, value]) => (
-                      <div key={name} className="flex items-baseline gap-2"><dt className="shrink-0 text-slate-600">{name}</dt><dd className="font-semibold">{value}</dd></div>
+                      <div key={name} className="flex items-baseline gap-2"><dt className="shrink-0 text-slate-500">{name}</dt><dd className="font-mono font-medium text-slate-900">{value}</dd></div>
                     ))}
                   </dl>
                   {pending && intent.escalated_at && <Note kind="warn" className="mt-3"><strong className="font-semibold">{I.overdue}</strong> {fill(I.overdueHint, { time: formatTime(intent.escalated_at) })}</Note>}
                   {reasonCode && (
-                    <p className={`mt-2.5 flex items-start gap-2.5 rounded-xl px-3 py-2 ${pending ? 'bg-accent-100 text-accent-950' : review ? 'bg-violet-50 text-violet-950' : 'bg-slate-100 text-slate-900'}`} title={reasonCode}>
-                      <CircleAlert className={`h-5 w-5 shrink-0 ${pending ? 'text-accent-600' : review ? 'text-violet-700' : 'text-slate-500'}`} aria-hidden="true" />
-                      <span><strong className="mr-3 font-bold">{pending ? ui.whyApproval : review ? ui.whyHeld : ui.whyResult}</strong>{reasonWord(reasonCode)}</span>
+                    <p className={`mt-2.5 flex items-start gap-2.5 rounded-[5px] border border-border border-l-2 bg-[#fafafa] px-3.5 py-2 text-sm text-slate-800 ${pending ? 'border-l-[#d97706]' : review ? 'border-l-[#7c3aed]' : 'border-l-slate-900'}`} title={reasonCode}>
+                      <CircleAlert className={`mt-0.5 h-4 w-4 shrink-0 ${pending ? 'text-[#d97706]' : review ? 'text-[#7c3aed]' : 'text-slate-600'}`} aria-hidden="true" />
+                      <span><strong className="mr-2.5 font-semibold text-slate-900">{pending ? ui.whyApproval : review ? ui.whyHeld : ui.whyResult}</strong>{reasonWord(reasonCode)}</span>
                     </p>
                   )}
                 </section>
 
                 <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.7fr)]">
                   <section className="panel px-4 py-2.5">
-                    <h3 className="flex items-center gap-2 font-bold"><Art name="robot" className="h-7 w-7" />{ui.request}</h3>
+                    <h3 className="flex items-center gap-2 text-[13px] font-semibold text-slate-900"><Art name="robot" className="h-6 w-6" />{ui.request}</h3>
                     <div className="mt-1"><Values data={intent.action?.arguments} /></div>
                   </section>
                   <section className="panel px-4 py-2.5">
-                    <h3 className="flex flex-wrap items-center gap-x-2 font-bold"><Art name="database" className="h-7 w-7" />{ui.verified}</h3>
+                    <h3 className="flex flex-wrap items-center gap-x-2 text-[13px] font-semibold text-slate-900"><Art name="database" className="h-6 w-6" />{ui.verified}</h3>
                     <div className="mt-1"><Values wide data={intent.fact_snapshot} /></div>
                   </section>
                 </div>
                 {claims && (
-                  <section className="rounded-xl bg-slate-50 p-4">
-                    <h3 className="font-bold">{ui.claim}<span className="ml-3 font-normal text-slate-600">{ui.claimHint}</span></h3>
-                    {intent.action?.intent_summary && <p className="mt-2 text-base text-slate-900">{intent.action.intent_summary}</p>}
-                    {!!intent.action?.evidence_refs?.length && <p className="mt-1.5 text-slate-700">{ui.evidence}{': '}{intent.action.evidence_refs.join(', ')}</p>}
+                  <section className="rounded-[5px] border border-border bg-[#fafafa] px-4 py-3">
+                    <h3 className="text-[13px] font-semibold text-slate-900">{ui.claim}<span className="ml-3 font-normal text-slate-500">{ui.claimHint}</span></h3>
+                    {intent.action?.intent_summary && <p className="mt-1.5 text-sm text-slate-900">{intent.action.intent_summary}</p>}
+                    {!!intent.action?.evidence_refs?.length && <p className="mt-1 font-mono text-xs text-slate-600">{ui.evidence}{': '}{intent.action.evidence_refs.join(', ')}</p>}
                   </section>
                 )}
 
@@ -450,10 +450,10 @@ export function Inbox() {
                         // The server lists the routes only while the action waits, the reassignments always.
                         const handed = detail!.reassignments?.find((r) => r.route_id === route && r.round === round);
                         return (
-                          <li key={route} title={route} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-slate-100 px-3 py-1">
-                            {grant ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" aria-hidden="true" /> : <Hourglass className="h-4 w-4 shrink-0 text-accent-600" aria-hidden="true" />}
+                          <li key={route} title={route} className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-[5px] border border-border bg-[#fafafa] px-3 py-1 text-xs">
+                            {grant ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#16a34a]" aria-hidden="true" /> : <Hourglass className="h-3.5 w-3.5 shrink-0 text-accent-600" aria-hidden="true" />}
                             <span className="min-w-0">
-                              <span className="font-bold text-slate-900">{routeWord(route)}</span>
+                              <span className="font-semibold text-slate-900">{routeWord(route)}</span>
                               {routeDisallowsSelf(route) && <span className="ml-2 text-xs text-slate-500">{B.noSelfApproval}</span>}
                             </span>
                             <RouteState route={view} handed={handed} />
@@ -483,8 +483,8 @@ export function Inbox() {
               {waitsForPolicy && <Note kind="warn"><p>{B.policyChangedPending}</p><PollNote status={reevaluation.status} onRefresh={reevaluation.resume} /></Note>}
               <RunningNote detail={detail!} status={polling.status} onRefresh={polling.resume} />
               {isFinal(intent.state) && (
-                <div className="flex items-center gap-3 text-base text-slate-700">
-                  <Art name={stateArt(intent.state)} className="hidden h-16 w-16 shrink-0 sm:block" />
+                <div className="flex items-center gap-3 text-sm text-slate-700">
+                  <Art name={stateArt(intent.state)} className="hidden h-9 w-9 shrink-0 sm:inline-grid" />
                   <div className="space-y-1.5">
                     <StatusBadge value={intent.state} />
                     {failure && <p>{failure}</p>}
@@ -619,8 +619,8 @@ export function Inbox() {
                       {RESOLUTIONS.map((value) => (
                         <label
                           key={value}
-                          className={`flex cursor-pointer items-start gap-2 rounded-xl border px-3 py-2 text-sm focus-within:ring-2 focus-within:ring-navy-500 ${
-                            outcome === value ? 'border-accent-500 bg-accent-50' : 'border-border bg-white hover:border-accent-300'
+                          className={`flex cursor-pointer items-start gap-2.5 px-3 py-2.5 text-sm ${
+                            outcome === value ? 'pick-on' : 'pick'
                           }`}
                         >
                           <input
@@ -675,8 +675,8 @@ export function Inbox() {
                     )}
                   </div>
                   {confirming && outcome && (
-                    <div role="group" aria-label={B.confirmIrreversible} tabIndex={-1} ref={focusOnMount} className="flex flex-wrap items-center gap-2 rounded-xl bg-rose-50 px-4 py-2 text-sm">
-                      <span className="font-medium text-rose-800">
+                    <div role="group" aria-label={B.confirmIrreversible} tabIndex={-1} ref={focusOnMount} className="flex flex-wrap items-center gap-2.5 rounded-[5px] border border-border border-l-2 border-l-[#dc2626] bg-[#fafafa] px-4 py-2.5 text-sm">
+                      <span className="font-medium text-slate-900">
                         {B.confirmIrreversible} {B.resolveOptions[outcome].title}
                       </span>
                       <button
@@ -750,8 +750,8 @@ export function Inbox() {
                 <div className="mt-3 grid gap-3 md:grid-cols-2">
                   {([[ui.rawRequest, intent.action?.arguments], [ui.rawFacts, intent.fact_snapshot]] as const).map(([name, value]) => value && (
                     <div key={name} className="min-w-0">
-                      <p className="text-slate-500">{name}</p>
-                      <pre className="mt-1.5 max-h-56 overflow-auto rounded-xl bg-slate-100 p-4 font-mono text-xs text-slate-800">{JSON.stringify(value, null, 2)}</pre>
+                      <p className="font-mono text-xs text-slate-500">{name}</p>
+                      <pre className="mt-1.5 max-h-56 overflow-auto rounded-[5px] border border-border bg-[#f4f4f5] p-3.5 font-mono text-xs text-slate-800">{JSON.stringify(value, null, 2)}</pre>
                     </div>
                   ))}
                 </div>

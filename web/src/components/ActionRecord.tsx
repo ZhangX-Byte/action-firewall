@@ -16,8 +16,8 @@ export function LiveState({ state }: { state?: string }) {
   if (!isRunning(state)) return <StatusBadge value={state} />;
   const Icon = state === 'APPROVED' ? Clock : Loader2;
   return (
-    <span title={`${state} · ${t.execution.runningHint[state]}`} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full bg-sky-100 px-3 py-1 text-xs font-semibold text-sky-900">
-      <Icon className={`h-3.5 w-3.5 shrink-0 ${state === 'APPROVED' ? '' : 'motion-safe:animate-spin'}`} aria-hidden="true" />
+    <span title={`${state} · ${t.execution.runningHint[state]}`} className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-[4px] border border-border bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800">
+      <Icon className={`h-3 w-3 shrink-0 text-accent-600 ${state === 'APPROVED' ? '' : 'motion-safe:animate-spin'}`} aria-hidden="true" />
       {t.execution.running[state]}
     </span>
   );
@@ -53,7 +53,7 @@ export function RunningNote({ detail, status, onRefresh }: { detail: IntentDetai
   // A claim that is over without a result: APPROVED again, or claimed once more.
   const interrupted = claims > (intent.state === 'APPROVED' ? 0 : 1);
   return (
-    <div role="status" className="rounded-xl bg-sky-50 px-4 py-2 text-sm text-sky-950">
+    <div role="status" className="rounded-[5px] border border-border border-l-2 border-l-accent-600 bg-[#fafafa] px-3.5 py-2.5 text-sm text-slate-800">
       <p>{E.runningHint[intent.state]}</p>
       {intent.state === 'APPROVED'
         ? <p className="mt-1">{fill(E.startBy, { time: formatTime(intent.expires_at) })}</p>
@@ -73,7 +73,7 @@ export function ReconcileNote({ detail, status, onRefresh }: { detail: IntentDet
   const text = r.phase === 'waiting' ? fill(E.reconcileWaiting, { time: formatTime(r.nextAt) })
     : r.phase === 'exhausted' ? E.reconcileExhausted : E.reconcileManual;
   return (
-    <div role="status" className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm text-slate-700">
+    <div role="status" className="rounded-[5px] border border-border bg-[#fafafa] px-3.5 py-2 text-sm text-slate-700">
       <p><strong className="mr-3 font-semibold text-slate-900">{E.reconcileTitle}</strong>{text}</p>
       {r.phase !== 'manual' && (
         <>
@@ -114,12 +114,12 @@ function AttemptCard({ attempt }: { attempt: Attempt }) {
     rows.push([E.attemptQueries, `${queries} · ${attempt.last_query_result || '—'}`], [E.attemptLastQuery, formatTime(attempt.last_query_at)]);
   }
   return (
-    <li className="rounded-xl border border-border bg-white p-3 text-sm">
+    <li className="rounded-[5px] border border-border bg-white p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <CopyHash value={attempt.attempt_id} length={16} />
         {attempt.outcome && <StatusBadge value={attempt.outcome} />}
         {attempt.late && (
-          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-inset ring-amber-200">{E.attemptLate}</span>
+          <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-white px-2 py-0.5 font-mono text-[11px] font-semibold text-slate-800"><span className="h-1.5 w-1.5 rounded-full bg-[#d97706]" />{E.attemptLate}</span>
         )}
       </div>
       <p className="mt-1.5 text-slate-700">{outcomes[attempt.outcome || 'NONE']}</p>
@@ -134,7 +134,7 @@ function AttemptCard({ attempt }: { attempt: Attempt }) {
       {hasContent(attempt.outcome_detail) && (
         <details className="mt-2">
           <summary className="cursor-pointer text-slate-600">{E.attemptDetail}</summary>
-          <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-xl border border-border bg-slate-50 p-2.5 font-mono text-xs text-slate-700">
+          <pre className="mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-[5px] border border-border bg-[#f4f4f5] p-2.5 font-mono text-xs text-slate-800">
             {JSON.stringify(attempt.outcome_detail, null, 2)}
           </pre>
         </details>
@@ -186,13 +186,13 @@ export function Timeline({ data }: { data: TimelineResponse }) {
       }
     >
       {broken && (
-        <div role="alert" className="mb-2 flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+        <div role="alert" className="mb-2 flex items-start gap-2 rounded-[5px] border border-border border-l-2 border-l-[#dc2626] bg-[#fafafa] px-3 py-2 text-sm text-slate-900">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#dc2626]" aria-hidden="true" />
           <div>{E.chainBrokenHint}{data.chain?.error && <code className="mt-1 block font-mono text-xs">{data.chain.error}</code>}</div>
         </div>
       )}
       {events.length === 0 ? <p className="text-sm text-slate-500">{E.timelineEmpty}</p> : (
-        <ol tabIndex={0} aria-label={E.timelineAria} className="max-h-80 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-border bg-white">
+        <ol tabIndex={0} aria-label={E.timelineAria} className="max-h-80 divide-y divide-border overflow-y-auto rounded-[5px] border border-border bg-white">
           {events.map((ev, i) => (
             <li key={ev.event_id || i} className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-1.5 text-sm">
               <time dateTime={ev.occurred_at} className="shrink-0 text-slate-500">{formatTime(ev.occurred_at)}</time>
@@ -226,8 +226,8 @@ export function ReevaluationNote({ events, intent }: { events: AuditEvent[]; int
     [V.answer, <span className="inline-flex flex-wrap items-center justify-end gap-1.5"><StatusBadge value={last.decision} /><span title={last.reason}>{reason(last.reason)}</span></span>],
   ];
   return (
-    <section className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-slate-800">
-      <h3 className="flex flex-wrap items-baseline gap-x-2 font-semibold text-amber-900">
+    <section className="rounded-[5px] border border-border border-l-2 border-l-[#d97706] bg-[#fafafa] px-4 py-3 text-sm text-slate-800">
+      <h3 className="flex flex-wrap items-baseline gap-x-2 font-semibold text-slate-900">
         {V.title}<time dateTime={last.at} className="font-mono text-xs font-normal text-slate-600">{formatTime(last.at)}</time>
       </h3>
       <dl className="mt-1.5 grid grid-cols-1 gap-x-6 gap-y-1 sm:grid-cols-2">

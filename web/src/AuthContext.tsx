@@ -1,4 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { demoLaunch } from './demoLaunch';
+import { isLive } from './live';
 import { api, ApiError, endsSession, onTokenRefused } from './api';
 import { useI18n, type Messages } from './i18n';
 import { getStoredToken, setStoredToken } from './session';
@@ -73,7 +75,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           throw e;
         });
         if (boot?.demo_mode !== true || id !== sequence.current) return;
-        key = (await api.demoSession(boot.default_role, boot.default_tenant)).token;
+        const launch = isLive ? demoLaunch(window.location.hash) : undefined;
+        const workspace = launch && boot.workspaces?.find(w => w.id === launch.workspace);
+        key = (await api.demoSession(workspace?.default_role ?? boot.default_role, workspace?.id ?? boot.default_tenant)).token;
         info = await api.meta(key);
       }
       if (id !== sequence.current) return;

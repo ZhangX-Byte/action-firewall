@@ -2,7 +2,6 @@
 export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
-    // Nothing is smaller than 13 px. All sizes are rem: index.css enlarges them on wide screens.
     fontSize: {
       xs: ['0.8125rem', '1.125rem'],
       sm: ['0.875rem', '1.3125rem'],
@@ -16,31 +15,53 @@ export default {
     },
     extend: {
       fontFamily: {
-        // The CJK font comes from index.css by language. Without it Windows shows SimSun in monospace text.
-        sans: ['"Console Sans"', 'var(--font-cjk)', '"Segoe UI"', 'system-ui', 'sans-serif'],
-        mono: ['"JetBrains Mono"', '"Cascadia Mono"', 'Consolas', '"SFMono-Regular"', 'Menlo', 'var(--font-cjk)', 'monospace'],
+        sans: ['Inter', '"Console Sans"', 'var(--font-cjk)', 'system-ui', '-apple-system', 'sans-serif'],
+        mono: ['"JetBrains Mono"', 'ui-monospace', 'SFMono-Regular', 'Menlo', 'Consolas', 'var(--font-cjk)', 'monospace'],
       },
       colors: {
-        canvas: '#F5F2EE',
+        // Aligned 1:1 with the official website Swiss/Linear light palette (docs/style.css).
+        canvas: '#FAFAFA',
         surface: '#FFFFFF',
-        border: '#E9E4DD',
-        // Surfaces and lines are as warm as the pictures, text gets closer to navy the darker it is.
+        border: '#E4E4E7',
         slate: {
-          50: '#FAF8F5', 100: '#F3F0EB', 200: '#E8E3DB', 300: '#D2CBC1', 400: '#99958F',
-          500: '#666670', 600: '#53555F', 700: '#393F50', 800: '#1B2C4F', 900: '#0B1B3A', 950: '#071229',
+          50: '#FAFAFA',
+          100: '#F4F4F5',
+          200: '#E4E4E7',
+          300: '#D4D4D8',
+          400: '#A1A1AA',
+          500: '#71717A',
+          600: '#52525B',
+          700: '#3F3F46',
+          800: '#27272A',
+          900: '#09090B',
+          950: '#09090B',
         },
-        // What one presses to go on.
-        navy: { 500: '#1D4A94', 600: '#0F3576', 700: '#0B2D66', 800: '#08224F' },
-        // Where one is and what waits for a person. Text in it needs 700 or darker.
+        // Website primary ink button (#09090B hover #27272A).
+        navy: {
+          500: '#3F3F46',
+          600: '#27272A',
+          700: '#09090B',
+          800: '#09090B',
+        },
+        // Website Cobalt Blue (#2563EB) active rail & focus accent.
         accent: {
-          50: '#FFF4ED', 100: '#FFE6D8', 200: '#FFCBAF', 300: '#FFA87B', 400: '#FF8548',
-          500: '#FA6420', 600: '#CF4307', 700: '#B1390A', 800: '#8C300D', 900: '#6F290F', 950: '#3F1406',
+          50: '#EFF6FF',
+          100: '#DBEAFE',
+          200: '#BFDBFE',
+          300: '#93C5FD',
+          400: '#60A5FA',
+          500: '#3B82F6',
+          600: '#2563EB',
+          700: '#1D4ED8',
+          800: '#1E40AF',
+          900: '#1E3A8A',
+          950: '#172554',
         },
       },
       boxShadow: {
-        panel: '0 1px 2px rgb(64 48 32 / 0.05), 0 8px 24px -14px rgb(64 48 32 / 0.18)',
-        tile: '0 1px 2px rgb(64 48 32 / 0.06), 0 6px 14px -6px rgb(64 48 32 / 0.16)',
-        press: '0 6px 14px -8px rgb(11 45 102 / 0.6)',
+        panel: '0 1px 2px rgb(9 9 11 / 0.04)',
+        tile: '0 1px 2px rgb(9 9 11 / 0.04)',
+        press: '0 1px 2px rgb(9 9 11 / 0.14)',
       },
     },
   },

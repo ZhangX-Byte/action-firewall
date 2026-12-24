@@ -7,19 +7,19 @@ let worker: Worker | undefined;
 let requestID = 0;
 const pending = new Map<number, { resolve: (res: Response) => void; reject: (err: Error) => void }>();
 
-export function startLive(progress: (percent: number) => void, onStop: (reason: string) => void) {
+export function startLive(progress: (percent: number) => void, onStop: (reason: string) => void, messages: { failed: string; expired: string }) {
   return new Promise<void>((resolve, reject) => {
     const engine = new Worker('./' + import.meta.env.VITE_LIVE_PATH + '/worker.js');
     worker = engine;
     const idleMs = 20 * 60 * 1000;
     let lastActive = Date.now();
-    const failed = 'Unable to run the demo. Check your connection and use an up-to-date browser.';
+    const { failed, expired } = messages;
     const timer = setInterval(() => {
-      if (Date.now() - lastActive >= idleMs) stop('Your demo was cleared after 20 minutes of inactivity.');
+      if (Date.now() - lastActive >= idleMs) stop(expired);
     }, 10000);
     const startup = setTimeout(() => stop(failed), 120000);
     function active() {
-      if (Date.now() - lastActive >= idleMs) stop('Your demo session expired.');
+      if (Date.now() - lastActive >= idleMs) stop(expired);
       lastActive = Date.now();
     }
     function stop(reason: string) {
@@ -37,12 +37,12 @@ export function startLive(progress: (percent: number) => void, onStop: (reason: 
       onStop(reason);
     }
     function checkIdle() {
-      if (!document.hidden && Date.now() - lastActive >= idleMs) stop('Your demo session expired.');
+      if (!document.hidden && Date.now() - lastActive >= idleMs) stop(expired);
     }
     window.addEventListener('pointerdown', active);
     window.addEventListener('keydown', active);
     document.addEventListener('visibilitychange', checkIdle);
-    window.addEventListener('pagehide', () => stop('The demo has ended.'), { once: true });
+    window.addEventListener('pagehide', () => stop(expired), { once: true });
     window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
     engine.onerror = () => stop(failed);
     engine.onmessage = ({ data }) => {

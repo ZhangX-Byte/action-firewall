@@ -97,6 +97,7 @@ function selectPgTab(tabName) {
     const panel = $('#pg-' + btn.dataset.pgTab);
     if (panel) panel.hidden = !active;
   }
+  updateConsoleLink();
 }
 for (const btn of pgTabs) {
   btn.addEventListener('click', () => selectPgTab(btn.dataset.pgTab));
@@ -110,6 +111,7 @@ for (const jump of $$('[data-jump-tab]')) {
       activeSqlCase = jump.dataset.jumpSql;
       renderSql();
     }
+    if (jump.dataset.jumpTab === 'ci') $('#ci-reset').click();
     if (jump.dataset.jumpTab === 'refund') {
       selectFinMode('refund');
       $('#refund-freq').checked = true;
@@ -121,66 +123,45 @@ for (const jump of $$('[data-jump-tab]')) {
 }
 
 /* Playground Tab 1: Team SQL Gate */
-const SQL_CASES = {
-  staging_allow: {
-    target: 'staging_orders_db',
-    sql: "UPDATE orders\nSET status = 'archived'\nWHERE tenant_id = 'acme' AND updated_at < '2026-01-01';",
-    tone: 'allow',
-    verdict: 'ALLOW',
-    reason: 'STAGING_SCOPED_WRITE',
-    lexer: 'sql_op="UPDATE", sql_has_where=true, sql_multi_stmt=false',
-    facts: 'environment="staging", row_estimate_available=true, estimated_rows=12',
-    rules: 'sql-staging-small-write (notify: team-db-alerts)',
-    extra: 'notify',
-  },
-  subquery_deny: {
-    target: 'staging_orders_db',
-    sql: "UPDATE orders\nSET status = (SELECT status FROM flags WHERE id = 1);",
-    tone: 'deny',
-    verdict: 'DENY',
-    reason: 'SQL_MISSING_WHERE',
-    lexer: 'sql_op="UPDATE", sql_has_where=false, sql_multi_stmt=false',
-    facts: 'environment="staging", row_estimate_available=true, estimated_rows=12',
-    rules: 'sql-deny-unscoped-write',
-    extra: null,
-  },
-  cte_deny: {
-    target: 'staging_orders_db',
-    sql: "WITH d AS (DELETE FROM audit_logs RETURNING *)\nSELECT count(*) FROM d;",
-    tone: 'deny',
-    verdict: 'DENY',
-    reason: 'SQL_UNKNOWN_OP',
-    lexer: 'sql_op="UNKNOWN" (WITH CTE fail-closed), sql_multi_stmt=false',
-    facts: 'environment="staging"',
-    rules: 'sql-deny-unknown-or-multi',
-    extra: null,
-  },
-  for_update_deny: {
-    target: 'prod_orders_db',
-    sql: "SELECT id, balance FROM accounts\nWHERE id = 42 FOR UPDATE;",
-    tone: 'deny',
-    verdict: 'DENY',
-    reason: 'SQL_UNKNOWN_OP',
-    lexer: 'sql_op="UNKNOWN" (FOR UPDATE lock), sql_multi_stmt=false',
-    facts: 'environment="prod"',
-    rules: 'sql-deny-unknown-or-multi',
-    extra: null,
-  },
-  prod_approve: {
-    target: 'prod_orders_db',
-    sql: "UPDATE orders\nSET priority = 'vip'\nWHERE order_id = 'ord_8821';",
-    tone: 'approve',
-    verdict: 'APPROVE',
-    reason: 'PROD_DB_APPROVAL',
-    lexer: 'sql_op="UPDATE", sql_has_where=true, sql_multi_stmt=false',
-    facts: 'environment="prod", row_estimate_available=true, estimated_rows=1',
-    rules: 'sql-prod-write-approval (route: tech_lead, disallow_self_approval: true)',
-    extra: 'prod',
-  },
+// Only look up outcomes computed by the Go policies during the Pages build.
+const previews = window.AF_PREVIEWS;
+$('#bundle-source').textContent = previews.bundle;
+const sqlScenarios = {
+  staging_allow: 'sql_staging_allow',
+  subquery_deny: 'sql_bypass_subquery_deny',
+  cte_deny: 'sql_bypass_cte_deny',
+  for_update_deny: 'sql_bypass_for_update_deny',
+  prod_approve: 'sql_prod_approve',
 };
 
+function verdictAt(points, value) {
+  return points.findLast(point => point.from <= value);
+}
+
+function showVerdict(panel, { tone, reason, rules }) {
+  $('#' + panel + '-result').dataset.tone = tone;
+  $('#' + panel + '-verdict-badge').textContent = tone.toUpperCase();
+  $('#' + panel + '-reason-code').textContent = reason;
+  $('#' + panel + '-rules').textContent = rules.join('\n');
+}
+
+// Links recommend a fixed demo scenario. No user-entered arguments or
+// credentials cross the page boundary, and opening the link runs no action.
+function updateConsoleLink() {
+  let scenario;
+  if (!$('#pg-sql').hidden) scenario = sqlScenarios[activeSqlCase];
+  else if (!$('#pg-ci').hidden) scenario = 'ci_merge_pr_412';
+  else {
+    const tone = $('#refund-result').dataset.tone;
+    scenario = activeFinMode === 'settlement'
+      ? (tone === 'deny' ? 'settlement_overdraw_deny' : 'settlement_partial_allow')
+      : { allow: 'allow_refund', deny: 'prompt_injection_deny', approve: 'pending_approval', quarantine: 'frequency_quarantine' }[tone];
+  }
+  for (const link of $$('[data-console-link]')) link.href = './demo/#/playground?scenario=' + scenario;
+}
+
 function renderSql() {
-  const c = SQL_CASES[activeSqlCase] || SQL_CASES.staging_allow;
+  const c = previews.sql[activeSqlCase];
   const pg = I18N[currentLang].pg;
   for (const btn of $$('[data-sql-case]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.sqlCase === activeSqlCase));
@@ -188,17 +169,15 @@ function renderSql() {
   $('#sql-target-badge').textContent = c.target;
   $('#sql-preview').textContent = c.sql;
   resetCopyLabel($('[data-copy-group="sql"]'));
-  $('#sql-result').dataset.tone = c.tone;
-  $('#sql-verdict-badge').textContent = c.verdict;
-  $('#sql-reason-code').textContent = c.reason;
+  showVerdict('sql', c.result);
   $('#sql-explain').textContent = pg.sqlExplain[activeSqlCase];
   $('#sql-lexer').textContent = c.lexer;
   $('#sql-facts').textContent = c.facts;
-  $('#sql-rules').textContent = c.rules;
+  updateConsoleLink();
 
   const extra = $('#sql-extra');
   extra.textContent = '';
-  if (c.extra === 'notify') {
+  if (c.result.tone === 'allow') {
     const box = document.createElement('div');
     box.className = 'preview-box';
     box.innerHTML = `<div class="preview-head"><span></span><span class="preview-meta"></span></div><p></p>`;
@@ -206,7 +185,7 @@ function renderSql() {
     box.querySelector('.preview-meta').textContent = pg.sqlExtra.notifyChannel;
     box.querySelector('p').textContent = pg.sqlExtra.notifyBody;
     extra.appendChild(box);
-  } else if (c.extra === 'prod') {
+  } else if (c.result.tone === 'approve') {
     const box = document.createElement('div');
     box.className = 'preview-box alert-approve';
     box.innerHTML = `<div class="preview-head"><span></span></div><p></p>`;
@@ -237,42 +216,15 @@ function renderCi() {
   ciLines.style.setProperty('--progress', ((lines - 10) / 590) * 100 + '%');
   $('#ci-lines-val').value = String(lines);
 
-  const matched = [];
-  if (!ciPassed.checked) matched.push('ci-deny-failed-checks');
-  if (ciBurst.checked) matched.push('ci-quarantine-merge-burst');
-  if (ciSensitive.checked) matched.push('ci-approve-sensitive-path');
-  if (ciAi.checked && lines > 300) matched.push('ci-approve-large-ai-diff');
-  if (matched.length === 0) matched.push('ci-allow-small-green-pr');
-
-  let tone = 'allow';
-  let verdict = 'ALLOW';
-  let reason = 'SMALL_GREEN_PR_ALLOW';
-  let exitCode = 0;
-
-  if (!ciPassed.checked) {
-    tone = 'deny';
-    verdict = 'DENY';
-    reason = 'CHECKS_FAILED';
-    exitCode = 12;
-  } else if (ciBurst.checked) {
-    tone = 'quarantine';
-    verdict = 'QUARANTINE';
-    reason = 'MERGE_VELOCITY_LIMIT';
-    exitCode = 11;
-  } else if (ciSensitive.checked || (ciAi.checked && lines > 300)) {
-    tone = 'approve';
-    verdict = 'APPROVE';
-    reason = ciSensitive.checked ? 'SENSITIVE_PATH_APPROVAL' : 'LARGE_AI_DIFF_APPROVAL';
-    exitCode = 10;
-  }
-
-  $('#ci-result').dataset.tone = tone;
-  $('#ci-verdict-badge').textContent = verdict;
-  $('#ci-reason-code').textContent = reason;
+  const key = Number(ciAi.checked) | Number(ciSensitive.checked) << 1 |
+    Number(ciPassed.checked) << 2 | Number(ciBurst.checked) << 3;
+  const result = verdictAt(previews.ci[key], lines);
+  const { tone, exitCode } = result;
+  showVerdict('ci', result);
   $('#ci-exit-pill').textContent = `--ci-exit-code: ${exitCode}`;
   $('#ci-exit-text').textContent = pg.ciExitLabel[exitCode];
   $('#ci-explain').textContent = pg.ciExplain[tone];
-  $('#ci-rules').textContent = matched.join('\n');
+  updateConsoleLink();
 
   const extra = $('#ci-extra');
   extra.textContent = '';
@@ -311,17 +263,7 @@ const refundAmount = $('#refund-amount');
 const refundOwner = $('#refund-owner');
 const refundFreq = $('#refund-freq');
 const settleNew = $('#settle-new');
-
-const REFUND_TABLE = [
-  ['allow', 'SELF_SERVICE_REFUND', ['refund-small-amount']],
-  ['approve', 'AMOUNT_REQUIRES_APPROVAL', ['refund-amount-approval']],
-  ['deny', 'OWNER_MISMATCH', ['refund-owner-check', 'refund-small-amount']],
-  ['deny', 'OWNER_MISMATCH', ['refund-owner-check', 'refund-amount-approval']],
-  ['quarantine', 'FREQUENCY_LIMIT', ['refund-frequency-limit']],
-  ['quarantine', 'FREQUENCY_LIMIT', ['refund-frequency-limit', 'refund-amount-approval']],
-  ['deny', 'OWNER_MISMATCH', ['refund-owner-check', 'refund-frequency-limit']],
-  ['deny', 'OWNER_MISMATCH', ['refund-owner-check', 'refund-frequency-limit', 'refund-amount-approval']],
-];
+const lowerBalance = $('#settle-lower-balance');
 
 function selectFinMode(mode) {
   activeFinMode = mode === 'settlement' ? 'settlement' : 'refund';
@@ -339,46 +281,42 @@ function renderFinance() {
     const val = refundAmount.valueAsNumber;
     refundAmount.style.setProperty('--progress', ((val - 1) / 899) * 100 + '%');
     $('#refund-value').value = '¥' + val;
-    const mask = (val > 500 ? 1 : 0) + (refundOwner.checked ? 0 : 2) + (refundFreq.checked ? 4 : 0);
-    const [tone, reason, rules] = REFUND_TABLE[mask];
+    const key = Number(refundOwner.checked) | Number(refundFreq.checked) << 1;
+    const result = verdictAt(previews.refund[key], val);
     $('#fin-tool-tag').textContent = 'refund_order@1';
-    $('#refund-result').dataset.tone = tone;
-    $('#refund-verdict-badge').textContent = tone.toUpperCase();
-    $('#refund-reason-code').textContent = reason;
-    $('#refund-explain').textContent = pg.refundExplain[tone];
-    $('#refund-rules').textContent = rules.join('\n');
+    showVerdict('refund', result);
+    $('#refund-explain').textContent = pg.refundExplain[result.tone];
+    updateConsoleLink();
     return;
   }
 
+  const payee = previews.settlement[lowerBalance.checked ? 'overdraw-deny' : 'partial-allow'];
+  $('#settle-limit').textContent = '¥' + payee.newMinor / 100;
   const newAmt = settleNew.valueAsNumber;
   const legacyAmt = 450 - newAmt;
   settleNew.style.setProperty('--progress', (newAmt / 450) * 100 + '%');
   $('#settle-new-val').value = '¥' + newAmt;
-  $('#settle-legacy-val').textContent = `¥${legacyAmt} / ¥600 ${pg.availSuffix}`;
+  $('#settle-legacy-val').textContent = `¥${legacyAmt} / ¥${payee.legacyMinor / 100} ${pg.availSuffix}`;
 
-  const overdraw = newAmt > 400;
-  const tone = overdraw ? 'deny' : 'allow';
+  const result = verdictAt(payee.results, newAmt);
   $('#fin-tool-tag').textContent = 'settle_payee_balance@1';
-  $('#refund-result').dataset.tone = tone;
-  $('#refund-verdict-badge').textContent = overdraw ? 'DENY' : 'ALLOW';
-  $('#refund-reason-code').textContent = overdraw ? 'NEW_CLEAR_EXCEEDS_AVAILABLE' : 'PARTIAL_SETTLEMENT_VERIFIED';
-  $('#refund-explain').textContent = pg.settleExplain[tone];
-  $('#refund-rules').textContent = overdraw
-    ? 'settlement-new-balance-guard'
-    : 'settlement-partial-receipt-match';
+  showVerdict('refund', result);
+  $('#refund-explain').textContent = pg.settleExplain[result.tone];
+  updateConsoleLink();
 }
 
 for (const btn of $$('[data-fin-mode]')) {
   btn.addEventListener('click', () => selectFinMode(btn.dataset.finMode));
 }
-for (const el of [refundAmount, refundOwner, refundFreq, settleNew]) {
+for (const el of [refundAmount, refundOwner, refundFreq, settleNew, lowerBalance]) {
   el.addEventListener('input', renderFinance);
 }
 $('#refund-reset').addEventListener('click', () => {
   refundAmount.value = 499;
   refundOwner.checked = true;
   refundFreq.checked = false;
-  settleNew.value = 250;
+  settleNew.value = settleNew.defaultValue;
+  lowerBalance.checked = false;
   renderFinance();
 });
 

@@ -1,6 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
+import { fill, startupMessages } from './i18n';
 import { isLive, startLive } from './live';
 import { setStoredToken } from './session';
 import { takeAnswer } from './signin';
@@ -9,23 +10,31 @@ import './index.css';
 const root = createRoot(document.getElementById('root')!);
 const showApp = () => root.render(<StrictMode><App /></StrictMode>);
 
-function splash(percent: number, error?: string) {
+function splash(t: ReturnType<typeof startupMessages>, percent: number, error?: string) {
   root.render(
-    <main className="flex min-h-screen items-center justify-center bg-slate-950 px-6 text-slate-100">
-      <div className="w-full max-w-sm">
-        <a href="../" className="inline-flex items-center gap-2 font-semibold"><img src="../mark.svg" alt="" width="27" />Action Firewall</a>
-        <h1 className="mt-8 text-2xl font-semibold">{error ? 'Demo stopped' : 'Starting your live demo'}</h1>
+    <main className="bg-dots flex min-h-screen items-center justify-center bg-white px-6 text-slate-900">
+      <div className="card w-full max-w-md p-6">
+        <a href="../" className="inline-flex items-center gap-2 text-[15px] font-bold tracking-[-0.035em] text-slate-900">
+          <img src="../mark.svg" alt="" width="20" height="22" />
+          Action Firewall
+          <span className="rounded-[4px] border border-border bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] font-semibold tracking-[0.04em] text-slate-600">WASM</span>
+        </a>
+        <h1 className="mt-5 text-lg font-semibold tracking-[-0.02em] text-slate-900">{error ? t.stopped : t.title}</h1>
         {error ? (
-          <div role="alert">
-            <p className="my-4 text-sm text-slate-300">{error}</p>
-            <button onClick={() => location.reload()} className="mr-6 text-emerald-300">Try again</button>
-            <a href="../#quickstart" className="text-slate-300">Run locally</a>
+          <div role="alert" className="mt-3">
+            <p className="rounded-[5px] border border-border border-l-2 border-l-[#dc2626] bg-[#fafafa] px-3.5 py-2.5 text-sm text-slate-800">{error}</p>
+            <div className="mt-4 flex items-center gap-3">
+              <button onClick={() => location.reload()} className="btn-primary">{t.retry}</button>
+              <a href="../#quickstart" className="btn-quiet">{t.local}</a>
+            </div>
           </div>
         ) : (
           <>
-            <p className="mt-3 text-sm text-slate-300">The Go policy engine runs in this tab. All orders and payments are synthetic.</p>
-            <progress className="mt-6 h-1.5 w-full accent-emerald-400" max="100" value={percent} aria-label="Engine download" />
-            <p className="mt-2 text-xs text-slate-400">{percent === 100 ? 'Compiling the engine…' : 'Loading the engine… ' + percent + '%'}</p>
+            <p className="mt-2 text-sm leading-relaxed text-slate-600">{t.description}</p>
+            <div className="mt-5 h-1 w-full overflow-hidden rounded-full bg-slate-200" role="progressbar" aria-label={t.progress} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent}>
+              <div className="h-full bg-accent-600 transition-all duration-150" style={{ width: `${Math.max(4, percent)}%` }} />
+            </div>
+            <p className="mt-2 font-mono text-xs text-slate-500">{percent === 100 ? t.compiling : fill(t.downloading, { percent })}</p>
           </>
         )}
       </div>
@@ -36,12 +45,13 @@ function splash(percent: number, error?: string) {
 async function openDemo() {
   document.title = 'Live Demo · Action Firewall';
   if (!location.hash) history.replaceState(null, '', '#/playground');
-  splash(0);
+  const messages = startupMessages();
+  splash(messages, 0);
   try {
-    await startLive(splash, reason => { setStoredToken(''); splash(0, reason); });
+    await startLive(percent => splash(messages, percent), reason => { setStoredToken(''); splash(messages, 0, reason); }, messages);
     showApp();
   } catch {
-    splash(0, 'Could not start the browser demo. Check your connection or try a recent browser.');
+    splash(messages, 0, messages.failed);
   }
 }
 

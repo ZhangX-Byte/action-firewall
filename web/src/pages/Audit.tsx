@@ -40,8 +40,8 @@ function SingleAction({ actionId }: { actionId: string }) {
   return (
     <section className="card space-y-3 p-4 text-slate-700">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-        <ToolTile tool={intent.tool_name} />
-        <h2 className="text-2xl font-extrabold text-slate-900">{tool(intent.tool_name)} {amount(intent.action?.arguments)}</h2>
+        <ToolTile tool={intent.tool_name} className="h-8 w-8" />
+        <h2 className="text-lg font-semibold tracking-[-0.02em] text-slate-900">{tool(intent.tool_name)} <span className="font-mono">{amount(intent.action?.arguments)}</span></h2>
         <LiveState state={intent.state} />
         {intent.failure_reason && <span title={intent.failure_reason}>{reason(intent.failure_reason)}</span>}
       </div>
@@ -196,46 +196,46 @@ export function Audit() {
         : <SingleAction key={single} actionId={single} />)}
 
       <section ref={card} className="card overflow-hidden">
-        {events.length === 0 && <div className="px-4 pb-8 pt-3 text-center text-slate-600"><Art name="tray" className="mx-auto h-24 w-24" />{loading ? A.searching : A.empty}</div>}
+        {events.length === 0 && <div className="px-4 py-10 text-center text-slate-500"><Art name="tray" className="mx-auto mb-2.5 h-9 w-9" /><p>{loading ? A.searching : A.empty}</p></div>}
         {days.map(([name, list]) => (
           <section key={name}>
-            <h2 className="border-b border-border bg-slate-50 px-4 py-1 text-xs font-semibold text-slate-600">{name}</h2>
+            <h2 className="border-b border-border bg-[#fafafa] px-4 py-1.5 font-mono text-[11px] font-semibold uppercase tracking-[0.05em] text-slate-500">{name}</h2>
             {/* The line on the left says that each step follows from the one before it. */}
-            <ol className="relative divide-y divide-slate-100 before:absolute before:bottom-5 before:left-[1.4375rem] before:top-5 before:w-0.5 before:bg-slate-200">
+            <ol className="relative divide-y divide-border before:absolute before:bottom-5 before:left-[1.4375rem] before:top-5 before:w-px before:bg-border">
               {list.map((ev, i) => {
                 const open = expanded === ev;
                 const amount = ev.demo_summary?.amount_minor;
                 return (
-                  <li key={`${ev.event_hash}-${i}`} className={`relative ${open ? 'bg-accent-50' : ''}`}>
-                    <span className={`absolute left-[1.125rem] top-[0.8rem] z-[1] h-3 w-3 rounded-full border-2 bg-white ${open ? 'border-accent-500' : 'border-slate-300'}`} aria-hidden="true" />
+                  <li key={`${ev.event_hash}-${i}`} className={`relative ${open ? 'bg-[#fafafa]' : ''}`}>
+                    <span className={`absolute left-[1.1875rem] top-[0.85rem] z-[1] h-2.5 w-2.5 rounded-full border bg-white ${open ? 'border-accent-600 bg-accent-600' : 'border-slate-300'}`} aria-hidden="true" />
                     <button type="button" aria-expanded={open} title={ev.event_type} onClick={() => setExpanded(open ? undefined : ev)}
-                      className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-2 pl-11 pr-4 text-left transition-colors hover:bg-slate-50 lg:min-h-[2.4rem] lg:grid-cols-[4.5rem_minmax(0,2.4fr)_minmax(0,1fr)_7.5rem_minmax(0,0.9fr)_1rem] lg:py-1">
-                      <time dateTime={ev.occurred_at} className="min-w-0 truncate tabular-nums text-slate-600">{new Date(ev.occurred_at).toLocaleTimeString(undefined, { hour12: false })}{ev.actor_id && <span className="lg:hidden"> · <PersonOf event={ev} /></span>}</time>
+                      className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-2 pl-11 pr-4 text-left transition-colors hover:bg-[#fafafa] lg:min-h-[2.4rem] lg:grid-cols-[4.5rem_minmax(0,2.4fr)_minmax(0,1fr)_7.5rem_minmax(0,0.9fr)_1rem] lg:py-1.5">
+                      <time dateTime={ev.occurred_at} className="min-w-0 truncate font-mono text-xs tabular-nums text-slate-500">{new Date(ev.occurred_at).toLocaleTimeString(undefined, { hour12: false })}{ev.actor_id && <span className="lg:hidden"> · <PersonOf event={ev} /></span>}</time>
                       <span className="order-1 col-span-2 min-w-0 lg:order-none lg:col-span-1 lg:truncate">
-                        <span className="font-bold text-slate-900">{eventWords[ev.event_type] || people.events[ev.event_type] || ev.event_type}</span>
+                        <span className="font-semibold text-slate-900">{eventWords[ev.event_type] || people.events[ev.event_type] || ev.event_type}</span>
                         {ev.reason_code && <span className="ml-3 text-slate-600">{reason(ev.reason_code)}</span>}
                       </span>
-                      <span className="order-2 flex min-w-0 items-center gap-2 font-semibold text-slate-900 lg:order-none">
-                        {ev.tool && <ToolTile tool={ev.tool} className="h-7 w-7" />}
-                        <span className="min-w-0 truncate" title={ev.action_id}>{ev.tool ? toolWord(ev.tool) : ev.action_id.includes(':') ? ev.action_id.replace(/^(delegation:.{12}).+/, '$1…') : '—'}{amount !== undefined && ` ${money(amount / 100, 'CNY', lang)}`}</span>
+                      <span className="order-2 flex min-w-0 items-center gap-2 font-medium text-slate-900 lg:order-none">
+                        {ev.tool && <ToolTile tool={ev.tool} className="h-6 w-6" />}
+                        <span className="min-w-0 truncate" title={ev.action_id}>{ev.tool ? toolWord(ev.tool) : ev.action_id.includes(':') ? ev.action_id.replace(/^(delegation:.{12}).+/, '$1…') : '—'}{amount !== undefined && <span className="font-mono"> {money(amount / 100, 'CNY', lang)}</span>}</span>
                       </span>
                       <span className="order-3 justify-self-end lg:order-none lg:justify-self-start"><StatusBadge value={ev.state || ev.decision} /></span>
-                      <span className="hidden min-w-0 truncate text-slate-700 lg:block">{ev.actor_id ? <PersonOf event={ev} /> : '—'}</span>
+                      <span className="hidden min-w-0 truncate font-mono text-xs text-slate-600 lg:block">{ev.actor_id ? <PersonOf event={ev} /> : '—'}</span>
                       <ChevronDown className={`col-start-2 row-start-1 h-4 w-4 justify-self-end text-slate-400 transition-transform lg:col-start-auto lg:row-start-auto ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
                     </button>
                     {open && (
                       <div className="space-y-2.5 pb-3 pl-11 pr-4 pt-1">
-                        <dl className="flex flex-wrap gap-x-8 gap-y-1">
+                        <dl className="flex flex-wrap gap-x-8 gap-y-1 text-xs">
                           {([
                             [ui.actionId, <CopyHash value={ev.action_id} length={48} />],
-                            [A.colTime, <span className="px-1">{formatTime(ev.occurred_at)}</span>],
+                            [A.colTime, <span className="px-1 font-mono">{formatTime(ev.occurred_at)}</span>],
                             [ui.fingerprint, <CopyHash value={ev.event_hash} length={24} />],
                           ] as [string, React.ReactNode][]).map(([label, value]) => (
-                            <div key={label} className="flex min-w-0 items-baseline gap-1.5"><dt className="shrink-0 text-slate-600">{label}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{value}</dd></div>
+                            <div key={label} className="flex min-w-0 items-baseline gap-1.5"><dt className="shrink-0 text-slate-500">{label}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{value}</dd></div>
                           ))}
                         </dl>
                         <Section title={ui.technical}>
-                          <pre className="max-h-72 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-xs text-slate-800">{JSON.stringify(ev, null, 2)}</pre>
+                          <pre className="max-h-72 overflow-auto rounded-[5px] border border-border bg-[#f4f4f5] p-3 font-mono text-xs text-slate-800">{JSON.stringify(ev, null, 2)}</pre>
                         </Section>
                       </div>
                     )}
