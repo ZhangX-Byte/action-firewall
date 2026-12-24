@@ -1,18 +1,30 @@
-import { CheckCircle2, Play, Upload, XCircle } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { Play, Upload } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
-import { StatusBadge } from '../components/ui';
+import { explainReleaseError } from '../i18n/explain';
+import { Art, ToolTile } from '../components/art';
+import { BundleSettings } from '../components/Checks';
+import { PolicySource } from '../components/PolicySource';
+import { Releases } from '../components/Releases';
+import { useWords } from '../i18n/words';
+import { Note, PageHead, StatusBadge, Tabs } from '../components/ui';
 import type { ActivePolicy, ReplayReport } from '../types';
 
 export function Policies() {
   const { token, meta } = useAuth();
   const { t } = useI18n();
+  const { ui, tool: toolWord, reason, route } = useWords();
   const P = t.policies;
   const { inspected } = useDemo();
   const [policies, setPolicies] = useState<ActivePolicy[]>([]);
+  // ?tool=&release= is the link that an author sends to an approver.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const releaseId = searchParams.get('release') || '';
   const [selectedTool, setSelectedTool] = useState('');
   const [draftYAML, setDraftYAML] = useState('');
   const [fixtureName, setFixtureName] = useState('refund_order');
@@ -21,16 +33,59 @@ export function Policies() {
   const [validation, setValidation] = useState<{ valid: boolean; message: string; rules?: number } | null>(null);
   const [report, setReport] = useState<ReplayReport | null>(null);
   const [busy, setBusy] = useState(false);
+  const [savedId, setSavedId] = useState('');
+  const [textTaken, setTextTaken] = useState(false);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const admin = !!meta?.approver.policy_admin;
+  // Three things that one does one at a time: read the rules, try a change, release it.
+  const [chosen, setView] = useState<'rules' | 'edit' | 'release'>(releaseId ? 'release' : 'rules');
+  const view = chosen === 'release' && !admin ? 'rules' : chosen; // a link may reach somebody who cannot release
+  const openEditor = () => { flushSync(() => setView('edit')); editor.current?.focus({ preventScroll: true }); };
 
   const load = useCallback(async () => {
     const res = await api.activePolicies(token);
     setPolicies(res.policies || []);
     if (res.policies?.length && !selectedTool) {
-      setSelectedTool(res.policies[0].tool);
-      setDraftYAML(res.policies[0].yaml);
-      setFixtureName(res.policies[0].tool);
+      const first = res.policies.find((p) => p.tool === searchParams.get('tool')) || res.policies[0];
+      setSelectedTool(first.tool);
+      setDraftYAML(first.yaml);
+      setFixtureName(first.tool);
     }
   }, [token, selectedTool]);
+
+  // After an activation. A draft that nobody has touched starts from the new rules.
+  const reload = async () => {
+    const { policies: after = [] } = await api.activePolicies(token);
+    const text = (list: ActivePolicy[]) => list.find((p) => p.tool === selectedTool)?.yaml;
+    setPolicies(after);
+    setDraftYAML((draft) => (draft === text(policies) ? text(after) ?? draft : draft));
+  };
+
+  const openRelease = (id: string, tool = selectedTool) => setSearchParams(id ? { tool, release: id } : { tool }, { replace: true });
+
+  const writeRelease = (yaml?: string) => {
+    if (yaml !== undefined) setDraftYAML(yaml);
+    setTextTaken(yaml !== undefined);
+    setValidation(null);
+    setReport(null);
+    openEditor();
+  };
+
+  const saveRelease = async () => {
+    setBusy(true);
+    setValidation(null);
+    try {
+      const { release } = await api.createRelease(token, { tool: selectedTool, yaml: draftYAML });
+      setTextTaken(false);
+      setSavedId(release.release_id);
+      openRelease(release.release_id);
+      setView('release');
+    } catch (e) {
+      setValidation({ valid: false, message: explainReleaseError(e, t, P.validationFailed) });
+    } finally {
+      setBusy(false);
+    }
+  };
 
   useEffect(() => {
     void load();
@@ -45,6 +100,8 @@ export function Policies() {
     setFixtureName(tool);
     setValidation(null);
     setReport(null);
+    setTextTaken(false);
+    if (admin) openRelease('', tool);
   };
 
   const onValidate = async () => {
@@ -57,7 +114,7 @@ export function Policies() {
         message: `${P.compiledPrefix} ${res.rule_count} ${P.compiledMid} ${res.policy_version?.slice(0, 12)})`,
       });
     } catch (e) {
-      setValidation({ valid: false, message: e instanceof Error ? e.message : P.validationFailed });
+      setValidation({ valid: false, message: explainReleaseError(e, t, P.validationFailed) });
     } finally {
       setBusy(false);
     }
@@ -76,7 +133,7 @@ export function Policies() {
       if (meta?.demo_mode && selectedTool === 'refund_order' && res.changed > 0 && /amount"\]\s*>\s*400\b/.test(draftYAML)) inspected();
       setValidation({ valid: true, message: `${P.replayCompletePrefix} ${res.changed} ${P.replayCompleteMid} ${res.total} ${P.replayCompleteSuffix}` });
     } catch (e) {
-      setValidation({ valid: false, message: e instanceof Error ? e.message : P.replayFailed });
+      setValidation({ valid: false, message: explainReleaseError(e, t, P.replayFailed) });
     } finally {
       setBusy(false);
     }
@@ -94,239 +151,158 @@ export function Policies() {
   };
 
   const activePolicy = policies.find((item) => item.tool === selectedTool);
+  // The server has replay cases only for its built-in policies, never for a bundle.
+  const isBundle = !!activePolicy?.access;
+
+  const rules = activePolicy?.rules || [];
+  const notifies = rules.some((r) => r.notify?.length);
+  const invalidCount = (report?.results || []).filter(
+    (r) => r.baseline.reason_code === 'INVALID_ACTION' || r.candidate?.reason_code === 'INVALID_ACTION' || r.baseline.reason_code === 'EVALUATION_ERROR',
+  ).length;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">{P.title}</h1>
-          <p className="text-xs text-slate-500">{P.subtitle}</p>
-        </div>
-        {policies.length > 1 && (
-          <select
-            value={selectedTool}
-            onChange={(e) => onSelectTool(e.target.value)}
-            className="max-w-full rounded-md border border-border bg-white px-3 py-1.5 font-mono text-xs text-slate-800"
-          >
-            {policies.map((p) => (
-              <option key={p.tool} value={p.tool}>
-                {p.tool} ({p.rule_count} {P.rulesSuffix})
-              </option>
-            ))}
-          </select>
-        )}
-      </div>
+    <div className="space-y-3">
+      <PageHead title={P.title}>
+        {policies.length > 1 && <Tabs label={ui.chooseTool} value={selectedTool} onChange={onSelectTool}
+          items={policies.map((p) => ({ key: p.tool, title: p.tool, badge: p.rule_count, label: <><ToolTile tool={p.tool} className="-my-1 h-7 w-7" />{toolWord(p.tool)}</> }))} />}
+        <Tabs label={P.title} value={view} onChange={setView} items={[
+          { key: 'rules', label: P.activeRulesTitle },
+          { key: 'edit', label: ui.editTitle },
+          ...(admin ? [{ key: 'release' as const, label: t.releases.title }] : []),
+        ]} />
+      </PageHead>
 
-      {meta?.demo_mode && selectedTool === 'refund_order' && (
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-indigo-200 bg-indigo-50 p-3 text-xs text-indigo-950">
-          <button type="button" disabled={busy || !/500\b/.test(draftYAML)}
-            className="rounded-md bg-indigo-700 px-3 py-2 font-medium text-white disabled:opacity-50"
-            onClick={() => {
-              setDraftYAML(draftYAML.replace(/(amount"\]\s*(?:>|<=)\s*)500\b/g, (_, prefix) => prefix + '400'));
-              setReport(null);
-              setValidation(null);
-            }}>{P.tryLimitBtn}</button>
-          {P.tryLimitHint}
-        </div>
-      )}
-
-      {validation && (
-        <div
-          className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-xs ${
-            validation.valid
-              ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
-              : 'border-rose-200 bg-rose-50 text-rose-700'
-          }`}
-        >
-          {validation.valid ? <CheckCircle2 className="h-4 w-4 shrink-0" /> : <XCircle className="h-4 w-4 shrink-0" />}
-          <span className="font-mono">{validation.message}</span>
-        </div>
-      )}
-
-      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-        {/* Left: YAML editor */}
-        <section className="flex flex-col rounded-lg border border-border bg-white shadow-sm overflow-hidden">
-          <div className="flex items-center justify-between border-b border-border bg-slate-50/70 px-4 py-2.5">
-            <span className="text-xs font-semibold text-slate-800">{P.draftTitle}</span>
-            <button
-              type="button"
-              disabled={busy || !draftYAML.trim()}
-              onClick={() => void onValidate()}
-              className="rounded-md border border-border bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-            >
-              {P.validateBtn}
-            </button>
-          </div>
-          <textarea
-            value={draftYAML}
-            onChange={(e) => setDraftYAML(e.target.value)}
-            spellCheck={false}
-            rows={24}
-            className="w-full flex-1 resize-y bg-slate-950 p-4 font-mono text-xs leading-relaxed text-slate-100 focus:outline-none"
-          />
-        </section>
-
-        {/* Right: Replay Diff */}
-        <section className="flex flex-col rounded-lg border border-border bg-white shadow-sm overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-slate-50/70 px-4 py-2.5">
-            <span className="text-xs font-semibold text-slate-800">{P.replayTitle}</span>
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={uploadedJSONL ? 'upload' : fixtureName}
-                onChange={(e) => {
-                  setUploadedJSONL('');
-                  setUploadName('');
-                  setFixtureName(e.target.value);
-                }}
-                className="max-w-full rounded border border-border bg-white px-2 py-1 text-[11px] text-slate-700"
-              >
-                <option value={selectedTool || 'refund_order'}>{P.builtinPrefix} {selectedTool || 'refund_order'}</option>
-                {uploadedJSONL && <option value="upload">{P.filePrefix} {uploadName}</option>}
-              </select>
-              <label className="inline-flex cursor-pointer items-center gap-1 rounded border border-border bg-white px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-50">
-                <Upload className="h-3 w-3" />
-                <span>JSONL</span>
-                <input
-                  type="file"
-                  accept=".jsonl,.json,.txt"
-                  className="hidden"
-                  onChange={(e) => void onFileUpload(e.target.files?.[0])}
-                />
-              </label>
-              <button
-                type="button"
-                disabled={busy || !draftYAML.trim()}
-                onClick={() => void onReplay()}
-                className="inline-flex items-center gap-1 rounded-md bg-slate-900 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-800 disabled:opacity-50"
-              >
-                <Play className="h-3 w-3" />
-                <span>{P.runReplayBtn}</span>
-              </button>
-            </div>
-          </div>
-
-          {!report ? (
-            <div className="flex flex-1 min-h-[280px] items-center justify-center p-8 text-center text-xs text-slate-400">
-              {P.emptyReplay}
-            </div>
-          ) : (
-            <div className="flex-1 overflow-x-auto">
-              <div className="flex items-center gap-4 border-b border-border px-4 py-2 text-xs">
-                <span>
-                  {P.totalLabel} <strong className="font-mono">{report.total}</strong>
-                </span>
-                <span className={report.changed > 0 ? 'text-amber-700' : 'text-emerald-700'}>
-                  {P.changedLabel} <strong className="font-mono">{report.changed}</strong>
-                </span>
-                {(() => {
-                  const invalidCount = report.results.filter(
-                    (r) =>
-                      r.baseline.reason_code === 'INVALID_ACTION' ||
-                      r.candidate?.reason_code === 'INVALID_ACTION' ||
-                      r.baseline.reason_code === 'EVALUATION_ERROR',
-                  ).length;
-                  return invalidCount > 0 ? (
-                    <span className="text-rose-700">
-                      {P.invalidLabel} <strong className="font-mono">{invalidCount}</strong>
-                    </span>
-                  ) : null;
-                })()}
-              </div>
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-border bg-slate-50 text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                  <tr>
-                    <th className="px-3 py-2">{P.colCase}</th>
-                    <th className="px-3 py-2">{P.colBaseline}</th>
-                    <th className="px-3 py-2">{P.colDraft}</th>
-                    <th className="px-3 py-2">{P.colCost}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {report.results.map((r) => (
-                    <tr key={r.case} className={r.changed ? 'bg-amber-50/70' : ''}>
-                      <td className="px-3 py-2 font-mono text-slate-800">
-                        <div>{r.case}</div>
-                        <div className="text-[10px] text-slate-500">
-                          {r.baseline.reason_code}
-                          {r.changed && r.candidate ? ` → ${r.candidate.reason_code}` : ''}
-                        </div>
-                      </td>
-                      <td className="px-3 py-2">
-                        <StatusBadge value={r.baseline.decision} />
-                      </td>
-                      <td className="px-3 py-2">
-                        {r.candidate ? <StatusBadge value={r.candidate.decision} /> : '—'}
-                      </td>
-                      <td className="px-3 py-2 font-mono text-slate-500">
-                        {r.candidate?.cel_cost ?? r.baseline.cel_cost}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
-      </div>
-
-      {activePolicy && activePolicy.rules && activePolicy.rules.length > 0 && (
-        <section className="rounded-lg border border-border bg-white shadow-sm overflow-hidden">
-          <div className="border-b border-border bg-slate-50/70 px-4 py-2.5 text-xs font-semibold text-slate-800">
-            {P.activeRulesTitle} ({activePolicy.rules.length})
-          </div>
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead className="border-b border-border bg-slate-50 text-[11px] font-medium uppercase tracking-wider text-slate-500">
-                <tr>
-                  <th className="px-4 py-2">{P.colRuleId}</th>
-                  <th className="px-4 py-2">{P.colDecision}</th>
-                  <th className="px-4 py-2">{P.colReason}</th>
-                  <th className="px-4 py-2">{P.colRouteGov}</th>
-                  <th className="px-4 py-2">{P.colNotify}</th>
-                </tr>
+      <div hidden={view !== 'rules'} className="space-y-3">
+        {rules.length > 0 && (
+          <section className="card overflow-x-auto" aria-label={P.activeRulesTitle}>
+            <table className="w-full min-w-[42rem] text-left">
+              <thead className="table-head [&_tr]:border-t-0">
+                <tr>{[P.colReason, P.colDecision, ui.whoApproves, ...(notifies ? [ui.notifies] : []), P.colRuleId].map((name) => <th key={name}>{name}</th>)}</tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
-                {activePolicy.rules.map((r) => (
+              <tbody className="table-body">
+                {rules.map((r) => (
                   <tr key={r.id}>
-                    <td className="px-4 py-2 font-mono text-slate-900">{r.id}</td>
-                    <td className="px-4 py-2"><StatusBadge value={r.decision} /></td>
-                    <td className="px-4 py-2 font-mono text-slate-600">{r.reason_code}</td>
-                    <td className="px-4 py-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {r.approval_route ? (
-                          <span className="rounded bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] text-amber-800 ring-1 ring-amber-200">
-                            {r.approval_route}
-                          </span>
-                        ) : (
-                          <span className="text-slate-400">—</span>
-                        )}
-                        {r.disallow_self_approval && (
-                          <span className="rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-medium text-rose-700 ring-1 ring-rose-200">
-                            {P.noSelfApproval}
-                          </span>
-                        )}
-                      </div>
+                    <td className="font-bold text-slate-900" title={r.reason_code}>{reason(r.reason_code)}</td>
+                    <td><StatusBadge value={r.decision} /></td>
+                    <td className="text-slate-800">
+                      {r.approval_route ? <span title={r.approval_route} className="font-semibold">{route(r.approval_route)}</span> : '—'}
+                      {r.disallow_self_approval && <span className="ml-2 text-xs text-slate-600">{P.noSelfApproval}</span>}
                     </td>
-                    <td className="px-4 py-2">
-                      {r.notify && r.notify.length > 0 ? (
-                        <div className="flex flex-wrap gap-1">
-                          {r.notify.map((ch) => (
-                            <span key={ch} className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 font-mono text-[10px] text-sky-800">
-                              {ch}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="text-slate-400">—</span>
-                      )}
-                    </td>
+                    {notifies && <td className="text-slate-700">{r.notify?.join(', ') || '—'}</td>}
+                    <td className="font-mono text-xs text-slate-500 [overflow-wrap:anywhere]">{r.id}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
-          </div>
-        </section>
+          </section>
+        )}
+        {activePolicy && <PolicySource policy={activePolicy} admin={admin} />}
+        {activePolicy && <BundleSettings policy={activePolicy} />}
+      </div>
+
+      {admin && activePolicy && view === 'release' && (
+        <Releases key={activePolicy.tool} policy={activePolicy} selected={releaseId} savedId={savedId} onSelect={openRelease} onWrite={writeRelease} onActivated={reload} />
       )}
+
+      <section hidden={view !== 'edit'} aria-label={ui.editTitle} className="space-y-3">
+        {validation && <Note kind={validation.valid ? 'ok' : 'err'}>{validation.message}</Note>}
+
+        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+          <section className="card flex flex-col overflow-hidden">
+            <div className="card-head">
+              <h3 className="card-title">{P.draftTitle}</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                {meta?.demo_mode && selectedTool === 'refund_order' && !isBundle && (
+                  <button type="button" disabled={busy || !/500\b/.test(draftYAML)} className="btn-quiet"
+                    onClick={() => {
+                      setDraftYAML(draftYAML.replace(/(amount"\]\s*(?:>|<=)\s*)500\b/g, (_, prefix) => prefix + '400'));
+                      setReport(null);
+                      setValidation(null);
+                    }}>{P.tryLimitBtn}</button>
+                )}
+                <button type="button" disabled={busy || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">{P.validateBtn}</button>
+                {admin && (
+                  <button type="button" disabled={busy || !draftYAML.trim()} aria-describedby="save-release-hint" onClick={() => void saveRelease()} className="btn-quiet">
+                    {t.releases.saveDraft}
+                  </button>
+                )}
+              </div>
+            </div>
+            {admin && (
+              <p className="px-4 pb-3 text-slate-600">
+                {textTaken && <strong className="font-medium text-slate-900">{t.releases.textTaken} </strong>}
+                <span id="save-release-hint">{t.releases.saveDraftHint}</span>
+              </p>
+            )}
+            <textarea
+              ref={editor}
+              aria-label={P.draftTitle}
+              value={draftYAML}
+              onChange={(e) => setDraftYAML(e.target.value)}
+              spellCheck={false}
+              rows={12}
+              className="min-h-[18rem] w-full flex-1 resize-none rounded-b-2xl border-t border-border bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-900 xl:min-h-[calc(100vh-19.5rem)]"
+            />
+          </section>
+
+          <section className="card flex flex-col overflow-hidden">
+            <div className="card-head">
+              <h3 className="card-title">{P.replayTitle}</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label={P.colCase}
+                  value={uploadedJSONL ? 'upload' : fixtureName}
+                  onChange={(e) => {
+                    setUploadedJSONL('');
+                    setUploadName('');
+                    setFixtureName(e.target.value);
+                  }}
+                  className="input !mt-0 !w-auto max-w-full"
+                >
+                  <option value={selectedTool || 'refund_order'}>{isBundle ? P.noBuiltinCases : `${P.builtinPrefix} ${toolWord(selectedTool || 'refund_order')}`}</option>
+                  {uploadedJSONL && <option value="upload">{P.filePrefix} {uploadName}</option>}
+                </select>
+                <label className="btn-quiet cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-navy-500">
+                  <Upload className="h-4 w-4" aria-hidden="true" />JSONL
+                  <input type="file" accept=".jsonl,.json,.txt" className="sr-only" onChange={(e) => void onFileUpload(e.target.files?.[0])} />
+                </label>
+                <button type="button" disabled={busy || !draftYAML.trim() || (isBundle && !uploadedJSONL)} onClick={() => void onReplay()} className="btn-primary">
+                  <Play className="h-4 w-4" aria-hidden="true" />{P.runReplayBtn}
+                </button>
+              </div>
+            </div>
+
+            {!report ? (
+              <div className="flex min-h-[14rem] flex-1 flex-col items-center justify-center p-4 text-center text-slate-600"><Art name="records" className="h-24 w-24" />{P.emptyReplay}</div>
+            ) : (
+              <div className="flex-1 overflow-auto xl:max-h-[calc(100vh-19.5rem)]">
+                <p className="flex flex-wrap gap-x-6 gap-y-1 px-4 pb-2.5">
+                  <span>{P.totalLabel} <strong>{report.total}</strong></span>
+                  <span className={report.changed > 0 ? 'text-amber-800' : ''}>{P.changedLabel} <strong>{report.changed}</strong></span>
+                  {invalidCount > 0 && <span className="text-rose-700">{P.invalidLabel} <strong>{invalidCount}</strong></span>}
+                </p>
+                <table className="w-full min-w-[40rem] text-left">
+                  <thead className="table-head">
+                    <tr>{[P.colCase, P.colBaseline, P.colDraft].map((name) => <th key={name}>{name}</th>)}</tr>
+                  </thead>
+                  <tbody className="table-body">
+                    {report.results.map((r) => (
+                      <tr key={r.case} className={r.changed ? 'bg-accent-50' : ''}>
+                        <td>
+                          <span className="text-slate-900" title={r.baseline.reason_code}>{reason(r.baseline.reason_code)}{r.changed && r.candidate ? ` → ${reason(r.candidate.reason_code)}` : ''}</span>
+                          <span className="block font-mono text-xs text-slate-500">{r.case}</span>
+                        </td>
+                        <td><StatusBadge value={r.baseline.decision} /></td>
+                        <td>{r.candidate ? <StatusBadge value={r.candidate.decision} /> : '—'}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </section>
+        </div>
+      </section>
     </div>
   );
 }

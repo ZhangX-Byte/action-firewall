@@ -3,7 +3,6 @@ package notify
 import (
 	"encoding/json"
 	"fmt"
-	"slices"
 )
 
 // Preview holds the display-safe rendered notification payload for one platform
@@ -40,8 +39,9 @@ func NewPreviewDispatcher(channelIDs []string) (*Dispatcher, error) {
 // supported platforms using the exact production FormatPayload formatters.
 func BuildPreviews(msg Message, consoleBase string) []Preview {
 	sanitized := sanitizeMessage(msg, consoleBase)
-	title := buildTitle(sanitized)
-	markdown := buildMarkdownBody(title, sanitized)
+	shown := sanitized.with(markdownText)
+	title := buildTitle(shown)
+	markdown := buildMarkdownBody(title, shown)
 	platforms := []string{"feishu", "slack", "wecom", "dingtalk", "generic"}
 	out := make([]Preview, 0, len(platforms))
 	for _, p := range platforms {
@@ -57,9 +57,4 @@ func BuildPreviews(msg Message, consoleBase string) []Preview {
 		})
 	}
 	return out
-}
-
-// ContainsChannel reports whether channelID is in the slice.
-func ContainsChannel(channels []string, channelID string) bool {
-	return slices.Contains(channels, channelID)
 }

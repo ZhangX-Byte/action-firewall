@@ -23,7 +23,7 @@ variables:
   # merge-base commit and break three-dot `git diff origin/<target>...HEAD` calculations.
   GIT_DEPTH: "0"
   # Replace with your internal Harbor / ACR mirror containing `action-firewall`, `git`, `curl`, and `jq`.
-  ACTION_FIREWALL_IMAGE: "registry.internal/tools/action-firewall:v0.3.1"
+  ACTION_FIREWALL_IMAGE: "registry.internal/tools/action-firewall:v1.0.0"
 
 # -----------------------------------------------------------------------------
 # Mode A: Offline deterministic gate with `--ci-exit-code` (no server required)

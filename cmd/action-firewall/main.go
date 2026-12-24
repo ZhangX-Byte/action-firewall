@@ -12,9 +12,10 @@ import (
 	"strings"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 type exitError struct {
@@ -45,12 +46,34 @@ var (
 	buildDate = "unknown"
 )
 
-const usage = `Usage: action-firewall demo|serve|eval|bench|replay|version [flags]
+const usage = `Usage: action-firewall demo|serve|bundle check|conformance|migrate|audit verify|policy use-file|secrets rekey-slots|eval|bench|replay|version [flags]
   demo     Run the zero-dependency in-memory trial mode (no Docker/MySQL required, not for production).
-  serve    Run the Action Firewall HTTP daemon backed by MySQL 8.4 (/healthz, /readyz, /mcp, /v1/actions/submit, /api/v1/*).
+  serve    Run the Action Firewall daemon backed by MySQL 8.4 (/healthz, /readyz, /mcp, /v1, /v2, /api/v1). With -role api or
+           -role worker a process only answers requests or only executes actions; both need the same settings.
+           -actions-dir DIR loads the bundles DIR/*/bundle.yaml instead of one -definition and -policy.
+  bundle check DIR
+           Check the bundles of a directory like serve does, but without a database. A variable for a token that is not set
+           is only a note.
+  conformance -bundle DIR -target ID -arguments JSON -this-is-a-test-system
+           Call the running service behind a tool like the gateway does and say what is right and wrong. It really applies the
+           action, so it is for test systems only. Exit code 1 means that something is wrong, 2 that nothing was tested.
+  migrate  Apply the SQL migrations and exit, for a deployment job (-migrations).
+  audit verify
+           Recompute the audit hash chains of all tenants or of one (-tenant, -action), and without -tenant the hourly anchors,
+           which show that events or whole chains are gone. -anchors DIR also compares these with the copy in
+           ACTION_FIREWALL_ANCHOR_DIR. Exit code 1 means that something is broken, 2 that the check could not be completed.
+  policy use-file TOOL -reason TEXT [-by NAME]
+           Let a tool use its policy file again instead of the release that was activated in the console, also if serve does not
+           start because the release does not fit to the deployed files. Running processes follow within seconds.
+  secrets rekey-slots
+           The last step before ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS is removed: make every action that blocks a repeated
+           submission findable with the current secret. It needs the settings of serve, may run next to it and be repeated.
+           Exit code 1 means that some slots could not be converted, 2 that it was not completed.
   eval     Evaluate offline JSONL fixtures (-definition, -policy, -input, -case).
   bench    Measure policy compilation and warm evaluations (-n 10000).
   replay   Compare two policy files on offline JSONL fixtures (-policy, -compare, -output).
+           With -bundle DIR, eval, bench and replay take definition, policy, limits and inspection from the bundle in DIR
+           (needs -input). The fixtures then have the sums of the limits in "usage".
   version  Print Action Firewall build version information.`
 
 func run(args []string, stdin io.Reader, out io.Writer) error {
@@ -67,6 +90,18 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		return runDemo(args[1:], out)
 	case "serve":
 		return runServe(args[1:], out)
+	case "migrate":
+		return runMigrate(args[1:], out)
+	case "audit":
+		return runAudit(args[1:], out)
+	case "policy":
+		return runPolicy(args[1:], out)
+	case "secrets":
+		return runSecrets(args[1:], out)
+	case "bundle":
+		return runBundle(args[1:], out)
+	case "conformance":
+		return runConformance(args[1:], out)
 	}
 	if cmd != "eval" && cmd != "bench" && cmd != "replay" {
 		return errors.New(usage)
@@ -74,6 +109,7 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	defPath := flags.String("definition", "examples/refund-demo/action-definition.yaml", "action definition YAML")
 	policyPath := flags.String("policy", "policies/refund.yaml", "policy YAML file")
+	bundleDir := flags.String("bundle", "", "directory of one action bundle, which replaces -definition and -policy; needs -input")
 	comparePath := flags.String("compare", "", "candidate policy YAML file for replay diff")
 	inputPath := flags.String("input", "examples/refund-demo/cases.jsonl", "offline JSONL fixtures (- for stdin)")
 	outputPath := flags.String("output", "", "write JSON output to file instead of stdout")
@@ -97,24 +133,17 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		return wrapCIErr(errors.New("unexpected arguments or -n outside 1..1000000"))
 	}
 
-	defBytes, err := readBounded(*defPath, 64<<10)
+	load := func() (*policy.Engine, time.Duration, error) { return compileFiles(*defPath, *policyPath) }
+	if given := givenFlags(flags); given["bundle"] {
+		if err := checkBundleFlags(given, *bundleDir); err != nil {
+			return wrapCIErr(err)
+		}
+		load = func() (*policy.Engine, time.Duration, error) { return compileBundle(*bundleDir) }
+	}
+	engine, compileTime, err := load()
 	if err != nil {
 		return wrapCIErr(err)
 	}
-	def, err := envelope.LoadActionDefinition(defBytes, staging.IsKnownCounter)
-	if err != nil {
-		return wrapCIErr(fmt.Errorf("action definition rejected: %w", err))
-	}
-	polBytes, err := readBounded(*policyPath, policy.MaxPolicyBytes)
-	if err != nil {
-		return wrapCIErr(err)
-	}
-	start := time.Now()
-	engine, err := policy.Compile(polBytes, def)
-	if err != nil {
-		return wrapCIErr(fmt.Errorf("policy rejected: %w", err))
-	}
-	compileTime := time.Since(start)
 
 	var candidate *policy.Engine
 	if cmd == "replay" && *comparePath != "" {
@@ -122,7 +151,7 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		candidate, err = policy.Compile(candBytes, def)
+		candidate, err = engine.Draft(candBytes)
 		if err != nil {
 			return fmt.Errorf("candidate policy rejected: %w", err)
 		}
@@ -184,6 +213,58 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 	}
 }
 
+func givenFlags(flags *flag.FlagSet) map[string]bool {
+	given := map[string]bool{}
+	flags.Visit(func(f *flag.Flag) { given[f.Name] = true })
+	return given
+}
+
+func checkBundleFlags(given map[string]bool, dir string) error {
+	switch {
+	case strings.TrimSpace(dir) == "":
+		return errors.New("-bundle needs a directory")
+	case given["definition"] || given["policy"]:
+		return errors.New("-definition and -policy cannot be used with -bundle, which has its own files")
+	case !given["input"]:
+		return errors.New("-bundle needs -input: the default cases are for another tool")
+	}
+	return nil
+}
+
+// compileFiles also returns how long the policy took.
+func compileFiles(defPath, policyPath string) (*policy.Engine, time.Duration, error) {
+	defBytes, err := readBounded(defPath, 64<<10)
+	if err != nil {
+		return nil, 0, err
+	}
+	def, err := envelope.LoadActionDefinition(defBytes, staging.IsKnownCounter)
+	if err != nil {
+		return nil, 0, fmt.Errorf("action definition rejected: %w", err)
+	}
+	polBytes, err := readBounded(policyPath, policy.MaxPolicyBytes)
+	if err != nil {
+		return nil, 0, err
+	}
+	start := time.Now()
+	engine, err := policy.Compile(polBytes, def)
+	if err != nil {
+		return nil, 0, fmt.Errorf("policy rejected: %w", err)
+	}
+	return engine, time.Since(start), nil
+}
+
+// compileBundle takes the limits and the inspection from the bundle, too. Nothing is
+// asked, sent or signed, so the variables of its token and its secret do not matter.
+func compileBundle(dir string) (*policy.Engine, time.Duration, error) {
+	b, err := bundle.LoadDir(dir, bundle.Options{Inspectors: inspectors(), CheckSecret: func(string) error { return nil }})
+	if err != nil {
+		return nil, 0, err
+	}
+	start := time.Now()
+	engine, err := b.Engine.Draft(b.PolicyYAML) // once more, to measure only this
+	return engine, time.Since(start), err
+}
+
 func hasCIExitFlag(args []string) bool {
 	for _, a := range args {
 		if a == "-ci-exit-code" || a == "--ci-exit-code" ||
@@ -220,6 +301,10 @@ func readBounded(path string, maxBytes int64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, maxBytes+1))
 }
 
+// benchmarkTarget is what 95% of the evaluations have to stay below. An evaluation that
+// takes longer is slow, but not refused.
+const benchmarkTarget = 50 * time.Millisecond
+
 func benchmark(ctx context.Context, enc *json.Encoder, engine *policy.Engine, compileTime time.Duration,
 	cases []policy.EvaluationInput, n int) error {
 	for _, in := range cases {
@@ -248,11 +333,11 @@ func benchmark(ctx context.Context, enc *json.Encoder, engine *policy.Engine, co
 		"compile_us": compileTime.Microseconds(), "p50_us": percentile(50),
 		"p95_us": percentile(95), "p99_us": percentile(99), "evaluation_errors": overruns,
 		"max_cel_cost": peakCost, "cost_limit": policy.TotalCostLimit,
-		"rule_cost_limit": policy.RuleCostLimit, "budget_ms": policy.Budget.Milliseconds(),
+		"rule_cost_limit": policy.RuleCostLimit, "budget_ms": benchmarkTarget.Milliseconds(),
 	}); err != nil {
 		return err
 	}
-	if overruns > 0 || percentile(95) >= float64(policy.Budget.Microseconds()) {
+	if overruns > 0 || percentile(95) >= float64(benchmarkTarget.Microseconds()) {
 		return errors.New("benchmark exceeded the policy evaluation budget")
 	}
 	return nil

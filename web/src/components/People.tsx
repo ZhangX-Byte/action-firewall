@@ -1,0 +1,188 @@
+import { ChevronDown, UserRound } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { api } from '../api';
+import { useAuth } from '../AuthContext';
+import type { Mark } from '../approvals';
+import { fill } from '../i18n';
+import { usePeople } from '../i18n/people';
+import { useWords } from '../i18n/words';
+import { samePerson } from '../releases';
+import type { ApproverIdentity, IntentSummary, KnownApprovers, Reassignment, RouteView } from '../types';
+import { Section } from './ui';
+
+export function AccountFacts({ who }: { who: ApproverIdentity }) {
+  const { route } = useWords();
+  const A = usePeople().account;
+  const own = who.allowed_routes || [];
+  const routes = own.includes('*') ? A.allRoutes : own.map(route).join(', ') || A.noRoutes;
+  return (
+    <>
+      <p className="text-slate-500">{A.title}</p>
+      <p className="font-semibold text-slate-900 [overflow-wrap:anywhere]">{who.approver_id}</p>
+      {who.policy_admin && <p className="mt-1 inline-block rounded-full bg-sky-100 px-3 py-1 text-xs font-semibold text-sky-900">{A.admin}</p>}
+      <dl className="mt-3 space-y-2">
+        {[[A.tenant, who.tenant_id], [A.routes, routes], [A.by, who.issuer || A.token]].map(([name, value]) => (
+          <div key={name}><dt className="text-slate-500">{name}</dt><dd className="text-slate-900 [overflow-wrap:anywhere]">{value}</dd></div>
+        ))}
+      </dl>
+    </>
+  );
+}
+
+// The box hangs on the nearest positioned parent, so that it also fits on a phone.
+export function Account({ who }: { who: ApproverIdentity }) {
+  const A = usePeople().account;
+  const box = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    const close = (e: Event) => {
+      if (box.current && !box.current.contains(e.target as Node)) box.current.open = false;
+    };
+    document.addEventListener('pointerdown', close);
+    document.addEventListener('focusin', close);
+    return () => {
+      document.removeEventListener('pointerdown', close);
+      document.removeEventListener('focusin', close);
+    };
+  }, []);
+  return (
+    <details
+      ref={box}
+      className="min-w-0"
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || !box.current?.open) return;
+        box.current.open = false;
+        box.current.querySelector('summary')?.focus();
+      }}
+    >
+      <summary title={`${A.title}: ${who.approver_id}`} className="flex min-w-0 cursor-pointer list-none items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-800 hover:bg-slate-100 [&::-webkit-details-marker]:hidden">
+        <UserRound className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+        <span className="max-w-[9rem] truncate sm:max-w-[16rem]">{who.approver_id}</span>
+        <ChevronDown className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+      </summary>
+      <div className="absolute right-0 top-full z-40 mt-1 w-72 max-w-[calc(100vw-2rem)] rounded-xl border border-border bg-white p-4 text-sm shadow-panel">
+        <AccountFacts who={who} />
+      </div>
+    </details>
+  );
+}
+
+// known is undefined while it is loading.
+export function PersonField({ id, known, exclude, value, onChange }: {
+  id: string; known?: KnownApprovers; exclude: (string | undefined)[]; value: string; onChange: (name: string) => void;
+}) {
+  const P = usePeople().picker;
+  const names = (known?.approvers || []).filter((name) => !exclude.some((other) => samePerson(name, other)));
+  if (known && !known.complete) {
+    return (
+      <>
+        <input id={id} list={`${id}-names`} value={value} onChange={(e) => onChange(e.target.value)} placeholder={P.type}
+          aria-describedby={`${id}-hint`} autoComplete="off" autoCapitalize="none" spellCheck={false} maxLength={128} className="input" />
+        <datalist id={`${id}-names`}>{names.map((name) => <option key={name} value={name} />)}</datalist>
+        <p id={`${id}-hint`} className="mt-1 text-slate-500">{P.hint}</p>
+      </>
+    );
+  }
+  if (known && names.length === 0) return <p id={id} className="mt-1.5 text-slate-600">{P.none}</p>;
+  return (
+    <select id={id} disabled={!known} value={value} onChange={(e) => onChange(e.target.value)} className="input">
+      <option value="">{P.choose}</option>
+      {names.map((name) => <option key={name} value={name}>{name}</option>)}
+    </select>
+  );
+}
+
+export function useApprovers(route?: string, wanted = true): KnownApprovers | undefined {
+  const { token } = useAuth();
+  const [known, setKnown] = useState<{ route?: string } & KnownApprovers>();
+  useEffect(() => {
+    if (!wanted) return;
+    let current = true;
+    // Without the list a name can still be typed; the server checks it.
+    api.approvers(token, route).catch(() => ({ approvers: [], complete: false })).then((k) => { if (current) setKnown({ ...k, route }); });
+    return () => { current = false; };
+  }, [token, route, wanted]);
+  return known?.route === route ? known : undefined;
+}
+
+export function HandOver({ intent, routes, disabled, onSend }: {
+  intent: IntentSummary; routes: RouteView[]; disabled: boolean; onSend: (body: { route_id: string; assign_to: string; reason: string }) => void;
+}) {
+  const { meta } = useAuth();
+  const { route: routeWord } = useWords();
+  const H = usePeople().handOver;
+  const [open, setOpen] = useState(false);
+  const [chosen, setChosen] = useState('');
+  const [person, setPerson] = useState('');
+  const [reason, setReason] = useState('');
+  const route = routes.find((r) => r.route_id === chosen) || routes[0];
+  const known = useApprovers(route?.route_id, open);
+  if (!route) return null;
+  // A policy admin may name themselves.
+  const exclude = [intent.actor_id, intent.subject_id, route.assigned_to, ...(meta?.approver.policy_admin ? [] : [meta?.approver.approver_id])];
+  return (
+    <Section title={H.title} onToggle={setOpen}>
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSend({ route_id: route.route_id, assign_to: person.trim(), reason: reason.trim() });
+        }}
+      >
+        <p className="text-slate-600">{H.hint}</p>
+        {routes.length > 1 && (
+          <div>
+            <label className="label" htmlFor="hand-route">{H.route}</label>
+            <select id="hand-route" value={route.route_id} onChange={(e) => { setChosen(e.target.value); setPerson(''); }} className="input">
+              {routes.map((r) => <option key={r.route_id} value={r.route_id}>{routeWord(r.route_id)}</option>)}
+            </select>
+          </div>
+        )}
+        <div>
+          <label className="label" htmlFor="hand-person">{H.person}</label>
+          <PersonField id="hand-person" known={known} exclude={exclude} value={person} onChange={setPerson} />
+        </div>
+        <div>
+          <label className="label" htmlFor="hand-reason">{H.reason}</label>
+          <input id="hand-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={H.reasonPlaceholder} maxLength={512} className="input" />
+        </div>
+        <button type="submit" disabled={disabled || !person.trim() || !reason.trim()} className="btn-primary">{H.button}</button>
+      </form>
+    </Section>
+  );
+}
+
+const MARK: Record<Mark['kind'], string> = {
+  overdue: 'bg-rose-50 text-rose-800 ring-rose-200', toMe: 'bg-sky-50 text-sky-900 ring-sky-200',
+  to: 'bg-slate-100 text-slate-700 ring-slate-200', for: 'bg-sky-50 text-sky-900 ring-sky-200',
+};
+
+export function Marks({ marks }: { marks: Mark[] }) {
+  const I = usePeople().inbox;
+  if (!marks.length) return null;
+  return (
+    <span className="mt-2 flex flex-wrap gap-1.5">
+      {marks.map((m, i) => (
+        <span key={i} className={`max-w-full truncate rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ring-inset ${MARK[m.kind]}`}>
+          {m.kind === 'overdue' ? I.overdue : m.kind === 'toMe' ? I.handedToYou : fill(m.kind === 'to' ? I.handedTo : I.forPerson, { person: m.person })}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+// Who a route waits for or who has approved it, and how it came to this person.
+export function RouteState({ route, handed }: { route: RouteView; handed?: Reassignment }) {
+  const { ui } = useWords();
+  const I = usePeople().inbox;
+  const person = route.granted_on_behalf_of ? fill(I.grantedFor, { person: route.granted_by || '', other: route.granted_on_behalf_of }) : route.granted_by || '';
+  return (
+    <span className={`min-w-0 text-right ${route.status === 'granted' ? 'text-emerald-800' : 'text-slate-500'}`}>
+      {route.status === 'granted' ? fill(ui.approvedBy, { person }) : route.assigned_to ? fill(I.waitsForPerson, { person: route.assigned_to }) : ui.waitsFor}
+      {handed && (
+        <span className="mt-0.5 block text-xs text-slate-500">
+          {fill(I.history, { by: handed.assigned_by, to: handed.assigned_to })}{handed.reason && ` · ${fill(I.reason, { reason: handed.reason })}`}
+        </span>
+      )}
+    </span>
+  );
+}

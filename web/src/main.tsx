@@ -1,8 +1,9 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { setStoredToken } from './api';
 import { isLive, startLive } from './live';
+import { setStoredToken } from './session';
+import { takeAnswer } from './signin';
 import './index.css';
 
 const root = createRoot(document.getElementById('root')!);
@@ -45,4 +46,7 @@ async function openDemo() {
 }
 
 if (isLive) void openDemo();
-else showApp();
+else {
+  takeAnswer();
+  showApp();
+}

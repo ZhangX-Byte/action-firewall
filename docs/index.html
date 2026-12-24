@@ -82,8 +82,8 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <a class="release-pill" href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer">
-            <span class="release-ver">v0.3.1</span><span aria-hidden="true">·</span>
-            <span data-i18n="hero.releaseText">Team Governance &amp; SQL/CI Gates</span>
+            <span class="release-ver">v1.0.0</span><span aria-hidden="true">·</span>
+            <span data-i18n="hero.releaseText">Stable formats, OIDC sign-in &amp; a Go SDK</span>
           </a>
           <h1 data-i18n-html="hero.title"><span>Write permissions and</span> <em>approvals for AI agents</em></h1>
           <p class="hero-sub" data-i18n="hero.desc">Action Firewall sits between AI agents and your APIs. Before an agent updates a database, merges code, or issues a refund, Action Firewall checks the caller’s identity and your business records against your rules.</p>
@@ -403,14 +403,14 @@
         <p class="lead" data-i18n="cap.lead">Use CEL rules to specify which writes can run, who needs to approve them, and which teams get notified. The audit log records each decision.</p>
         <div class="cap-grid">
           <article class="cap-cell">
-            <div class="cap-meta"><svg><use href="#database"/></svg><span>01 / LEXER</span></div>
+            <div class="cap-meta"><svg><use href="#database"/></svg><span>01 / SQL</span></div>
             <h3 data-i18n="cap.c1Title">SQL statement checks</h3>
-            <p data-i18n="cap.c1Desc">The Go lexer accepts up to 16 KiB of SQL. CEL rules use sql_op to identify the operation, sql_has_where to check for a top-level WHERE, and sql_multi_stmt to detect multiple statements.</p>
+            <p data-i18n="cap.c1Desc">A MySQL parser reads every statement before the rules. Second statements, other tables, files and unknown functions are refused, and a rule can allow only statements that name their rows. The browser demo uses a simpler word scanner.</p>
           </article>
           <article class="cap-cell">
             <div class="cap-meta"><svg><use href="#approve"/></svg><span>02 / FOUR-EYES</span></div>
             <h3 data-i18n="cap.c2Title">Peer and multi-team approval</h3>
-            <p data-i18n="cap.c2Desc">Enable disallow_self_approval to prevent authors from approving their own requests. If a policy requires several approval groups, each group must sign off.</p>
+            <p data-i18n="cap.c2Desc">Nobody approves an own action, and several routes can need different people. An approver can hand an action over or let a colleague stand in for up to 14 days, and a reminder goes out when an action waits too long.</p>
           </article>
           <article class="cap-cell">
             <div class="cap-meta"><svg><use href="#bell"/></svg><span>03 / NOTIFY</span></div>
@@ -425,12 +425,12 @@
           <article class="cap-cell">
             <div class="cap-meta"><svg><use href="#lock"/></svg><span>05 / EXECUTION</span></div>
             <h3 data-i18n="cap.c5Title">Duplicate writes and version conflicts</h3>
-            <p data-i18n="cap.c5Desc">MySQL version checks and If-Match catch conflicting writes. Idempotency keys survive restarts. If the result is UNKNOWN, an operator must provide evidence to resolve it.</p>
+            <p data-i18n="cap.c5Desc">While an action holds its slot in MySQL 8.0+ it is never sent a second time, also when processes crash or an answer is lost. Unknown results are asked for at the downstream, or resolved by a person with evidence.</p>
           </article>
           <article class="cap-cell">
             <div class="cap-meta"><svg><use href="#eye"/></svg><span>06 / AUDIT</span></div>
-            <h3 data-i18n="cap.c6Title">Policy replay and audit exports</h3>
-            <p data-i18n="cap.c6Desc">Use --shadow-mode to see decisions without writing data. Compare policy versions against the same requests and export redacted audit records by tenant in JSONL or CSV.</p>
+            <h3 data-i18n="cap.c6Title">Policy releases and provable audit</h3>
+            <p data-i18n="cap.c6Desc">Compare new rules with recent actions, watch them in shadow, let a second person approve them and go back at any time. Hash chains with hourly anchors show whether somebody has changed or shortened the audit log.</p>
           </article>
         </div>
       </div>
@@ -620,7 +620,7 @@ action-firewall demo</code></pre>
             <pre><code>git clone https://github.com/ZhangX-Byte/action-firewall.git
 cd action-firewall
 docker compose up --build</code></pre>
-            <p class="code-foot" data-i18n-html="qs.dockerFoot">Starts MySQL 8.4, auto-applies migrations <code>002</code>–<code>004</code>, and binds the console strictly to <code>127.0.0.1:8080</code>. Stop with <code>docker compose down</code>.</p>
+            <p class="code-foot" data-i18n-html="qs.dockerFoot">Starts MySQL 8.4, auto-applies migrations <code>002</code>–<code>009</code>, and binds the console strictly to <code>127.0.0.1:8080</code>. Stop with <code>docker compose down</code>.</p>
           </div>
 
           <div class="code-tab-panel" id="qs-ci" role="tabpanel" hidden>

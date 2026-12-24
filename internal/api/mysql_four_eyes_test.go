@@ -6,23 +6,23 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"action-firewall/internal/api"
-	"action-firewall/internal/audit"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/api"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 type mysqlFourEyesFacts struct{}
@@ -55,17 +55,10 @@ func (e *mysqlFourEyesExec) Execute(_ context.Context, _ executor.Request) (json
 //     partial approval & another restart, without consuming route 2's token.
 //  4. Teammate 2 succeeds using the exact same route 2 token -> SUCCEEDED (exec once).
 func TestMySQLFourEyesSelfApprovalRestartAndDualRoute(t *testing.T) {
-	if os.Getenv("ACTION_FIREWALL_MYSQL_DSN") == "" {
-		if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
-			t.Fatal("REQUIRE_MYSQL_TESTS=1 but ACTION_FIREWALL_MYSQL_DSN is not set")
-		}
-		t.Skip("ACTION_FIREWALL_MYSQL_DSN is not set; skipping MySQL 8.4 Four-Eyes integration test")
-	}
-
 	ctx := context.Background()
-	db, err := mysql.OpenFromEnv(ctx)
+	db, err := mysql.Open(ctx, mysqltest.Database(t, "../../migrations"))
 	if err != nil {
-		t.Fatalf("connect MySQL 8.4: %v", err)
+		t.Fatalf("connect MySQL: %v", err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -73,19 +66,6 @@ func TestMySQLFourEyesSelfApprovalRestartAndDualRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Register tenant cleanup AFTER db.Close cleanup so LIFO order cleans rows BEFORE closing db.
-	t.Cleanup(func() {
-		for _, q := range []string{
-			"DELETE FROM approval_grants WHERE tenant_id = ?",
-			"DELETE FROM idempotency_slots WHERE tenant_id = ?",
-			"DELETE FROM action_intents WHERE tenant_id = ?",
-		} {
-			if _, err := db.ExecContext(context.Background(), q, tenantID); err != nil {
-				t.Errorf("cleanup %q failed: %v", q, err)
-			}
-		}
-	})
-
 	defYAML := `tool:
   name: prod_change
   version: "1"
@@ -191,7 +171,6 @@ policies:
 			Service:      svc,
 			CallerAuth:   callerAuth,
 			ApproverAuth: approverAuth,
-			AuditPath:    auditPath,
 			StorageMode:  "mysql",
 		})
 		if err != nil {

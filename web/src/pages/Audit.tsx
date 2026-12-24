@@ -1,29 +1,104 @@
-import { ChevronDown, ChevronRight, Download, Search } from 'lucide-react';
-import { Fragment, useCallback, useEffect, useState } from 'react';
+import { ChevronDown, Download, Search } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useDemo } from '../DemoContext';
 import { useAuth } from '../AuthContext';
-import { useI18n } from '../i18n';
-import { CopyHash, formatTime, StatusBadge } from '../components/ui';
-import type { AuditEvent } from '../types';
+import { fill, useI18n } from '../i18n';
+import { usePeople } from '../i18n/people';
+import { money, useWords } from '../i18n/words';
+import { CopyHash, formatTime, Note, PageHead, Section, StatusBadge, useRows } from '../components/ui';
+import { ActionHistory, LiveState, PersonOf, ReconcileNote, ResolutionNote, RunningNote, Timeline } from '../components/ActionRecord';
+import { Art, ToolTile } from '../components/art';
+import { ActionChecks } from '../components/Checks';
+import { movesByItself, nextRefresh } from '../execution';
+import { explainError, explainFailure } from '../i18n/explain';
+import type { AuditEvent, IntentDetailResponse, TimelineResponse } from '../types';
+import { usePolling } from '../usePolling';
+
+// Shown when the search is for exactly one action.
+function SingleAction({ actionId }: { actionId: string }) {
+  const { token } = useAuth();
+  const { t } = useI18n();
+  const { tool, amount, reason } = useWords();
+  const [detail, setDetail] = useState<IntentDetailResponse>();
+
+  const load = useCallback(async () => setDetail(await api.getIntent(token, actionId)), [token, actionId]);
+  useEffect(() => {
+    // An event may exist without an action, for example that of an invalid submission.
+    load().catch(() => setDetail(undefined));
+  }, [load]);
+
+  const intent = detail?.intent;
+  const { status, resume } = usePolling(
+    intent && movesByItself(intent) ? [intent.version, intent.reconcile_count, intent.next_run_at].join('|') : '',
+    (idle) => intent && nextRefresh(intent, Date.now(), idle),
+    load,
+  );
+  if (!detail || !intent) return null;
+  const failure = explainFailure(intent, t);
+  return (
+    <section className="card space-y-3 p-4 text-slate-700">
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+        <ToolTile tool={intent.tool_name} />
+        <h2 className="text-2xl font-extrabold text-slate-900">{tool(intent.tool_name)} {amount(intent.action?.arguments)}</h2>
+        <LiveState state={intent.state} />
+        {intent.failure_reason && <span title={intent.failure_reason}>{reason(intent.failure_reason)}</span>}
+      </div>
+      {failure && <p>{failure}</p>}
+      <ResolutionNote detail={detail} />
+      <RunningNote detail={detail} status={status} onRefresh={resume} />
+      <ReconcileNote detail={detail} status={status} onRefresh={resume} />
+      <ActionChecks detail={detail} />
+      <div className="folds"><ActionHistory detail={detail} /></div>
+    </section>
+  );
+}
+
+// A chain that belongs to no action: that of a delegation, a policy or the anchors.
+function OtherChain({ id, scope }: { id: string; scope?: 'installation' }) {
+  const { token } = useAuth();
+  const [chain, setChain] = useState<TimelineResponse>();
+  useEffect(() => {
+    let current = true;
+    api.auditChain(token, id, scope).then((c) => { if (current) setChain(c); }, () => {});
+    return () => { current = false; };
+  }, [token, id, scope]);
+  return chain ? <Timeline data={chain} /> : null;
+}
 
 export function Audit() {
   const { token, meta } = useAuth();
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
+  const { ui, state, tool: toolWord, reason, day } = useWords();
   const A = t.audit;
+  const people = usePeople();
+  const P = people.audit;
+  const eventWords = t.execution.events as Record<string, string>;
   const { inspected } = useDemo();
   const [searchParams] = useSearchParams();
   const [actionId, setActionId] = useState(searchParams.get('action_id') || '');
+  const admin = !!meta?.approver.policy_admin;
+  const [wide, setWide] = useState(searchParams.get('scope') === 'installation');
+  // Another person without the right may have signed in meanwhile.
+  const scope = wide && admin ? 'installation' as const : undefined;
+  const [error, setError] = useState('');
   const [actorId, setActorId] = useState('');
   const [tool, setTool] = useState('');
   const [decision, setDecision] = useState('');
   const [events, setEvents] = useState<AuditEvent[]>([]);
-  const [total, setTotal] = useState(0);
-  const [expanded, setExpanded] = useState<number | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [total, setTotal] = useState<number>(); // undefined until it is known
+  const [expanded, setExpanded] = useState<AuditEvent>();
+  const [loading, setLoading] = useState(true);
+
+  const [card, rows] = useRows(2.46, 6.9, lang + scope);
+  const [page, setPage] = useState(0);
+  const single = actionId.trim();
+  // The events of one action belong together: they are shown at once.
+  const size = single ? 100 : rows;
 
   const load = useCallback(async () => {
+    if (!size) return;
     setLoading(true);
     try {
       const res = await api.audit(token, {
@@ -31,172 +106,155 @@ export function Audit() {
         actor_id: actorId.trim() || undefined,
         tool: tool.trim() || undefined,
         decision: decision || undefined,
-        limit: 100,
+        scope,
+        limit: size,
+        offset: page * size,
       });
+      setError('');
+      setExpanded(undefined);
       setEvents(res.events || []);
       if (meta?.demo_mode) inspected(res.events || []);
       setTotal(res.total || 0);
+    } catch (e) {
+      // Events of another search or scope would look like the answer.
+      setEvents([]);
+      setTotal(0);
+      setError(explainError(e, t, P.loadErr));
     } finally {
       setLoading(false);
     }
-  }, [token, actionId, actorId, tool, decision, inspected, meta?.demo_mode]);
+  }, [token, actionId, actorId, tool, decision, scope, size, page, inspected, meta?.demo_mode, t, P]);
 
+  useEffect(() => { setPage(0); }, [actionId, actorId, tool, decision, scope, size]);
   useEffect(() => {
     void load();
   }, [load]);
 
+  // Newest first, one group for each day.
+  const days: [string, AuditEvent[]][] = [];
+  for (const ev of events) {
+    const name = day(ev.occurred_at);
+    if (days.at(-1)?.[0] !== name) days.push([name, []]);
+    days.at(-1)![1].push(ev);
+  }
+
+  const pages = Math.ceil((total || 0) / size);
   const filters = {
     action_id: actionId.trim() || undefined,
     actor_id: actorId.trim() || undefined,
     tool: tool.trim() || undefined,
     decision: decision || undefined,
+    scope,
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold tracking-tight text-slate-900">{A.title}</h1>
-          <p className="text-xs text-slate-500">{A.subtitlePrefix}{total}{A.subtitleSuffix}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void api.exportAudit(token, 'jsonl', filters)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-border bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>{A.exportJSONL}</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => void api.exportAudit(token, 'csv', filters)}
-            className="inline-flex items-center gap-1.5 rounded-md bg-slate-900 px-3 py-1.5 text-xs font-medium text-white hover:bg-slate-800"
-          >
-            <Download className="h-3.5 w-3.5" />
-            <span>{A.exportCSV}</span>
-          </button>
-        </div>
-      </div>
+    <div className="space-y-3">
+      <PageHead title={A.title} />
+
+      {error && <Note kind="err">{error}</Note>}
 
       <form
         onSubmit={(e) => {
           e.preventDefault();
           void load();
         }}
-        className="grid grid-cols-1 gap-2 rounded-lg border border-border bg-white p-3 shadow-sm sm:grid-cols-5"
+        className="card flex flex-wrap items-end gap-x-3 gap-y-2 px-4 py-2.5 [&>label]:min-w-[9rem] [&>label]:flex-1"
       >
-        <input
-          value={actionId}
-          onChange={(e) => setActionId(e.target.value)}
-          placeholder="action_id"
-          className="rounded-md border border-border px-2.5 py-1.5 font-mono text-xs focus:border-slate-400 focus:outline-none"
-        />
-        <input
-          value={actorId}
-          onChange={(e) => setActorId(e.target.value)}
-          placeholder="actor_id"
-          className="rounded-md border border-border px-2.5 py-1.5 font-mono text-xs focus:border-slate-400 focus:outline-none"
-        />
-        <input
-          value={tool}
-          onChange={(e) => setTool(e.target.value)}
-          placeholder="tool_name"
-          className="rounded-md border border-border px-2.5 py-1.5 font-mono text-xs focus:border-slate-400 focus:outline-none"
-        />
-        <select
-          value={decision}
-          onChange={(e) => setDecision(e.target.value)}
-          className="rounded-md border border-border bg-white px-2.5 py-1.5 text-xs text-slate-700 focus:border-slate-400 focus:outline-none"
-        >
-          <option value="">{A.allDecisions}</option>
-          <option value="allow">ALLOW</option>
-          <option value="deny">DENY</option>
-          <option value="approve">APPROVE</option>
-          <option value="quarantine">QUARANTINE</option>
-        </select>
-        <button
-          type="submit"
-          className="inline-flex items-center justify-center gap-1.5 rounded-md border border-border bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-100"
-        >
-          <Search className="h-3.5 w-3.5" />
-          <span>{t.common.search}</span>
-        </button>
+        {admin && (
+          <label className="label">{P.scope}
+            <select value={scope || ''} title={scope && P.installationHint} onChange={(e) => { setWide(e.target.value !== ''); setActionId(''); }} className="input font-normal">
+              <option value="">{P.tenant}</option>
+              <option value="installation">{P.installation}</option>
+            </select>
+          </label>
+        )}
+        <label className="label">{ui.filterAction}
+          <input value={actionId} onChange={(e) => setActionId(e.target.value)} className="input font-normal" />
+        </label>
+        <label className="label">{ui.filterPerson}
+          <input value={actorId} onChange={(e) => setActorId(e.target.value)} className="input font-normal" />
+        </label>
+        <label className="label">{ui.filterTool}
+          <input value={tool} onChange={(e) => setTool(e.target.value)} className="input font-normal" />
+        </label>
+        <label className="label">{ui.result}
+          <select value={decision} onChange={(e) => setDecision(e.target.value)} className="input font-normal">
+            <option value="">{A.allDecisions}</option>
+            {['allow', 'deny', 'approve', 'quarantine'].map((d) => <option key={d} value={d}>{state(d)}</option>)}
+          </select>
+        </label>
+        <button type="submit" className="btn-primary"><Search className="h-4 w-4" aria-hidden="true" />{t.common.search}</button>
+        {(['csv', 'jsonl'] as const).map((format) => (
+          <button key={format} type="button" onClick={() => void api.exportAudit(token, format, filters)} className="btn-quiet">
+            <Download className="h-4 w-4" aria-hidden="true" />{format === 'csv' ? A.exportCSV : A.exportJSONL}
+          </button>
+        ))}
       </form>
 
-      <section className="rounded-lg border border-border bg-white shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-border bg-slate-50/70 text-[11px] font-medium uppercase tracking-wider text-slate-500">
-              <tr>
-                <th className="w-8 px-3 py-2.5" />
-                <th className="px-3 py-2.5">{A.colTime}</th>
-                <th className="px-3 py-2.5">{A.colEvent}</th>
-                <th className="px-3 py-2.5">{A.colAction}</th>
-                <th className="px-3 py-2.5">{A.colDecision}</th>
-                <th className="px-3 py-2.5">{A.colState}</th>
-                <th className="px-3 py-2.5">{A.colEventHash}</th>
-                <th className="px-3 py-2.5">{A.colToken}</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-100">
-              {events.length === 0 ? (
-                <tr>
-                  <td colSpan={8} className="px-4 py-10 text-center text-slate-500">
-                    {loading ? A.searching : A.empty}
-                  </td>
-                </tr>
-              ) : (
-                events.map((ev, idx) => {
-                  const open = expanded === idx;
-                  return (
-                    <Fragment key={`${ev.event_hash || idx}-${idx}`}>
-                      <tr
-                        onClick={() => setExpanded(open ? null : idx)}
-                        className="cursor-pointer hover:bg-slate-50"
-                      >
-                        <td className="px-3 py-2.5 text-slate-400">
-                          {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-slate-500 whitespace-nowrap">{formatTime(ev.occurred_at)}</td>
-                        <td className="px-3 py-2.5 font-mono text-slate-800">{ev.event_type}</td>
-                        <td className="px-3 py-2.5">
-                          <div className="font-mono text-slate-700">{ev.tool || '—'}</div>
-                          <div className="font-mono text-[10px] text-slate-400">{ev.action_id.slice(0, 14)}…</div>
-                        </td>
-                        <td className="px-3 py-2.5"><StatusBadge value={ev.decision} /></td>
-                        <td className="px-3 py-2.5"><StatusBadge value={ev.state} /></td>
-                        <td className="px-3 py-2.5"><CopyHash value={ev.event_hash} /></td>
-                        <td className="px-3 py-2.5">
-                          {ev.token_id ? (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
-                              {ev.token_id}
-                            </span>
-                          ) : ev.token_hash ? (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-500">
-                              sha256:{ev.token_hash.slice(0, 8)}
-                            </span>
-                          ) : (
-                            <span className="text-slate-300">—</span>
-                          )}
-                        </td>
-                      </tr>
-                      {open && (
-                        <tr className="bg-slate-50/70">
-                          <td colSpan={8} className="px-4 py-3">
-                            <pre className="overflow-x-auto rounded-md border border-border bg-white p-3 font-mono text-[11px] leading-relaxed text-slate-700">
-                              {JSON.stringify(ev, null, 2)}
-                            </pre>
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
+      {single && events[0]?.action_id === single && (scope || single.includes(':')
+        ? <OtherChain key={single} id={single} scope={scope} />
+        : <SingleAction key={single} actionId={single} />)}
+
+      <section ref={card} className="card overflow-hidden">
+        {events.length === 0 && <div className="px-4 pb-8 pt-3 text-center text-slate-600"><Art name="tray" className="mx-auto h-24 w-24" />{loading ? A.searching : A.empty}</div>}
+        {days.map(([name, list]) => (
+          <section key={name}>
+            <h2 className="border-b border-border bg-slate-50 px-4 py-1 text-xs font-semibold text-slate-600">{name}</h2>
+            {/* The line on the left says that each step follows from the one before it. */}
+            <ol className="relative divide-y divide-slate-100 before:absolute before:bottom-5 before:left-[1.4375rem] before:top-5 before:w-0.5 before:bg-slate-200">
+              {list.map((ev, i) => {
+                const open = expanded === ev;
+                const amount = ev.demo_summary?.amount_minor;
+                return (
+                  <li key={`${ev.event_hash}-${i}`} className={`relative ${open ? 'bg-accent-50' : ''}`}>
+                    <span className={`absolute left-[1.125rem] top-[0.8rem] z-[1] h-3 w-3 rounded-full border-2 bg-white ${open ? 'border-accent-500' : 'border-slate-300'}`} aria-hidden="true" />
+                    <button type="button" aria-expanded={open} title={ev.event_type} onClick={() => setExpanded(open ? undefined : ev)}
+                      className="grid w-full grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-2 pl-11 pr-4 text-left transition-colors hover:bg-slate-50 lg:min-h-[2.4rem] lg:grid-cols-[4.5rem_minmax(0,2.4fr)_minmax(0,1fr)_7.5rem_minmax(0,0.9fr)_1rem] lg:py-1">
+                      <time dateTime={ev.occurred_at} className="min-w-0 truncate tabular-nums text-slate-600">{new Date(ev.occurred_at).toLocaleTimeString(undefined, { hour12: false })}{ev.actor_id && <span className="lg:hidden"> · <PersonOf event={ev} /></span>}</time>
+                      <span className="order-1 col-span-2 min-w-0 lg:order-none lg:col-span-1 lg:truncate">
+                        <span className="font-bold text-slate-900">{eventWords[ev.event_type] || people.events[ev.event_type] || ev.event_type}</span>
+                        {ev.reason_code && <span className="ml-3 text-slate-600">{reason(ev.reason_code)}</span>}
+                      </span>
+                      <span className="order-2 flex min-w-0 items-center gap-2 font-semibold text-slate-900 lg:order-none">
+                        {ev.tool && <ToolTile tool={ev.tool} className="h-7 w-7" />}
+                        <span className="min-w-0 truncate" title={ev.action_id}>{ev.tool ? toolWord(ev.tool) : ev.action_id.includes(':') ? ev.action_id.replace(/^(delegation:.{12}).+/, '$1…') : '—'}{amount !== undefined && ` ${money(amount / 100, 'CNY', lang)}`}</span>
+                      </span>
+                      <span className="order-3 justify-self-end lg:order-none lg:justify-self-start"><StatusBadge value={ev.state || ev.decision} /></span>
+                      <span className="hidden min-w-0 truncate text-slate-700 lg:block">{ev.actor_id ? <PersonOf event={ev} /> : '—'}</span>
+                      <ChevronDown className={`col-start-2 row-start-1 h-4 w-4 justify-self-end text-slate-400 transition-transform lg:col-start-auto lg:row-start-auto ${open ? 'rotate-180' : ''}`} aria-hidden="true" />
+                    </button>
+                    {open && (
+                      <div className="space-y-2.5 pb-3 pl-11 pr-4 pt-1">
+                        <dl className="flex flex-wrap gap-x-8 gap-y-1">
+                          {([
+                            [ui.actionId, <CopyHash value={ev.action_id} length={48} />],
+                            [A.colTime, <span className="px-1">{formatTime(ev.occurred_at)}</span>],
+                            [ui.fingerprint, <CopyHash value={ev.event_hash} length={24} />],
+                          ] as [string, React.ReactNode][]).map(([label, value]) => (
+                            <div key={label} className="flex min-w-0 items-baseline gap-1.5"><dt className="shrink-0 text-slate-600">{label}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{value}</dd></div>
+                          ))}
+                        </dl>
+                        <Section title={ui.technical}>
+                          <pre className="max-h-72 overflow-auto rounded-lg bg-slate-100 p-3 font-mono text-xs text-slate-800">{JSON.stringify(ev, null, 2)}</pre>
+                        </Section>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
+            </ol>
+          </section>
+        ))}
+        {events.length > 0 && (
+          <div className="flex min-h-[3.25rem] flex-wrap items-center justify-between gap-2 border-t border-border px-4 py-2">
+          <span className="text-slate-600">{fill(A.count, { n: total ?? '…' })}</span>
+          {pages > 1 && <nav aria-label={ui.pages} className="flex items-center gap-2">
+            <button type="button" className="btn-quiet" disabled={page === 0 || loading} onClick={() => setPage(page - 1)}>{ui.newer}</button>
+            <span className="px-1 tabular-nums text-slate-600">{page + 1} / {pages}</span>
+            <button type="button" className="btn-quiet" disabled={page + 1 >= pages || loading} onClick={() => setPage(page + 1)}>{ui.older}</button>
+          </nav>}
+          </div>
+        )}
       </section>
     </div>
   );

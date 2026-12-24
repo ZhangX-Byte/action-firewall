@@ -1,25 +1,27 @@
 package firewall_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/notify"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/notify"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
 )
 
 func TestNotifyIntegrationFailFastNonBlockingAndTokenIsolation(t *testing.T) {
@@ -214,10 +216,7 @@ policies:
 	}
 
 	// Audit log must record notification.failed for sub2 without leaking webhook URL or HMAC secret.
-	events, _, err := audit.ReadFileEvents(auditPath, audit.Query{TenantID: "acme", ActionID: sub2.ActionID})
-	if err != nil {
-		t.Fatal(err)
-	}
+	events := auditFile(t, auditPath, sub2.ActionID)
 	foundFailed := false
 	for _, ev := range events {
 		raw, _ := json.Marshal(ev)
@@ -231,4 +230,23 @@ policies:
 	if !foundFailed {
 		t.Fatalf("expected notification.failed audit event for sub2")
 	}
+}
+
+// auditFile reads the events of one action from an audit file, oldest first.
+func auditFile(t *testing.T, path, actionID string) (events []audit.Event) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range bytes.Lines(raw) {
+		var ev audit.Event
+		if err := json.Unmarshal(line, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.ActionID == actionID {
+			events = append(events, ev)
+		}
+	}
+	return events
 }

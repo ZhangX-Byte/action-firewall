@@ -1,0 +1,39 @@
+# Changes to one table. A statement that names its rows runs at once, any other one
+# needs a colleague.
+apiVersion: actionfirewall/v1
+kind: ActionBundle
+definition: definition.yaml
+policy: policy.yaml
+
+access:
+  tenants: ["*"] # name your tenants here; those of the demo backend change
+  callers: [coding-agent]
+
+# The endpoint sees the statement, so that it can ask the database how many rows it
+# would change. It is asked only about statements that "inspect" below accepts.
+facts:
+  protocol: facts/v2
+  endpoint: "http://127.0.0.1:8090/facts"
+  token_env: ACTION_FIREWALL_FACT_TOKEN
+  max_age: 30s
+  send_arguments: [sql]
+
+executor:
+  protocol: exec/v2
+  endpoint: "http://127.0.0.1:8090/execute"
+  query_endpoint: "http://127.0.0.1:8090/query"
+  timeout: 20s
+  verifies_credential: true
+
+# A real parser reads the statement before any rule. What it does not understand, a
+# second statement, another kind of statement, another table, a variable, a file and an
+# unknown function are denied here, and no rule can allow them. Programs without the
+# parser, such as the browser demo, do not load this bundle.
+inspect:
+  kind: sql/mysql
+  argument: sql
+  allow_statements: [UPDATE, DELETE]
+  allow_tables: [orders] # exactly as in the statement: shop.orders would be another name
+
+approval:
+  ttl: 30m

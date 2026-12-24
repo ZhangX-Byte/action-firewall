@@ -2,7 +2,9 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState } f
 import { useLocation } from 'react-router-dom';
 import { api, ApiError } from './api';
 import { useAuth } from './AuthContext';
+import { currentGrants, isFinal, isRunning } from './execution';
 import { useI18n } from './i18n';
+import { explainError } from './i18n/explain';
 import type { AuditEvent, DemoAuditSummary, DemoRun, IntentDetailResponse, Ledger, UntrustedAction } from './types';
 
 interface Guide {
@@ -19,7 +21,6 @@ function useDemoSession() {
   const workspace = meta?.demo_workspace || 'tenant_engineering';
   const { pathname } = useLocation();
   const [guide, setGuide] = useState(emptyGuide);
-  const [collapsed, setCollapsed] = useState(false);
   const [ledger, setLedger] = useState<Ledger>();
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [run, setRun] = useState<DemoRun>();
@@ -35,7 +36,10 @@ function useDemoSession() {
   const response = run?.steps.at(-1)?.response;
   const actionId = response?.action_id;
   const initial = response?.status;
-  const follow = initial === 'PENDING_APPROVAL' || initial === 'QUARANTINED' || initial === 'UNKNOWN';
+  const known = detail && detail.intent.action_id === actionId ? detail.intent.state : undefined;
+  // Read once for the record of the action, and then until it is closed.
+  const follow = !isFinal(known);
+  const running = isRunning(known || initial);
 
   const clear = useCallback(() => {
     setRun(undefined);
@@ -43,7 +47,6 @@ function useDemoSession() {
     setGuide(emptyGuide);
     setLedger(undefined);
     setEvents([]);
-    setCollapsed(false);
     setSelfApprovalBlockedMsg('');
     setError('');
     summaries.current = {};
@@ -105,12 +108,13 @@ function useDemoSession() {
       throw e;
     });
     try {
-      const [state, audit, latest, guided] = await Promise.all([
+      const [current, audit, latest, guided] = await Promise.all([
         api.demoState(token), api.audit(token, { limit: 6 }),
         actionId && follow ? read(actionId) : undefined,
         guide.id && guide.id !== actionId && !guide.approved ? read(guide.id) : undefined,
       ]);
       if (seq !== reading.current) return;
+      let state = current;
       const round = state.tenant_id + '/' + state.round;
       const changed = currentRound.current && currentRound.current !== round;
       currentRound.current = round;
@@ -121,11 +125,15 @@ function useDemoSession() {
         if (latest && latest.intent.action_id === actionId && latest.intent.tenant_id === state.tenant_id) {
           setDetail(latest);
           if (latest.intent.state !== initial && latest.intent.version !== detail?.intent.version) {
-            setRun(prev => prev && { ...prev, after: state });
+            // The ledger above was read at the same time and may be older than the action.
+            state = await api.demoState(token);
+            if (seq !== reading.current) return;
+            const after = state;
+            setRun(prev => prev && { ...prev, after });
           }
         }
         const target = actionId === guide.id ? latest : guided;
-        if (target?.intent.state === 'SUCCEEDED' && target.approval_grants.length > 0) {
+        if (target?.intent.state === 'SUCCEEDED' && currentGrants(target).length > 0) {
           setGuide(prev => prev.id === target.intent.action_id && !prev.approved ? { ...prev, approved: true } : prev);
         }
       }
@@ -147,9 +155,9 @@ function useDemoSession() {
   useEffect(() => {
     if (!enabled || pathname !== '/playground' || active) return;
     void refresh();
-    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, 6000);
+    const timer = window.setInterval(() => { if (!document.hidden) void refresh(); }, running ? 1500 : 6000);
     return () => { reading.current++; window.clearInterval(timer); };
-  }, [enabled, pathname, active, refresh]);
+  }, [enabled, pathname, active, running, refresh]);
 
   const perform = async (id: string, fn: () => Promise<void>) => {
     if (!enabled || writing.current || loading) return;
@@ -160,7 +168,7 @@ function useDemoSession() {
     try {
       await fn();
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : t.playground.inspector.requestInterrupted);
+      setError(e instanceof ApiError ? explainError(e, t, e.message) : t.playground.inspector.requestInterrupted);
     } finally {
       writing.current = false;
       setActive('');
@@ -171,7 +179,8 @@ function useDemoSession() {
     setSelfApprovalBlockedMsg('');
     const result = await api.demoTrigger(token, scenario);
     const step = result.steps.at(-1)!;
-    const duplicate = result.steps.some(item => item.response.reason_code === 'DUPLICATE_ACTION' || item.response.reason_code === 'DUPLICATE_REFUND' || item.response.reason_code === 'ALREADY_REFUNDED' || item.response.reason_code === 'DUPLICATE_MERGE_ACTION');
+    // A replay already names the original action.
+    const duplicate = !step.response.replayed && result.steps.some(item => item.response.reason_code === 'DUPLICATE_ACTION' || item.response.reason_code === 'DUPLICATE_REFUND' || item.response.reason_code === 'ALREADY_REFUNDED' || item.response.reason_code === 'DUPLICATE_MERGE_ACTION');
     const pendingActionId = duplicate && step.method === 'POST' ? await findPendingApproval(step.request, step.response.actor_id) : undefined;
     const round = result.before.tenant_id + '/' + result.before.round;
     if (currentRound.current && currentRound.current !== round) clear();
@@ -194,7 +203,7 @@ function useDemoSession() {
 
   const allowedRoutes = meta?.approver.allowed_routes || [];
   const canRoute = (r: string) => allowedRoutes.includes('*') || allowedRoutes.includes(r);
-  const grantedSet = new Set((detail?.approval_grants || []).map(g => g.route_id));
+  const grantedSet = new Set(currentGrants(detail).map(g => g.route_id));
   const pendingRoutes = (detail?.intent.required_routes || []).filter(r => !grantedSet.has(r));
   const eligiblePendingRoutes = pendingRoutes.filter(canRoute);
 
@@ -212,16 +221,17 @@ function useDemoSession() {
     : t.playground.inspector.approveAsFinance;
 
   const approve = () => perform('approve', async () => {
-    if (!canQuickApprove || !actionId) return;
+    if (!canQuickApprove || !detail) return;
+    const shown = detail.intent;
     setSelfApprovalBlockedMsg('');
     if (isEngineering) {
       const routesToApprove = approverId === 'user_alice' ? [eligiblePendingRoutes[0]] : eligiblePendingRoutes;
       try {
         for (const rt of routesToApprove) {
-          await api.approve(token, actionId, { route_id: rt, comment: `Approved via Playground as ${approverId}` });
+          await api.approve(token, shown, { route_id: rt, comment: `Approved via Playground as ${approverId}` });
         }
         const [latest, state, audit] = await Promise.all([
-          api.getIntent(token, actionId),
+          api.getIntent(token, shown.action_id),
           api.demoState(token),
           api.audit(token, { limit: 6 }),
         ]);
@@ -243,7 +253,7 @@ function useDemoSession() {
       }
       return;
     }
-    await api.approve(token, actionId, { route_id: 'finance' });
+    await api.approve(token, shown, { route_id: 'finance' });
   });
 
   const inspected = useCallback((audit?: AuditEvent[]) => {
@@ -252,7 +262,7 @@ function useDemoSession() {
   }, []);
 
   return {
-    run, detail, ledger, events, guide, collapsed, setCollapsed, trigger, reset, refresh,
+    run, detail, ledger, events, guide, trigger, reset, refresh,
     canQuickApprove, quickApproveLabel, approve, selfApprovalBlockedMsg, setSelfApprovalBlockedMsg,
     inspected, error, active, busy: !!active || loading,
   };

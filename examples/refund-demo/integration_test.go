@@ -17,17 +17,19 @@ import (
 	"testing"
 	"time"
 
-	refunddemo "action-firewall/examples/refund-demo"
-	"action-firewall/internal/audit"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	afmcp "action-firewall/internal/mcp"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
+	refunddemo "github.com/ZhangX-Byte/action-firewall/examples/refund-demo"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	afmcp "github.com/ZhangX-Byte/action-firewall/internal/mcp"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 	sdkmcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -50,16 +52,10 @@ type demoHarness struct {
 
 func newDemoHarness(t *testing.T) *demoHarness {
 	t.Helper()
-	if os.Getenv("ACTION_FIREWALL_MYSQL_DSN") == "" {
-		if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
-			t.Fatal("REQUIRE_MYSQL_TESTS=1 but ACTION_FIREWALL_MYSQL_DSN is not set")
-		}
-		t.Skip("ACTION_FIREWALL_MYSQL_DSN is not set; skipping MySQL 8.4 integration suite")
-	}
 	ctx := context.Background()
-	db, err := mysql.OpenFromEnv(ctx)
+	db, err := mysql.Open(ctx, mysqltest.Database(t, "../../migrations"))
 	if err != nil {
-		t.Fatalf("connect MySQL 8.4: %v", err)
+		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = db.Close() })
 
@@ -84,11 +80,6 @@ func newDemoHarness(t *testing.T) *demoHarness {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM approval_grants WHERE tenant_id = ?", tenantID)
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM idempotency_slots WHERE tenant_id = ?", tenantID)
-		_, _ = db.ExecContext(context.Background(), "DELETE FROM action_intents WHERE tenant_id = ?", tenantID)
-	})
 
 	const factToken = "short-lived-fact-provider-token"
 	idemSecret := []byte("0123456789abcdef0123456789abcdef")
@@ -497,19 +488,13 @@ func TestNineDemoPathsEndToEnd(t *testing.T) {
 		if outs[0].IdempotencyKey == "" || outs[0].IdempotencyKey != outs[1].IdempotencyKey {
 			t.Fatalf("retries produced different idempotency keys: %q vs %q", outs[0].IdempotencyKey, outs[1].IdempotencyKey)
 		}
-		var succeeded, denied int
-		for _, o := range outs {
-			switch o.Status {
-			case string(staging.Succeeded):
-				succeeded++
-			case string(staging.Rejected):
-				if o.Decision == "deny" && o.Reason == "DUPLICATE_REFUND" {
-					denied++
-				}
-			}
+		original, retry := outs[0], outs[1]
+		if original.Replayed {
+			original, retry = retry, original
 		}
-		if succeeded != 1 || denied != 1 {
-			t.Fatalf("expected 1 SUCCEEDED and 1 DUPLICATE_REFUND REJECTED, got %+v and %+v", outs[0], outs[1])
+		// The retry may be answered while the original is still running.
+		if original.Status != string(staging.Succeeded) || original.Replayed || !retry.Replayed || retry.ActionID != original.ActionID {
+			t.Fatalf("expected 1 SUCCEEDED and its replay, got %+v and %+v", outs[0], outs[1])
 		}
 		if delta := h.backend.Calls() - beforeCalls; delta != 1 {
 			t.Fatalf("expected downstream executor to run exactly once, ran %d times", delta)
@@ -607,7 +592,7 @@ func TestNineDemoPathsEndToEnd(t *testing.T) {
 				wins++
 				continue
 			}
-			var ce *mysql.ConflictError
+			var ce *ports.ConflictError
 			if errors.As(r.err, &ce) {
 				switch ce.Current {
 				case staging.Approved, staging.Rechecking, staging.Executing, staging.Succeeded:
@@ -981,8 +966,8 @@ func TestHighRiskBoundariesEndToEnd(t *testing.T) {
 		// Simulate process restart: brand-new Service instance with same MySQL & same secrets.
 		svc2 := buildService()
 		second, err := svc2.Submit(ctx, req)
-		if err != nil || second.Intent.State != staging.Rejected {
-			t.Fatalf("expected second submit after restart to be REJECTED, got sub=%+v err=%v", second, err)
+		if err != nil || !second.Replayed || second.ActionID != first.ActionID || second.Intent.State != staging.Succeeded {
+			t.Fatalf("expected second submit after restart to be a replay, got sub=%+v err=%v", second, err)
 		}
 		if first.IdempotencyKey != second.IdempotencyKey {
 			t.Fatalf("idempotency key drifted across restart: %s vs %s", first.IdempotencyKey, second.IdempotencyKey)

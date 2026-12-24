@@ -1,0 +1,137 @@
+# Alert rules for Prometheus. What to do about each: docs/operations/runbook.md.
+#
+# They expect a scrape job named "action-firewall" that asks /metrics of every process, API and
+# workers (ACTION_FIREWALL_METRICS_ADDR). All processes read the same database, so the rules
+# take the maximum of what comes from there and the sum of what each counts itself.
+groups:
+  - name: action-firewall
+    rules:
+      - alert: ActionFirewallDown
+        expr: up{job="action-firewall"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} of the gateway does not answer"
+          runbook: docs/operations/runbook.md#actionfirewalldown
+      - alert: ActionFirewallMetricsMissing
+        expr: action_firewall_metrics_source_up == 0
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} cannot read {{ $labels.source }} from the database, so other alerts may be blind"
+          runbook: docs/operations/runbook.md#actionfirewallmetricsmissing
+
+      - alert: ActionFirewallNobodyExecutes
+        expr: max(action_firewall_oldest_action_age_seconds{state="APPROVED"}) > 120
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "A permitted action has been waiting for a worker for {{ $value | humanizeDuration }}"
+          runbook: docs/operations/runbook.md#actionfirewallnobodyexecutes
+      - alert: ActionFirewallLeasesExpire
+        expr: sum by (work) (increase(action_firewall_leases_expired_total[30m])) > 3
+        labels: {severity: warning}
+        annotations:
+          summary: "Workers did not finish {{ $value | humanize }} times ({{ $labels.work }})"
+          runbook: docs/operations/runbook.md#actionfirewallleasesexpire
+      - alert: ActionFirewallUnknownResults
+        expr: sum by (tool) (increase(action_firewall_executions_total{outcome="unknown"}[15m])) > 5
+        labels: {severity: critical}
+        annotations:
+          summary: "The service behind {{ $labels.tool }} leaves results open"
+          runbook: docs/operations/runbook.md#actionfirewallunknownresults
+      - alert: ActionFirewallUnknownWaits
+        expr: max(action_firewall_oldest_action_age_seconds{state="UNKNOWN"}) > 3600 or sum(increase(action_firewall_reconciliations_total{result="exhausted"}[1h])) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "Nobody knows whether an action was executed, and the gateway has stopped asking"
+          runbook: docs/operations/runbook.md#actionfirewallunknownwaits
+      - alert: ActionFirewallQuarantineWaits
+        expr: max(action_firewall_oldest_action_age_seconds{state="QUARANTINED"}) > 86400
+        labels: {severity: warning}
+        annotations:
+          summary: "An action has been in quarantine for more than a day"
+          runbook: docs/operations/runbook.md#actionfirewallquarantinewaits
+      - alert: ActionFirewallActionsExpire
+        expr: sum by (tool) (increase(action_firewall_actions_expired_total[1h])) > 10
+        labels: {severity: warning}
+        annotations:
+          summary: "Actions of {{ $labels.tool }} expire before anybody approves or executes them"
+          runbook: docs/operations/runbook.md#actionfirewallactionsexpire
+
+      - alert: ActionFirewallMessagesWait
+        expr: max(action_firewall_outbox_oldest_open_age_seconds) > 1800
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "A message has not been delivered for {{ $value | humanizeDuration }}"
+          runbook: docs/operations/runbook.md#actionfirewallmessageswait
+      - alert: ActionFirewallMessagesDead
+        expr: sum by (kind) (increase(action_firewall_deliveries_total{result="dead"}[1h])) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "The gateway has given up messages of the kind {{ $labels.kind }}"
+          runbook: docs/operations/runbook.md#actionfirewallmessagesdead
+
+      - alert: ActionFirewallTransactionsRepeat
+        expr: sum(rate(action_firewall_transactions_repeated_total[10m])) > 1
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Transactions block each other, {{ $value | humanize }} a second run again"
+          runbook: docs/operations/runbook.md#actionfirewalltransactionsrepeat
+      - alert: ActionFirewallPolicyUnavailable
+        expr: max by (instance, tool) (action_firewall_policy_unavailable) == 1
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} cannot use the active policy of {{ $labels.tool }} and refuses its actions"
+          runbook: docs/operations/runbook.md#actionfirewallpolicyunavailable
+      - alert: ActionFirewallPolicyBehind
+        expr: action_firewall_policy_active_seq != action_firewall_policy_loaded_seq
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} has not loaded the last activation of {{ $labels.tool }}"
+          runbook: docs/operations/runbook.md#actionfirewallpolicybehind
+      - alert: ActionFirewallFilesApart
+        expr: max by (instance, tool) (action_firewall_policy_files_apart) == 1
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} has other files for {{ $labels.tool }} than the workers"
+          runbook: docs/operations/runbook.md#actionfirewallfilesapart
+
+      - alert: ActionFirewallAuditBroken
+        expr: max(action_firewall_audit_breaks) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "The audit log was changed or has lost events"
+          runbook: docs/operations/runbook.md#actionfirewallauditbroken
+      - alert: ActionFirewallAuditNotVerified
+        expr: time() - max(action_firewall_audit_verified_timestamp_seconds) > 172800 or max(action_firewall_audit_verification_complete) == 0
+        for: 12h
+        labels: {severity: warning}
+        annotations:
+          summary: "The audit log was not verified completely for two days"
+          runbook: docs/operations/runbook.md#actionfirewallauditnotverified
+      - alert: ActionFirewallAuditNeverVerified
+        expr: absent(action_firewall_audit_verified_timestamp_seconds)
+        for: 1d
+        labels: {severity: warning}
+        annotations:
+          summary: "No worker has verified the audit log since the monitoring began"
+          runbook: docs/operations/runbook.md#actionfirewallauditneververified
+      - alert: ActionFirewallAnchorsLate
+        expr: time() - max(action_firewall_audit_anchored_until_timestamp_seconds) > 10800 or absent(action_firewall_audit_anchored_until_timestamp_seconds)
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "The audit log has no anchor for the last hours"
+          runbook: docs/operations/runbook.md#actionfirewallanchorslate
+      - alert: ActionFirewallJobsFail
+        expr: sum by (task) (increase(action_firewall_job_failures_total[1h])) > 3
+        labels: {severity: warning}
+        annotations:
+          summary: "The job {{ $labels.task }} of the workers fails again and again"
+          runbook: docs/operations/runbook.md#actionfirewalljobsfail

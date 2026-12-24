@@ -9,11 +9,28 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 )
 
 // FormatPayload renders one redacted informational notification for the
 // channel's target platform without any external dependencies.
 func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, error) {
+	return formatPayload(cfg, msg, msg.OccurredAt)
+}
+
+// formatPayload takes the time for platforms whose signature expires.
+func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, map[string]string, error) {
+	markup := markdownText
+	switch cfg.Type {
+	case "generic":
+		markup = func(s string) string { return s } // JSON, without markup
+	case "slack":
+		markup = slackText
+	}
+	msg = msg.with(markup)
 	title := buildTitle(msg)
 	markdown := buildMarkdownBody(title, msg)
 	headers := map[string]string{}
@@ -39,6 +56,10 @@ func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, e
 			"console_url":              msg.ConsoleURL,
 			"shadow_mode":              msg.ShadowMode,
 			"occurred_at":              msg.OccurredAt.UTC().Format("2006-01-02T15:04:05Z"),
+		}
+		if msg.WaitingSince != nil {
+			payload["reminder"], payload["waiting_since"] = true, msg.WaitingSince
+			payload["expires_at"] = msg.ExpiresAt
 		}
 		body, err := json.Marshal(payload)
 		if err != nil {
@@ -93,7 +114,7 @@ func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, e
 			},
 		}
 		if cfg.Secret != "" {
-			ts := strconv.FormatInt(msg.OccurredAt.UTC().Unix(), 10)
+			ts := strconv.FormatInt(signedAt.Unix(), 10)
 			payload["timestamp"] = ts
 			payload["sign"] = feishuSign(ts, cfg.Secret)
 		}
@@ -104,7 +125,7 @@ func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, e
 		blocks := []any{
 			map[string]any{
 				"type": "header",
-				"text": map[string]any{"type": "plain_text", "text": truncate(title, 150)},
+				"text": map[string]any{"type": "plain_text", "text": truncate(slackPlain.Replace(title), 150)},
 			},
 			map[string]any{
 				"type": "section",
@@ -117,24 +138,23 @@ func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, e
 			},
 		}
 		metaLines := []string{fmt.Sprintf("Action ID: `%s`", msg.ActionID)}
+		if waits := waiting(msg); waits != "" {
+			metaLines = append(metaLines, waits)
+		}
 		if len(msg.MatchedRules) > 0 {
 			metaLines = append(metaLines, fmt.Sprintf("Rules: `%s`", strings.Join(msg.MatchedRules, ", ")))
 		}
 		if len(msg.ApprovalRoutes) > 0 {
 			metaLines = append(metaLines, fmt.Sprintf("Routes: `%s`", strings.Join(msg.ApprovalRoutes, ", ")))
 		}
-		if msg.Summary != "" {
-			metaLines = append(metaLines, fmt.Sprintf("Summary: %s", truncate(msg.Summary, 240)))
-		}
 		if msg.AuditRef != "" {
 			metaLines = append(metaLines, fmt.Sprintf("Audit Ref: `%s`", truncate(msg.AuditRef, 24)))
 		}
-		blocks = append(blocks, map[string]any{
-			"type": "context",
-			"elements": []any{
-				map[string]any{"type": "mrkdwn", "text": strings.Join(metaLines, " · ")},
-			},
-		})
+		meta := []any{map[string]any{"type": "mrkdwn", "text": strings.Join(metaLines, " · ")}}
+		if msg.Summary != "" { // Slack makes mentions of words such as @channel in other texts
+			meta = append(meta, map[string]any{"type": "plain_text", "text": "Summary: " + truncate(slackPlain.Replace(msg.Summary), 240)})
+		}
+		blocks = append(blocks, map[string]any{"type": "context", "elements": meta})
 		if msg.ConsoleURL != "" {
 			blocks = append(blocks, map[string]any{
 				"type": "actions",
@@ -180,10 +200,25 @@ func FormatPayload(cfg ChannelConfig, msg Message) ([]byte, map[string]string, e
 	}
 }
 
+// Callers choose the summary and parts of the other texts. In a chat they must not look like
+// lines, links or mentions of the gateway.
+var (
+	markdownPlain = strings.NewReplacer("`", "'", "[", "［", "]", "］", "<", "＜", ">", "＞")
+	slackMarkup   = strings.NewReplacer("`", "'", "&", "&amp;", "<", "&lt;", ">", "&gt;")
+	slackPlain    = strings.NewReplacer("&amp;", "&", "&lt;", "<", "&gt;", ">")
+)
+
+func markdownText(s string) string { return markdownPlain.Replace(oneLine(s)) }
+func slackText(s string) string    { return slackMarkup.Replace(oneLine(s)) }
+func oneLine(s string) string      { return strings.Join(strings.Fields(redact.Visible(s)), " ") }
+
 func buildTitle(msg Message) string {
 	prefix := ""
 	if msg.ShadowMode {
 		prefix = "[SHADOW MODE] "
+	}
+	if msg.WaitingSince != nil {
+		prefix += "Still waiting · "
 	}
 	return fmt.Sprintf("%sAction Firewall · %s · %s (%s)",
 		prefix, strings.ToUpper(msg.Decision), msg.Tool, msg.ActionID)
@@ -197,6 +232,9 @@ func buildMarkdownBody(title string, msg Message) string {
 	fmt.Fprintf(&b, "- **Reason**: `%s`\n", msg.Reason)
 	fmt.Fprintf(&b, "- **Actor**: `%s`\n", msg.ActorID)
 	fmt.Fprintf(&b, "- **Target**: `%s/%s`\n", msg.TargetType, msg.TargetID)
+	if waits := waiting(msg); waits != "" {
+		fmt.Fprintf(&b, "- **%s**\n", waits)
+	}
 	if len(msg.MatchedRules) > 0 {
 		fmt.Fprintf(&b, "- **Matched Rules**: `%s`\n", strings.Join(msg.MatchedRules, ", "))
 	}
@@ -218,15 +256,31 @@ func buildMarkdownBody(title string, msg Message) string {
 	return b.String()
 }
 
+// waiting is empty unless the message is a reminder.
+func waiting(msg Message) string {
+	if msg.WaitingSince == nil {
+		return ""
+	}
+	text := "Waiting for approval since " + msg.WaitingSince.UTC().Format(time.RFC3339)
+	if msg.ExpiresAt != nil {
+		text += ", expires at " + msg.ExpiresAt.UTC().Format(time.RFC3339)
+	}
+	return text
+}
+
 func feishuSign(timestamp, secret string) string {
 	stringToSign := timestamp + "\n" + secret
 	mac := hmac.New(sha256.New, []byte(stringToSign))
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil))
 }
 
+// truncate cuts at most maxLen bytes, and never inside a character.
 func truncate(s string, maxLen int) string {
 	if len(s) <= maxLen {
 		return s
+	}
+	for maxLen > 0 && !utf8.RuneStart(s[maxLen]) {
+		maxLen--
 	}
 	return s[:maxLen] + "..."
 }

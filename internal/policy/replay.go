@@ -11,8 +11,7 @@ import (
 	"maps"
 	"slices"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
 )
 
 // ReplayFixture is one offline JSONL fixture row.
@@ -95,9 +94,4 @@ func Replay(ctx context.Context, base, cand *Engine, fixtures []ReplayFixture) R
 		report.Results = append(report.Results, entry)
 	}
 	return report
-}
-
-// ValidateDraft compiles candidate YAML against def without mutating live engines.
-func ValidateDraft(yamlBytes []byte, def envelope.ActionDefinition) (*Engine, error) {
-	return Compile(yamlBytes, def)
 }

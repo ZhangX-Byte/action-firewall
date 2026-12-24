@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
 )
 
 type scenarioReport struct {
@@ -25,10 +27,11 @@ type scenarioReport struct {
 		Request      struct{ Target struct{ ID string } }
 		Checked      *checkedFacts
 		Response     struct {
-			Status  string
-			ID      string   `json:"action_id"`
-			Failure string   `json:"failure_reason"`
-			Matches []string `json:"matched_rules"`
+			Status   string
+			ID       string   `json:"action_id"`
+			Failure  string   `json:"failure_reason"`
+			Matches  []string `json:"matched_rules"`
+			Replayed bool
 		}
 	}
 }
@@ -101,7 +104,7 @@ func TestDemoGuidedLedger(t *testing.T) {
 			t.Fatalf("unexpected %s in ledger", word)
 		}
 	}
-	if next := check("allow_refund", 1); next.Steps[0].Response.Status != "REJECTED" || order(next.After, "order_ok") != post {
+	if next := check("allow_refund", 1); !next.Steps[0].Response.Replayed || next.Steps[0].Response.ID != a.Steps[0].Response.ID || order(next.After, "order_ok") != post {
 		t.Fatal("duplicate changed ledger")
 	}
 	if bad := check("spoofed_identity_rejected", 1).Steps[0]; bad.Status != 400 || bad.Checked != nil {
@@ -146,16 +149,10 @@ func TestDemoGuidedLedger(t *testing.T) {
 	}
 }
 
-// Run the same serve + HTTP backend combination as Compose. All writes are
-// scoped to fresh demo tenants, even on a shared MySQL integration database.
+// Run the same serve + HTTP backend combination as Compose. It has a database of its own,
+// since serve refuses one with idempotency slots of other secrets (ADR 0001 section 11).
 func TestDockerDemoRoundIsolation(t *testing.T) {
-	dsn := os.Getenv("ACTION_FIREWALL_MYSQL_DSN")
-	if dsn == "" {
-		if os.Getenv("REQUIRE_MYSQL_TESTS") == "1" {
-			t.Fatal("MySQL required")
-		}
-		t.Skip("no MySQL integration DSN")
-	}
+	dsn := mysqltest.Database(t, "../../migrations")
 	db, err := mysql.Open(t.Context(), dsn)
 	if err != nil {
 		t.Fatal(err)
@@ -171,7 +168,7 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	firstEng := firstTenants[demobackend.WorkspaceEngineering]
 	defer func() {
 		afterTenants := backend.ActiveTenants()
-		for _, table := range []string{"approval_grants", "action_intents", "idempotency_slots"} {
+		for _, table := range []string{"approval_grants", "execution_attempts", "audit_events", "outbox_events", "action_intents", "idempotency_slots"} {
 			if _, err := db.Exec("DELETE FROM "+table+" WHERE tenant_id IN (?, ?, ?, ?)",
 				firstCom, firstEng, afterTenants[demobackend.WorkspaceCommerce], afterTenants[demobackend.WorkspaceEngineering]); err != nil {
 				t.Error(err)
@@ -180,19 +177,19 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	}()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "audit.jsonl")
-	bin := filepath.Join(dir, "firewall")
+	bin := filepath.Join(dir, exeName("firewall"))
 	if out, err := exec.Command("go", "build", "-o", bin, ".").CombinedOutput(); err != nil {
 		t.Fatalf("build: %v %s", err, out)
 	}
 	addr := fmt.Sprintf("127.0.0.1:%d", freePort(t))
 	cmd := exec.Command(bin, "serve", "-addr", addr, "-audit", path, "-definition", "../../examples/refund-demo/action-definition.yaml", "-policy", "../../policies/refund.yaml")
-	cmd.Env = append(os.Environ(), "ACTION_FIREWALL_AUTO_MIGRATE=false", "ACTION_FIREWALL_DEMO_MODE=true", "ACTION_FIREWALL_DEMO_BACKEND_URL="+server.URL,
+	cmd.Env = append(os.Environ(), "ACTION_FIREWALL_MYSQL_DSN="+dsn, "ACTION_FIREWALL_AUTO_MIGRATE=false", "ACTION_FIREWALL_DEMO_MODE=true", "ACTION_FIREWALL_DEMO_BACKEND_URL="+server.URL,
 		"ACTION_FIREWALL_CREDENTIAL_SECRET="+secret, "ACTION_FIREWALL_FACT_TOKEN="+factToken, "ACTION_FIREWALL_FACT_ENDPOINT=", "ACTION_FIREWALL_EXEC_ENDPOINT=",
 		"ACTION_FIREWALL_APPROVAL_SECRET=", "ACTION_FIREWALL_IDEMPOTENCY_SECRET=")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = cmd.Process.Signal(os.Interrupt); _ = cmd.Wait() }()
+	defer stopProcess(cmd)
 	client := http.Client{Timeout: 5 * time.Second}
 	base := "http://" + addr
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
@@ -272,5 +269,28 @@ func TestDockerDemoRoundIsolation(t *testing.T) {
 	}
 	if data, err := os.ReadFile(path); err != nil || !bytes.Contains(data, []byte(id)) {
 		t.Fatal("previous audit lost")
+	}
+}
+
+// The names of a demo round are known, though its tenant is new in every round.
+func TestApproversOfADemoRound(t *testing.T) {
+	static, err := identity.NewStaticApproverTokens(map[string]identity.ApproverIdentity{
+		"token-of-the-finance-lead": {ApproverID: "lead", TenantID: demobackend.WorkspaceCommerce, AllowedRoutes: []string{"finance"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth := roundAuth{approvers: static, demo: &httpDemoHandler{}}
+	const round = "demo_0123456789abcdef01234567_r2_"
+	for _, tenant := range []string{demobackend.WorkspaceCommerce, round + "com"} {
+		known, complete := auth.Approvers(tenant)
+		if !complete || len(known) != 1 || known[0].ApproverID != "lead" || known[0].TenantID != tenant {
+			t.Errorf("%s: %+v, %v", tenant, known, complete)
+		}
+	}
+	for _, tenant := range []string{round + "eng", "acme", "acme_com"} {
+		if known, _ := auth.Approvers(tenant); len(known) != 0 {
+			t.Errorf("%s: %+v", tenant, known)
+		}
 	}
 }

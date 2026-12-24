@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 )
 
 func TestStaticAPIKeysAndTrustedContextInjection(t *testing.T) {

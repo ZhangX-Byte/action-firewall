@@ -9,278 +9,43 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
-	"action-firewall/internal/audit"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/webui"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/webui"
 )
-
-type apiMemStore struct {
-	mu      sync.Mutex
-	intents map[string]staging.Intent
-	slots   map[string]string
-	grants  map[string][]staging.ApprovalGrant
-}
-
-func newAPIMemStore() *apiMemStore {
-	return &apiMemStore{
-		intents: map[string]staging.Intent{},
-		slots:   map[string]string{},
-		grants:  map[string][]staging.ApprovalGrant{},
-	}
-}
-
-func mk(t, a string) string { return t + "\x00" + a }
-
-func (m *apiMemStore) CreateIntent(_ context.Context, in mysql.CreateIntentInput) (staging.Intent, staging.DecisionContext, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	it := in.Intent
-	sk := mk(it.TenantID, it.IdempotencyKey)
-	var dc staging.DecisionContext
-	if hid, ok := m.slots[sk]; ok {
-		if h, ex := m.intents[mk(it.TenantID, hid)]; ex {
-			dc.Holder = &h
-			dc.KeySeen = !staging.ReleasesIdempotencySlot(h.State, h.FailureClass)
-		}
-	}
-	dc.Counters = map[string]int64{}
-	d, err := in.Decide(dc)
-	if err != nil {
-		return staging.Intent{}, dc, err
-	}
-	it.State = d.State
-	it.FailureReason = d.FailureReason
-	it.RequiredRoutes = append([]string(nil), d.RequiredRoutes...)
-	it.ResultPayload = d.ResultPayload
-	it.ExecutorID = d.ExecutorID
-	it.ExecutionAttemptID = d.AttemptID
-	it.CreatedAt, it.UpdatedAt = in.Now, in.Now
-	m.intents[mk(it.TenantID, it.ActionID)] = it
-	if d.ClaimSlot {
-		m.slots[sk] = it.ActionID
-	}
-	return it, dc, nil
-}
-
-func (m *apiMemStore) GetIntent(_ context.Context, tenantID, actionID string) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	it, ok := m.intents[mk(tenantID, actionID)]
-	if !ok {
-		return staging.Intent{}, mysql.ErrNotFound
-	}
-	return it, nil
-}
-
-func (m *apiMemStore) Transition(_ context.Context, in mysql.TransitionInput) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := mk(in.TenantID, in.ActionID)
-	it, ok := m.intents[k]
-	if !ok {
-		return staging.Intent{}, mysql.ErrNotFound
-	}
-	if it.State != in.From || it.Version != in.ExpectedVersion || it.ActionHash != in.ActionHash || it.PolicyVersion != in.PolicyVersion {
-		return it, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
-	}
-	it.State = in.To
-	if in.FailureClass != "" {
-		it.FailureClass = in.FailureClass
-	}
-	if in.FailureReason != "" {
-		it.FailureReason = in.FailureReason
-	}
-	if len(in.Result) > 0 {
-		it.ResultPayload = in.Result
-	}
-	if in.ExecutorID != "" {
-		it.ExecutorID = in.ExecutorID
-	}
-	if in.AttemptID != "" {
-		it.ExecutionAttemptID = in.AttemptID
-	}
-	it.Version++
-	m.intents[k] = it
-	return it, nil
-}
-
-func (m *apiMemStore) Approve(_ context.Context, in mysql.ApproveInput) (mysql.ApproveResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := mk(in.TenantID, in.ActionID)
-	it, ok := m.intents[k]
-	if !ok {
-		return mysql.ApproveResult{}, mysql.ErrNotFound
-	}
-	if it.State != staging.PendingApproval || it.Version != in.ExpectedVersion {
-		return mysql.ApproveResult{Intent: it}, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
-	}
-	g := staging.ApprovalGrant{
-		TenantID: in.TenantID, ActionID: in.ActionID, RouteID: in.RouteID,
-		ActionHash: in.ActionHash, PolicyVersion: in.PolicyVersion, ApprovedBy: in.ApprovedBy,
-		TokenID: in.TokenID, TokenHash: in.TokenHash, ApprovedAt: in.Now, ExpiresAt: in.GrantExpires,
-	}
-	m.grants[k] = append(m.grants[k], g)
-	var have []string
-	for _, item := range m.grants[k] {
-		have = append(have, item.RouteID)
-	}
-	full := true
-	for _, req := range it.RequiredRoutes {
-		if !slices.Contains(have, req) {
-			full = false
-		}
-	}
-	if full {
-		it.State = staging.Approved
-	}
-	it.Version++
-	m.intents[k] = it
-	return mysql.ApproveResult{Intent: it, Grant: g, FullyApproved: full}, nil
-}
-
-func (m *apiMemStore) Reject(_ context.Context, in mysql.RejectInput) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := mk(in.TenantID, in.ActionID)
-	it, ok := m.intents[k]
-	if !ok {
-		return staging.Intent{}, mysql.ErrNotFound
-	}
-	if it.State != staging.PendingApproval || it.Version != in.ExpectedVersion {
-		return it, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
-	}
-	it.State = staging.Rejected
-	it.FailureReason = in.Reason
-	it.Version++
-	m.intents[k] = it
-	return it, nil
-}
-
-func (m *apiMemStore) ReviewQuarantine(_ context.Context, in mysql.ReviewQuarantineInput) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := mk(in.TenantID, in.ActionID)
-	it, ok := m.intents[k]
-	if !ok {
-		return staging.Intent{}, mysql.ErrNotFound
-	}
-	if it.State != staging.Quarantined || it.Version != in.ExpectedVersion || it.ActionHash != in.ActionHash || it.PolicyVersion != in.PolicyVersion {
-		return it, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
-	}
-	it.State = in.To
-	it.QuarantineReviewedBy = in.ReviewedBy
-	it.QuarantineReviewReason = in.Reason
-	t := in.Now
-	it.QuarantineReviewedAt = &t
-	if in.To == staging.Rejected {
-		it.FailureClass = staging.FailureManualReconciled
-		it.FailureReason = "QUARANTINE_REJECTED"
-	}
-	it.Version++
-	m.intents[k] = it
-	return it, nil
-}
-
-func (m *apiMemStore) ResolveUnknown(_ context.Context, in mysql.ResolveUnknownInput) (staging.Intent, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	k := mk(in.TenantID, in.ActionID)
-	it, ok := m.intents[k]
-	if !ok {
-		return staging.Intent{}, mysql.ErrNotFound
-	}
-	if it.State != staging.Unknown || it.Version != in.ExpectedVersion {
-		return it, &mysql.ConflictError{Current: it.State, CurrentVersion: it.Version}
-	}
-	it.State = in.To
-	it.FailureClass = staging.FailureManualReconciled
-	it.FailureReason = in.Reason
-	it.ManualResolvedBy = in.ResolvedBy
-	t := in.Now
-	it.ManualResolvedAt = &t
-	it.ManualResolveEvidenceRef = in.EvidenceRef
-	it.Version++
-	m.intents[k] = it
-	return it, nil
-}
-
-func (m *apiMemStore) ListGrants(_ context.Context, tenantID, actionID string) ([]staging.ApprovalGrant, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	return append([]staging.ApprovalGrant(nil), m.grants[mk(tenantID, actionID)]...), nil
-}
-
-func (m *apiMemStore) ListIntents(_ context.Context, f mysql.ListIntentsFilter) ([]staging.Intent, int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	var out []staging.Intent
-	for _, it := range m.intents {
-		if it.TenantID == f.TenantID && (f.State == "" || it.State == f.State) {
-			out = append(out, it)
-		}
-	}
-	return out, int64(len(out)), nil
-}
-
-func (m *apiMemStore) CountByState(_ context.Context, tenantID string) (map[staging.State]int64, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := map[staging.State]int64{}
-	for _, it := range m.intents {
-		if it.TenantID == tenantID {
-			out[it.State]++
-		}
-	}
-	return out, nil
-}
-
-func (m *apiMemStore) CountIntents(_ context.Context, specs []staging.CounterSpec, _, _, _, _ string, _ time.Time, _ string) (map[string]int64, error) {
-	out := map[string]int64{}
-	for _, s := range specs {
-		out[s.Name] = 0
-	}
-	return out, nil
-}
-
-func (m *apiMemStore) SlotHolder(_ context.Context, tenantID, key, self string) (*staging.Intent, bool, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	id, ok := m.slots[mk(tenantID, key)]
-	if !ok {
-		return nil, false, nil
-	}
-	it := m.intents[mk(tenantID, id)]
-	return &it, it.ActionID != self && !staging.ReleasesIdempotencySlot(it.State, it.FailureClass), nil
-}
 
 type apiStaticFacts struct {
 	mu    sync.Mutex
 	owner string
 	risk  bool
+	at    func() time.Time // of a test that moves the clock
+	err   error
 }
 
 func (f *apiStaticFacts) Fetch(_ context.Context, q facts.Query) (facts.Snapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	now := time.Now()
+	if f.at != nil {
+		now = f.at()
+	}
 	return facts.Snapshot{
 		TenantID: q.TenantID, Target: q.Target,
 		Facts:         map[string]any{"owner_id": f.owner, "high_risk": f.risk},
-		SourceVersion: "v1", ObservedAt: time.Now().UTC(),
-	}, nil
+		SourceVersion: "v1", ObservedAt: now.UTC(),
+	}, f.err
 }
 
 type apiNoopExec struct {
@@ -354,7 +119,7 @@ policies:
 	fp := &apiStaticFacts{owner: "alice"}
 	exec := &apiNoopExec{}
 	svc, err := firewall.New(firewall.Config{
-		Store:             newAPIMemStore(),
+		Store:             memory.New(),
 		Audit:             auditWriter,
 		IdempotencySecret: []byte("0123456789abcdef0123456789abcdef"),
 	})
@@ -397,7 +162,6 @@ policies:
 		Service:      svc,
 		CallerAuth:   callerAuth,
 		ApproverAuth: approverAuth,
-		AuditPath:    auditPath,
 		DemoMode:     false,
 		UI:           uiHandler,
 		Readiness:    func(context.Context) error { return nil },
@@ -503,6 +267,15 @@ policies:
 		"route_id": "security", "token": finTokForMismatch,
 	}); mismatch.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 on mismatched route_id/token, got %d %s", mismatch.Code, mismatch.Body.String())
+	}
+	// A link that is refused, for example because of a secret that is not known here, leaves a trace.
+	if refused := doJSON("POST", "/api/v1/intents/"+pendingResp.ActionID+"/approve", tokFinance, map[string]any{
+		"route_id": "finance", "token": finTokForMismatch + "x",
+	}); refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "invalid_approval_token") {
+		t.Fatalf("expected 400 on a broken token, got %d %s", refused.Code, refused.Body.String())
+	}
+	if log, err := os.ReadFile(auditPath); err != nil || strings.Count(string(log), `"approval.invalid_token"`) != 1 {
+		t.Fatalf("the refused token is not in the audit log: %v\n%s", err, log)
 	}
 	// P1-6: inject synthetic secret markers into downstream result & intent summary and confirm redaction everywhere
 	const syntheticMarker = "sk-synthetic-leak-marker-987654"
@@ -666,7 +439,7 @@ policies:
 	exec := &apiNoopExec{
 		result: json.RawMessage(`{"ok":true,"token_id":"` + realTokenID + `","token_hash":"` + realTokenHash + `","approval_token":"` + signedTok + `","note":"ref ` + realTokenID + ` approval_token=` + synMarker + `","bad_ref":{"token_id":"` + signedTok + `"}}`),
 	}
-	mem := newAPIMemStore()
+	mem := memory.New()
 	svc, err := firewall.New(firewall.Config{
 		Store:             mem,
 		Audit:             auditWriter,
@@ -702,7 +475,6 @@ policies:
 		Service:      svc,
 		CallerAuth:   callerAuth,
 		ApproverAuth: approverAuth,
-		AuditPath:    auditPath,
 		Fixtures:     func(name string) ([]byte, error) { return nil, errors.New("/etc/internal/secret_fixture_" + synMarker) },
 		Readiness: func(context.Context) error {
 			return errors.New("dial tcp 10.0.0.5:3306: secret-db.internal lookup failed")
@@ -979,7 +751,7 @@ policies:
 
 		exec := &countingExec{}
 		svc, err := firewall.New(firewall.Config{
-			Store:             newAPIMemStore(),
+			Store:             memory.New(),
 			Audit:             aw,
 			IdempotencySecret: []byte("0123456789abcdef0123456789abcdef"),
 			ShadowMode:        true,
@@ -996,7 +768,7 @@ policies:
 			t.Fatal(err)
 		}
 		srv, err := New(Options{
-			Service: svc, CallerAuth: callerAuth, ApproverAuth: approverAuth, AuditPath: auditPath,
+			Service: svc, CallerAuth: callerAuth, ApproverAuth: approverAuth,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1078,7 +850,7 @@ policies:
 
 		exec := &countingExec{err: executor.ErrPendingResult}
 		svc, err := firewall.New(firewall.Config{
-			Store:             newAPIMemStore(),
+			Store:             memory.New(),
 			Audit:             aw,
 			IdempotencySecret: []byte("0123456789abcdef0123456789abcdef"),
 		})
@@ -1094,7 +866,7 @@ policies:
 			t.Fatal(err)
 		}
 		srv, err := New(Options{
-			Service: svc, CallerAuth: callerAuth, ApproverAuth: approverAuth, AuditPath: auditPath,
+			Service: svc, CallerAuth: callerAuth, ApproverAuth: approverAuth,
 		})
 		if err != nil {
 			t.Fatal(err)

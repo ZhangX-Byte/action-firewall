@@ -36,6 +36,8 @@ COPY blueprints/ ./blueprints/
 COPY migrations/ ./migrations/
 COPY examples/refund-demo/action-definition.yaml ./examples/refund-demo/action-definition.yaml
 COPY examples/refund-demo/cases.jsonl ./examples/refund-demo/cases.jsonl
+# Bundles to start from. Mount your own directory and name it with --actions-dir.
+COPY examples/actions/ ./examples/actions/
 
 USER app
 EXPOSE 8080

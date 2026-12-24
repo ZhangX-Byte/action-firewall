@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
 )
 
 type RefundReceipt struct {
@@ -98,18 +98,20 @@ func (b *RefundBackend) handleRefund(w http.ResponseWriter, r *http.Request) {
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.attempts[req.AttemptID] {
-		http.Error(w, "one-time execution credential replayed", http.StatusForbidden)
-		return
-	}
-	b.attempts[req.AttemptID] = true
-
+	// A repeated request gets the original receipt. A refusal would be read as
+	// "nothing happened".
 	receiptKey := req.TenantID + "\x00" + req.IdempotencyKey
 	if existing, ok := b.receipts[receiptKey]; ok {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(existing)
 		return
 	}
+	if b.attempts[req.AttemptID] {
+		http.Error(w, "one-time execution credential replayed", http.StatusForbidden)
+		return
+	}
+	b.attempts[req.AttemptID] = true
+
 	if err := b.ledger.Mutate(req.TenantID, req.Target.ID, func(o *Order) error {
 		currentSourceVersion := fmt.Sprintf("orders-api-v%d", o.Version)
 		if ifMatch != currentSourceVersion {

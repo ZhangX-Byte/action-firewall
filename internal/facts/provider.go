@@ -10,18 +10,36 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
+	"runtime/debug"
 	"slices"
 	"time"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 )
 
-// Query is the body of POST /facts. It is deliberately business-neutral.
+const (
+	ProtocolV1 = "facts/v1"
+	// ProtocolV2 also says which action the facts are for, and the answer has to
+	// repeat it (ADR 0001 section 10).
+	ProtocolV2 = "facts/v2"
+)
+
+// Query asks for facts about one target. It is deliberately business-neutral. Its
+// JSON form is the body of POST /facts in facts/v1 and must never change.
 type Query struct {
 	TenantID       string             `json:"tenant_id"`
 	Target         envelope.TargetRef `json:"target"`
 	RequestedFacts []string           `json:"requested_facts"`
 	ActionID       string             `json:"action_id"`
+
+	// The rest is sent only with facts/v2. A service that is asked with facts/v1
+	// finds it empty. Arguments is a JSON object: the firewall gives a provider all
+	// normalized arguments, and a service sees those it was configured to see.
+	ActionHash string           `json:"-"`
+	Tool       envelope.ToolRef `json:"-"`
+	Arguments  json.RawMessage  `json:"-"`
 }
 
 // Snapshot is the validated Fact Provider response.
@@ -36,6 +54,22 @@ type Snapshot struct {
 
 type Provider interface {
 	Fetch(context.Context, Query) (Snapshot, error)
+}
+
+// Fetch asks p and turns a panic into an error, so that a broken provider fails
+// one action and not the process. Callers should use it instead of p.Fetch.
+func Fetch(ctx context.Context, p Provider, q Query) (s Snapshot, err error) {
+	if p == nil {
+		return Snapshot{}, errors.New("fact provider is not configured")
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			slog.Error("action-firewall fact provider panicked", "tenant_id", q.TenantID, "action_id", q.ActionID,
+				"panic", redact.Text(fmt.Sprint(r)), "stack", string(debug.Stack()))
+			s, err = Snapshot{}, errors.New("fact provider panicked")
+		}
+	}()
+	return p.Fetch(ctx, q)
 }
 
 var ErrBinding = errors.New("fact snapshot does not match the query")

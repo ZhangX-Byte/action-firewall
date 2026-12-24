@@ -1,0 +1,36 @@
+# The refund policy without its frequency limit, so that a test can submit hundreds
+# of actions, and with an amount that is always quarantined.
+tool:
+  name: refund_order
+  version: "1"
+policies:
+  - id: owner
+    condition: context.actor.id != facts["owner_id"]
+    decision: deny
+    reason_code: OWNER_MISMATCH
+  - id: completed
+    condition: facts["refunded_amount"] > 0
+    decision: deny
+    reason_code: ALREADY_REFUNDED
+  - id: duplicate
+    condition: idempotency_key_seen
+    decision: deny
+    reason_code: DUPLICATE_REFUND
+  - id: odd-amount
+    condition: action.arguments["amount"] == 66
+    decision: quarantine
+    reason_code: ODD_AMOUNT
+  - id: approval
+    condition: action.arguments["amount"] > 500
+    decision: approve
+    reason_code: AMOUNT_REQUIRES_APPROVAL
+    approval_route: finance
+  - id: high-value
+    condition: action.arguments["amount"] >= 5000
+    decision: approve
+    reason_code: HIGH_VALUE_SECURITY_APPROVAL
+    approval_route: security
+  - id: small
+    condition: action.arguments["amount"] > 0 && action.arguments["amount"] <= 500
+    decision: allow
+    reason_code: SELF_SERVICE_REFUND

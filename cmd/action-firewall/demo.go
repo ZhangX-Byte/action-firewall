@@ -19,20 +19,20 @@ import (
 	"syscall"
 	"time"
 
-	actionfirewall "action-firewall"
-	"action-firewall/internal/api"
-	"action-firewall/internal/audit"
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/notify"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/memory"
-	"action-firewall/internal/webui"
+	actionfirewall "github.com/ZhangX-Byte/action-firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/api"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/notify"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/webui"
 )
 
 func isLoopbackAddr(addr string) bool {
@@ -220,13 +220,13 @@ func buildDemoRuntime(auditPath string) (*demoRuntime, error) {
 	}
 
 	rt, err := assembleDemo("http://"+backendLn.Addr().String(), factToken, credHex, auditMgr, api.Options{
-		UI: uiHandler, AuditPath: resolvedAudit,
+		UI: uiHandler,
 	})
 	if err != nil {
 		cleanup()
 		return nil, err
 	}
-	rt.close = cleanup
+	rt.auditPath, rt.close = resolvedAudit, cleanup
 	return rt, nil
 }
 
@@ -236,7 +236,8 @@ type demoAudit interface {
 }
 
 // assembleDemo wires both the standalone and per-tab browser demos to the
-// same policies, approval pipeline, memory store and reset boundary.
+// same policies, approval pipeline, memory store and reset boundary. The store
+// holds the audit log; auditMgr is an optional copy.
 func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opts api.Options) (*demoRuntime, error) {
 	idemHex, err := randomBytesHex(32)
 	if err != nil {
@@ -278,16 +279,17 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 
 	factEndpoint := backendURL + "/facts"
 	execEndpoint := backendURL + "/execute"
-	if err := registerDemoSQL(svc, factEndpoint, factToken, execEndpoint); err != nil {
+	downstream := executor.HTTPExecutor{Endpoint: execEndpoint}
+	if err := registerDemoSQL(svc, factEndpoint, factToken, downstream); err != nil {
 		return nil, err
 	}
-	if err := registerDemoCIMerge(svc, factEndpoint, factToken, execEndpoint); err != nil {
+	if err := registerDemoCIMerge(svc, factEndpoint, factToken, downstream); err != nil {
 		return nil, err
 	}
 	if err := registerEmbeddedRefund(svc, factEndpoint, factToken, execEndpoint); err != nil {
 		return nil, err
 	}
-	if err := registerDemoSettlement(svc, factEndpoint, factToken, execEndpoint); err != nil {
+	if err := registerDemoSettlement(svc, factEndpoint, factToken, downstream); err != nil {
 		return nil, err
 	}
 
@@ -303,6 +305,9 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		onReset: func() error {
 			memStore.Reset()
 			svc.ResetEvalStats("")
+			if auditMgr == nil {
+				return nil
+			}
 			return auditMgr.Reset()
 		},
 	}
@@ -327,7 +332,6 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 
 	return &demoRuntime{
 		handler:    guardDemo(apiServer.Handler()),
-		auditPath:  opts.AuditPath,
 		apiVersion: apiVer,
 		backendURL: backendURL,
 		factToken:  factToken,
@@ -369,10 +373,7 @@ func runDemo(args []string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", listenAddr, err)
 	}
-	httpSrv := &http.Server{
-		Handler:           rt.handler,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
+	httpSrv := newHTTPServer(rt.handler, rt.svc.ExecutionBudget())
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -398,7 +399,6 @@ func runDemo(args []string, out io.Writer) error {
 	}()
 
 	<-ctx.Done()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutdownCancel()
-	return httpSrv.Shutdown(shutdownCtx)
+	cancel() // a second signal ends the process without waiting
+	return shutdown(httpSrv, rt.svc, nil, rt.svc.ExecutionBudget()+shutdownMargin)
 }

@@ -11,9 +11,9 @@ import (
 	"strings"
 	"sync"
 
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
 )
 
 // Read the current round-scoped tenant from the isolated downstream, never from
@@ -43,6 +43,23 @@ func (a roundAuth) AuthenticateApprover(ctx context.Context, credential string) 
 		b.TenantID, err = a.demo.resolveTenant(ctx, b.TenantID)
 	}
 	return b, err
+}
+
+// Approvers implements identity.Directory: the people of a round are those of its workspace.
+func (a roundAuth) Approvers(tenant string) ([]identity.ApproverIdentity, bool) {
+	directory, ok := a.approvers.(identity.Directory)
+	if !ok {
+		return nil, false
+	}
+	of := tenant
+	if roundTenant.MatchString(tenant) {
+		of = a.demo.WorkspaceForTenant(tenant)
+	}
+	known, complete := directory.Approvers(of)
+	for i := range known {
+		known[i].TenantID = tenant
+	}
+	return known, complete
 }
 
 func (d *httpDemoHandler) readBackend(ctx context.Context, path string, out any) error {
@@ -146,7 +163,7 @@ func (f demoFacts) Fetch(ctx context.Context, q facts.Query) (facts.Snapshot, er
 		c.Hash = snap.SnapshotHash
 		c.Values = make(map[string]any)
 		for _, key := range []string{
-			"owner_id", "return_received", "currency", "paid_amount", "refunded_amount",
+			"owner_id", "return_received", "currency", "paid_amount", "refunded_amount", "amount_refundable",
 			"legacy_available_minor", "new_available_minor", "in_monthly_payee_list", "account_frozen",
 			"environment", "database_write_allowed", "row_estimate_available", "estimated_rows",
 			"ci_passed", "security_scan_passed", "touches_sensitive_path", "ai_authored", "changed_lines", "recent_merges_1h",

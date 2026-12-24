@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestAuditStoresTokenFingerprintAndVerifiableEventHash(t *testing.T) {
@@ -76,5 +77,22 @@ func TestDomainSeparatedTokenHashAndSensitiveDetailsRejection(t *testing.T) {
 	}
 	if strings.Contains(out.String(), "leaked-value") {
 		t.Fatal("sensitive value was written to audit output")
+	}
+}
+
+// The JSONL mirror is read by tools of v0.3: its lines must not change.
+func TestJSONLFormatIsUnchanged(t *testing.T) {
+	var out bytes.Buffer
+	if err := New(&out).Append(Event{
+		EventID: "evt_1", EventType: "action.executed", TenantID: "tenant_a", ActionID: "act_1", ActorID: "user_1",
+		OccurredAt: time.Date(2026, 1, 2, 3, 4, 5, 123456789, time.UTC), MatchedRules: []string{"b", "a"},
+		Details: map[string]any{"z": 1, "a": "<b>"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const want = `{"event_id":"evt_1","occurred_at":"2026-01-02T03:04:05.123456789Z","event_type":"action.executed","tenant_id":"tenant_a",` +
+		`"action_id":"act_1","actor_id":"user_1","matched_rules":["b","a"],"details":{"a":"\u003cb\u003e","z":1},"event_hash":"25b720f403a03b61c2de7320f11cc865ce1431fe9c15aa5ff5f6eeb3d3737672"}` + "\n"
+	if out.String() != want {
+		t.Fatalf("line = %s\nwant %s", out.String(), want)
 	}
 }

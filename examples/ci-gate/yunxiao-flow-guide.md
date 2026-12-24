@@ -32,7 +32,7 @@ FROM alpine:3.21
 RUN apk add --no-cache ca-certificates curl git jq
 
 # Copy the pre-verified static Linux binary from the release archive:
-# action-firewall_v0.3.1_linux_amd64.tar.gz (verify sha256sum against checksums.txt first)
+# action-firewall_v1.0.0_linux_amd64.tar.gz (verify sha256sum against checksums.txt first)
 COPY action-firewall /usr/local/bin/action-firewall
 RUN chmod +x /usr/local/bin/action-firewall
 ```
@@ -42,11 +42,11 @@ ACR_REGISTRY="registry-vpc.cn-hangzhou.aliyuncs.com"
 ACR_NAMESPACE="your-namespace"
 
 docker build -f Dockerfile.ci-runner \
-  -t "${ACR_REGISTRY}/${ACR_NAMESPACE}/action-firewall-ci:v0.3.1" .
-docker push "${ACR_REGISTRY}/${ACR_NAMESPACE}/action-firewall-ci:v0.3.1"
+  -t "${ACR_REGISTRY}/${ACR_NAMESPACE}/action-firewall-ci:v1.0.0" .
+docker push "${ACR_REGISTRY}/${ACR_NAMESPACE}/action-firewall-ci:v1.0.0"
 ```
 
-In your Yunxiao Flow job configuration, select **自定义镜像 (Custom Image)** and point to your ACR image (`registry-vpc.<region>.aliyuncs.com/<your-namespace>/action-firewall-ci:v0.3.1`). All pipeline executions now run with **zero external internet dependency**.
+In your Yunxiao Flow job configuration, select **自定义镜像 (Custom Image)** and point to your ACR image (`registry-vpc.<region>.aliyuncs.com/<your-namespace>/action-firewall-ci:v1.0.0`). All pipeline executions now run with **zero external internet dependency**.
 
 ---
 

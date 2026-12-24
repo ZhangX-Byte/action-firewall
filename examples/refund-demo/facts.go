@@ -11,7 +11,7 @@ import (
 	"sync"
 	"time"
 
-	"action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
 )
 
 type Order struct {

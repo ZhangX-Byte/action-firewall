@@ -9,13 +9,16 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/redact"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/redact"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -83,6 +86,7 @@ type ToolOutput struct {
 	ShadowMode      bool           `json:"shadow_mode"`
 	Executed        bool           `json:"executed"`
 	ExecutionResult map[string]any `json:"execution_result,omitempty"`
+	Replayed        bool           `json:"replayed"`
 }
 
 // NewServer constructs an MCP server that exposes every action registered on
@@ -109,14 +113,12 @@ func NewServer(opts Options) (*mcp.Server, error) {
 	}
 	version := opts.Version
 	if version == "" {
-		version = "0.1.0"
+		version = "dev"
 	}
 	server := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, nil)
-	for _, def := range defs {
-		registerTool(server, opts.Service, def, func(ctx context.Context, req *mcp.CallToolRequest) (identity.Binding, error) {
-			return resolveBinding(ctx, req, opts)
-		})
-	}
+	registerTools(server, opts.Service, defs, func(ctx context.Context, extra *mcp.RequestExtra) (identity.Binding, error) {
+		return resolveBinding(ctx, extra, opts)
+	})
 	return server, nil
 }
 
@@ -142,7 +144,7 @@ func NewStreamableHTTPHandler(opts HTTPOptions) (http.Handler, error) {
 	}
 	version := opts.Version
 	if version == "" {
-		version = "0.1.0"
+		version = "dev"
 	}
 	var streamOpts mcp.StreamableHTTPOptions
 	if opts.Streamable != nil {
@@ -168,21 +170,19 @@ func NewStreamableHTTPHandler(opts HTTPOptions) (http.Handler, error) {
 			return nil
 		}
 		server := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, nil)
-		for _, def := range defs {
-			registerTool(server, opts.Service, def, func(ctx context.Context, _ *mcp.CallToolRequest) (identity.Binding, error) {
-				// Enforce request-scoped identity; reject any cross-principal
-				// session reuse in stateful HTTP mode and never consult a
-				// default binding.
-				if current, ok := requestIdentityFromContext(ctx); ok {
-					cb := current.Binding()
-					if cb.TenantID != pinned.TenantID || cb.Actor.ID != pinned.Actor.ID || cb.Actor.Type != pinned.Actor.Type {
-						return identity.Binding{}, identity.ErrUnauthenticated
-					}
-					return cb, nil
+		registerTools(server, opts.Service, defs, func(ctx context.Context, _ *mcp.RequestExtra) (identity.Binding, error) {
+			// Enforce request-scoped identity; reject any cross-principal
+			// session reuse in stateful HTTP mode and never consult a
+			// default binding.
+			if current, ok := requestIdentityFromContext(ctx); ok {
+				cb := current.Binding()
+				if cb.TenantID != pinned.TenantID || cb.Actor.ID != pinned.Actor.ID || cb.Actor.Type != pinned.Actor.Type {
+					return identity.Binding{}, identity.ErrUnauthenticated
 				}
-				return pinned.Clone(), nil
-			})
-		}
+				return cb, nil
+			}
+			return pinned.Clone(), nil
+		})
 		return server
 	}
 
@@ -219,8 +219,82 @@ func authenticateHTTPRequest(r *http.Request, auth identity.Authenticator) (iden
 	return b.Clone(), nil
 }
 
-func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.ActionDefinition,
-	bind func(context.Context, *mcp.CallToolRequest) (identity.Binding, error)) {
+type binder func(context.Context, *mcp.RequestExtra) (identity.Binding, error)
+
+func registerTools(server *mcp.Server, svc *firewall.Service, defs []envelope.ActionDefinition, bind binder) {
+	for _, def := range defs {
+		registerTool(server, svc, def, bind)
+	}
+	registerStatusTool(server, svc, bind)
+	server.AddReceivingMiddleware(restrictTools(svc, bind))
+}
+
+// restrictTools shows each caller the tools they may use (ADR 0001 section 10). A
+// tool of somebody else gets the answer of the SDK for one that does not exist. The
+// status tool is for everybody. Without an identity only tools without an access list
+// are visible, and calling them fails as unauthorized.
+func restrictTools(svc *firewall.Service, bind binder) mcp.Middleware {
+	return func(next mcp.MethodHandler) mcp.MethodHandler {
+		return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+			caller := func() identity.Binding {
+				binding, err := bind(ctx, req.GetExtra())
+				if err != nil {
+					return identity.Binding{}
+				}
+				if binding.TraceID == "" {
+					binding.TraceID = firewall.NewTraceID()
+				}
+				return binding
+			}
+			if call, ok := req.(*mcp.CallToolRequest); ok && call.Params != nil && call.Params.Name != firewall.StatusToolName {
+				if _, err := svc.Authorize(ctx, caller(), call.Params.Name, ""); err != nil {
+					return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: fmt.Sprintf("unknown tool %q", call.Params.Name)}
+				}
+			}
+			result, err := next(ctx, method, req)
+			if list, ok := result.(*mcp.ListToolsResult); ok && err == nil {
+				usable := map[string]bool{firewall.StatusToolName: true}
+				for _, def := range svc.DefinitionsFor(caller()) {
+					usable[def.Tool.Name] = true
+				}
+				list.Tools = slices.DeleteFunc(slices.Clone(list.Tools), func(t *mcp.Tool) bool { return !usable[t.Name] })
+			}
+			return result, err
+		}
+	}
+}
+
+type statusInput struct {
+	ActionID string `json:"action_id" jsonschema:"the action_id that the submission returned"`
+}
+
+// registerStatusTool lets an agent follow an action that was still running or
+// waiting for approval when it was submitted. It sees what GET /v2/actions/{id}
+// shows.
+func registerStatusTool(server *mcp.Server, svc *firewall.Service, bind binder) {
+	mcp.AddTool(server, &mcp.Tool{
+		Name: firewall.StatusToolName,
+		Description: "Returns the current state of an action you submitted earlier. Use it instead of submitting the action again. " +
+			"The state is final when terminal is true.",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}, func(ctx context.Context, req *mcp.CallToolRequest, in statusInput) (*mcp.CallToolResult, firewall.ActionStatus, error) {
+		none := firewall.ActionStatus{}
+		binding, err := bind(ctx, req.Extra)
+		if err != nil {
+			return nil, none, toolError(map[string]string{"error": "unauthorized"})
+		}
+		sub, err := svc.Status(ctx, binding, in.ActionID)
+		if errors.Is(err, ports.ErrNotFound) {
+			return nil, none, toolError(map[string]string{"error": "not_found"})
+		}
+		if err != nil {
+			return nil, none, submitError(firewall.StatusToolName, firewall.NewTraceID(), err)
+		}
+		return nil, sub.Status(), nil
+	})
+}
+
+func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.ActionDefinition, bind binder) {
 	desc := def.Description
 	if desc == "" {
 		desc = fmt.Sprintf("Policy-controlled execution of %s (%s)", def.Tool.Name, def.TargetType)
@@ -230,9 +304,12 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 		Description: desc,
 		InputSchema: buildInputSchema(def),
 	}, func(ctx context.Context, req *mcp.CallToolRequest, in ToolInput) (*mcp.CallToolResult, ToolOutput, error) {
-		binding, err := bind(ctx, req)
+		binding, err := bind(ctx, req.Extra)
 		if err != nil {
-			return nil, ToolOutput{}, errors.New("unauthenticated request")
+			return nil, ToolOutput{}, toolError(map[string]string{"error": "unauthorized"})
+		}
+		if binding.TraceID == "" {
+			binding.TraceID = firewall.NewTraceID()
 		}
 		sub, err := svc.Submit(ctx, firewall.SubmitRequest{
 			Binding: binding,
@@ -245,7 +322,7 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 			},
 		})
 		if err != nil {
-			return nil, ToolOutput{}, safeMCPError(err)
+			return nil, ToolOutput{}, submitError(def.Tool.Name, binding.TraceID, err)
 		}
 		out := ToolOutput{
 			Status:         string(sub.Intent.State),
@@ -257,6 +334,7 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 			Message:        sub.Message,
 			ShadowMode:     sub.ShadowMode,
 			Executed:       sub.Executed,
+			Replayed:       sub.Replayed,
 		}
 		if sub.Intent.State == staging.PendingApproval {
 			out.ExpiresAt = sub.Intent.ExpiresAt.UTC().Format(time.RFC3339)
@@ -268,25 +346,33 @@ func registerTool(server *mcp.Server, svc *firewall.Service, def envelope.Action
 	})
 }
 
-func safeMCPError(err error) error {
-	switch {
-	case errors.Is(err, identity.ErrUnauthenticated):
-		return errors.New("unauthenticated request")
-	case errors.Is(err, firewall.ErrUnknownTool):
-		return errors.New("tool is not registered")
-	default:
-		return errors.New("action submission failed")
+// submitError answers with the codes of the REST endpoint. The cause of an
+// internal failure is only logged.
+func submitError(tool, traceID string, err error) error {
+	kind, code := firewall.ClassifySubmitError(err)
+	body := map[string]string{"error": code}
+	if kind == firewall.ErrorInternal {
+		firewall.LogInternalError("mcp "+tool, traceID, err)
+		body["trace_id"] = traceID
 	}
+	return toolError(body)
 }
 
-func resolveBinding(ctx context.Context, req *mcp.CallToolRequest, opts Options) (identity.Binding, error) {
+// toolError carries a JSON body as text: the SDK turns a handler error into a
+// tool result with isError set and the error text as its content.
+func toolError(body map[string]string) error {
+	text, _ := json.Marshal(body)
+	return errors.New(string(text))
+}
+
+func resolveBinding(ctx context.Context, extra *mcp.RequestExtra, opts Options) (identity.Binding, error) {
 	if b, ok := identity.FromContext(ctx); ok {
 		return b, b.Validate()
 	}
-	if opts.Authenticator != nil && req != nil && req.Extra != nil && req.Extra.Header != nil {
-		cred := req.Extra.Header.Get("Authorization")
+	if opts.Authenticator != nil && extra != nil && extra.Header != nil {
+		cred := extra.Header.Get("Authorization")
 		if cred == "" {
-			cred = req.Extra.Header.Get("X-API-Key")
+			cred = extra.Header.Get("X-API-Key")
 		}
 		if cred != "" {
 			return opts.Authenticator.Authenticate(ctx, cred)

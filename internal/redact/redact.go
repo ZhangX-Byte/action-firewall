@@ -4,6 +4,7 @@
 package redact
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"strings"
@@ -139,13 +140,16 @@ func Value(v any) any {
 }
 
 // JSON scrubs raw JSON bytes, returning valid redacted JSON. Non-JSON payloads
-// are replaced with a redacted string object.
+// are replaced with a redacted string object. Numbers keep every digit: a reviewer
+// must see exactly the amount that will be executed.
 func JSON(raw json.RawMessage) json.RawMessage {
 	if len(raw) == 0 {
 		return nil
 	}
 	var decoded any
-	if err := json.Unmarshal(raw, &decoded); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if !json.Valid(raw) || dec.Decode(&decoded) != nil {
 		b, _ := json.Marshal(Text(string(raw)))
 		return b
 	}

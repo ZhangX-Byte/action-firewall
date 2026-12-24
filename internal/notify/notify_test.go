@@ -1,6 +1,8 @@
 package notify
 
 import (
+	"bytes"
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -9,13 +11,15 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
-	"action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
 )
 
 func TestRegistryValidatesChannelsAndRejectsUnknown(t *testing.T) {
@@ -75,7 +79,7 @@ func TestFormattersAllFivePlatformsAndRedaction(t *testing.T) {
 			if strings.Contains(s, "af_syn_secret_999") || strings.Contains(s, "syn_bearer_888") {
 				t.Fatalf("format %s leaked secret into payload: %s", typ, s)
 			}
-			if !strings.Contains(s, "[REDACTED]") {
+			if marker := map[string]string{"generic": "[REDACTED]", "slack": "[REDACTED]"}[typ]; !strings.Contains(s, cmp.Or(marker, "［REDACTED］")) {
 				t.Fatalf("format %s did not redact sensitive summary: %s", typ, s)
 			}
 			if typ == "generic" {
@@ -150,10 +154,7 @@ func TestDispatcherBlocksRedirectsAndNeverLogsWebhookURLOrSecret(t *testing.T) {
 		t.Fatalf("redirect target was hit %d times; redirects MUST be blocked", redirectTargetHits.Load())
 	}
 
-	events, _, err := audit.ReadFileEvents(auditPath, audit.Query{TenantID: "acme", ActionID: "act_redirect_1"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	events := auditFile(t, auditPath, "act_redirect_1")
 	if len(events) != 1 {
 		t.Fatalf("expected 1 audit event, got %d", len(events))
 	}
@@ -201,9 +202,9 @@ func TestDispatcherShadowModeSuppressesByDefaultAndPrefixesWhenOptedIn(t *testin
 	if hits.Load() != 0 {
 		t.Fatalf("expected 0 HTTP calls in default shadow mode, got %d", hits.Load())
 	}
-	evs, _, err := audit.ReadFileEvents(auditPath, audit.Query{TenantID: "acme", ActionID: "act_sh_1"})
-	if err != nil || len(evs) != 1 || evs[0].EventType != "shadow_notify_suppressed" {
-		t.Fatalf("expected shadow_notify_suppressed audit event, got %+v (err=%v)", evs, err)
+	evs := auditFile(t, auditPath, "act_sh_1")
+	if len(evs) != 1 || evs[0].EventType != "shadow_notify_suppressed" {
+		t.Fatalf("expected shadow_notify_suppressed audit event, got %+v", evs)
 	}
 
 	// 2. Explicit shadowNotify=true -> sends with [SHADOW MODE] prefix.
@@ -220,4 +221,64 @@ func TestDispatcherShadowModeSuppressesByDefaultAndPrefixesWhenOptedIn(t *testin
 	if !strings.Contains(body, "[SHADOW MODE]") {
 		t.Fatalf("expected [SHADOW MODE] prefix in shadow notification, got: %s", body)
 	}
+}
+
+// A cut in the middle of a character would show garbage in the chat.
+func TestLongTextsAreCutBetweenCharacters(t *testing.T) {
+	for pad := range 3 {
+		got := truncate(strings.Repeat("a", pad)+strings.Repeat("退款", 60), 240)
+		if !utf8.ValidString(got) || !strings.HasSuffix(got, "款...") && !strings.HasSuffix(got, "退...") || len(got) > 243 || len(got) < 240 {
+			t.Errorf("pad %d: %q", pad, got)
+		}
+	}
+	if got := truncate("short", 5); got != "short" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A reminder has to look like one everywhere, and other messages stay as they were.
+func TestReminders(t *testing.T) {
+	since, ends := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC), time.Date(2026, 12, 22, 13, 0, 0, 0, time.UTC)
+	msg := Message{TenantID: "acme", ActionID: "act_1", Decision: "approve", State: "PENDING_APPROVAL", Tool: "execute_sql", OccurredAt: since}
+	for _, typ := range []string{"generic", "feishu", "slack", "dingtalk", "wecom"} {
+		plain, _, err := FormatPayload(ChannelConfig{Type: typ, URL: "https://hooks.example.test/hook"}, msg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		late := msg
+		late.WaitingSince, late.ExpiresAt = &since, &ends
+		reminder, _, err := FormatPayload(ChannelConfig{Type: typ, URL: "https://hooks.example.test/hook"}, late)
+		if err != nil {
+			t.Fatal(err)
+		}
+		mark := "Still waiting"
+		if typ == "generic" {
+			mark = `"reminder":true`
+		}
+		if s := string(reminder); !strings.Contains(s, mark) || !strings.Contains(s, "2026-12-22T13:00:00Z") {
+			t.Errorf("%s: reminder = %s", typ, s)
+		}
+		if s := string(plain); strings.Contains(s, mark) || strings.Contains(s, "waiting_since") {
+			t.Errorf("%s: other message = %s", typ, s)
+		}
+	}
+}
+
+// auditFile reads the events of one action from an audit file, oldest first.
+func auditFile(t *testing.T, path, actionID string) (events []audit.Event) {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for line := range bytes.Lines(raw) {
+		var ev audit.Event
+		if err := json.Unmarshal(line, &ev); err != nil {
+			t.Fatal(err)
+		}
+		if ev.ActionID == actionID {
+			events = append(events, ev)
+		}
+	}
+	return events
 }

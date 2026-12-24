@@ -7,13 +7,13 @@ import (
 	"strings"
 	"testing"
 
-	"action-firewall/internal/api"
-	"action-firewall/internal/audit"
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/api"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
 )
 
 func TestDemoShowcaseDualTenantFourEyesAndNotificationPreview(t *testing.T) {
@@ -230,7 +230,6 @@ func TestNonDemoModeReturns404ForAllDemoEndpoints(t *testing.T) {
 		Service:      svc,
 		CallerAuth:   callerAuth,
 		ApproverAuth: approverAuth,
-		AuditPath:    auditPath,
 		DemoMode:     false,
 	})
 	if err != nil {

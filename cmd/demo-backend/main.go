@@ -14,7 +14,8 @@ import (
 	"syscall"
 	"time"
 
-	"action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
 )
 
 func main() {
@@ -30,7 +31,15 @@ func main() {
 		os.Exit(1)
 	}
 
+	// The same settings as the gateway: during a rotation both secrets are accepted.
+	ring, err := keys.NewRing(credSecret, []byte(os.Getenv("ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS")))
+	if err != nil {
+		slog.Error("ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS cannot be used", "error", err)
+		os.Exit(1)
+	}
+
 	backend := demobackend.NewWithRounds(factToken, credSecret)
+	backend.SetCredentialKeys(ring)
 	srv := &http.Server{
 		Addr:              addr,
 		Handler:           backend.Handler(),

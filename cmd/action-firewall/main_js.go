@@ -5,16 +5,14 @@
 package main
 
 import (
-	"bytes"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"syscall/js"
 
-	"action-firewall/internal/api"
-	"action-firewall/internal/audit"
-	"action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/api"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
 )
 
 const backendURL = "https://demo.invalid"
@@ -35,21 +33,6 @@ func (t localTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return rec.Result(), nil
 }
 
-// The worker processes requests synchronously, one message at a time.
-type tabAudit struct {
-	*audit.Writer
-	buf bytes.Buffer
-}
-
-func (a *tabAudit) Reset() error {
-	a.buf.Reset()
-	return nil
-}
-
-func (a *tabAudit) read(q audit.Query) ([]audit.Event, int, error) {
-	return audit.ReadEvents(bytes.NewReader(a.buf.Bytes()), q)
-}
-
 func main() {
 	factToken, err := randomBytesHex(16)
 	if err != nil {
@@ -60,9 +43,7 @@ func main() {
 		panic(err)
 	}
 	http.DefaultTransport = localTransport{demobackend.New(factToken, []byte(secret)).Handler()}
-	log := &tabAudit{}
-	log.Writer = audit.New(&log.buf)
-	rt, err := assembleDemo(backendURL, factToken, secret, log, api.Options{ReadAudit: log.read})
+	rt, err := assembleDemo(backendURL, factToken, secret, nil, api.Options{})
 	if err != nil {
 		panic(err)
 	}

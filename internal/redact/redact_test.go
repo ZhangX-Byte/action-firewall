@@ -6,8 +6,8 @@ import (
 	"testing"
 	"time"
 
-	"action-firewall/internal/identity"
-	"action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
 func TestTextAndJSONRedaction(t *testing.T) {
@@ -102,5 +102,15 @@ func TestFreeTextTokenPatternsAndWhitelist(t *testing.T) {
 				t.Fatalf("Text(%q) = %q, want %q", tc.in, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestJSONKeepsNumbers(t *testing.T) {
+	const amounts = `{"amount":9007199254740993,"rate":0.10,"rows":[18446744073709551615,1e2]}`
+	if got := string(JSON(json.RawMessage(amounts))); got != amounts {
+		t.Fatalf("got %s", got)
+	}
+	if got := string(JSON(json.RawMessage(`{"a":1} trailing`))); got[0] != '"' {
+		t.Fatalf("invalid JSON passed as %s", got)
 	}
 }

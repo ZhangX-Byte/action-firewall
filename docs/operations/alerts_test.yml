@@ -1,0 +1,285 @@
+# Tests of alerts.yml, each rule just before and just after its limit:
+#
+#   docker run --rm -v "$PWD/docs/operations:/w:ro" --entrypoint promtool prom/prometheus:v3.5.0 \
+#     test rules /w/alerts_test.yml
+#
+# Two processes tell the same number about the database, which has to be one alert and not two.
+# A value like 1x9 stands for ten samples.
+rule_files: [alerts.yml]
+evaluation_interval: 1m
+
+tests:
+  - name: a process that is down, and one of another job
+    interval: 1m
+    input_series:
+      - {series: 'up{job="action-firewall", instance="gw-1"}', values: "1 0x20"}
+      - {series: 'up{job="action-firewall", instance="gw-2"}', values: "1x20"}
+      - {series: 'up{job="shop", instance="shop-1"}', values: "0x20"}
+    alert_rule_test:
+      - {alertname: ActionFirewallDown, eval_time: 5m, exp_alerts: []}
+      - alertname: ActionFirewallDown
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: critical, job: action-firewall, instance: gw-1}
+            exp_annotations: {summary: "gw-1 of the gateway does not answer", runbook: "docs/operations/runbook.md#actionfirewalldown"}
+
+  - name: numbers of the database that cannot be read
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_metrics_source_up{instance="gw-1", source="outbox"}', values: "0x20"}
+      - {series: 'action_firewall_metrics_source_up{instance="gw-1", source="actions"}', values: "0x10 1x10"}
+    alert_rule_test:
+      - {alertname: ActionFirewallMetricsMissing, eval_time: 14m, exp_alerts: []}
+      - alertname: ActionFirewallMetricsMissing
+        eval_time: 15m
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: gw-1, source: outbox}
+            exp_annotations: {summary: "gw-1 cannot read outbox from the database, so other alerts may be blind", runbook: "docs/operations/runbook.md#actionfirewallmetricsmissing"}
+
+  - name: nobody executes
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_oldest_action_age_seconds{instance="gw-1", state="APPROVED"}', values: "0 60 120 120 180 240"}
+      - {series: 'action_firewall_oldest_action_age_seconds{instance="gw-2", state="APPROVED"}', values: "0 60 120 121 181 241"}
+      - {series: 'action_firewall_oldest_action_age_seconds{instance="gw-1", state="PENDING_APPROVAL"}', values: "7000x5"}
+    alert_rule_test:
+      - {alertname: ActionFirewallNobodyExecutes, eval_time: 4m, exp_alerts: []}
+      - alertname: ActionFirewallNobodyExecutes
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "A permitted action has been waiting for a worker for 4m 1s", runbook: "docs/operations/runbook.md#actionfirewallnobodyexecutes"}
+
+  # Counters are those of one process, so they add up. gw-2 was restarted in between.
+  - name: leases that expire
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_leases_expired_total{instance="gw-1", tool="refund", work="execution"}', values: "0 1 2x40"}
+      - {series: 'action_firewall_leases_expired_total{instance="gw-2", tool="voucher", work="execution"}', values: "0 1x9 0x4 1x40"}
+      - {series: 'action_firewall_leases_expired_total{instance="gw-1", tool="refund", work="recheck"}', values: "0 3x40"}
+    alert_rule_test:
+      - {alertname: ActionFirewallLeasesExpire, eval_time: 15m, exp_alerts: []}
+      - alertname: ActionFirewallLeasesExpire
+        eval_time: 16m
+        exp_alerts:
+          - exp_labels: {severity: warning, work: execution}
+            exp_annotations: {summary: "Workers did not finish 4 times (execution)", runbook: "docs/operations/runbook.md#actionfirewallleasesexpire"}
+      - {alertname: ActionFirewallLeasesExpire, eval_time: 50m, exp_alerts: []}
+
+  - name: results that nobody knows
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_executions_total{instance="gw-1", tool="refund", outcome="unknown"}', values: "0 3x20"}
+      - {series: 'action_firewall_executions_total{instance="gw-2", tool="refund", outcome="unknown"}', values: "0 2 3x20"}
+      - {series: 'action_firewall_executions_total{instance="gw-1", tool="voucher", outcome="unknown"}', values: "0 5x20"}
+      - {series: 'action_firewall_executions_total{instance="gw-1", tool="voucher", outcome="failed"}', values: "0 90x20"}
+    alert_rule_test:
+      - {alertname: ActionFirewallUnknownResults, eval_time: 1m, exp_alerts: []}
+      - alertname: ActionFirewallUnknownResults
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {severity: critical, tool: refund}
+            exp_annotations: {summary: "The service behind refund leaves results open", runbook: "docs/operations/runbook.md#actionfirewallunknownresults"}
+
+  - name: an unknown result that waits
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_oldest_action_age_seconds{instance="gw-1", state="UNKNOWN"}', values: "3540+60x5"}
+      - {series: 'action_firewall_reconciliations_total{instance="gw-1", tool="refund", result="exhausted"}', values: "0x5"}
+      - {series: 'action_firewall_reconciliations_total{instance="gw-1", tool="refund", result="deferred"}', values: "0+1x5"}
+    alert_rule_test:
+      - {alertname: ActionFirewallUnknownWaits, eval_time: 1m, exp_alerts: []}
+      - alertname: ActionFirewallUnknownWaits
+        eval_time: 2m
+        exp_alerts: &unknown
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "Nobody knows whether an action was executed, and the gateway has stopped asking", runbook: "docs/operations/runbook.md#actionfirewallunknownwaits"}
+  - name: the gateway has stopped asking, both reasons at once are one alert
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_oldest_action_age_seconds{instance="gw-1", state="UNKNOWN"}', values: "60 120 3700"}
+      - {series: 'action_firewall_reconciliations_total{instance="gw-1", tool="refund", result="exhausted"}', values: "0 1 1"}
+    alert_rule_test:
+      - {alertname: ActionFirewallUnknownWaits, eval_time: 0m, exp_alerts: []}
+      - {alertname: ActionFirewallUnknownWaits, eval_time: 1m, exp_alerts: *unknown}
+      - {alertname: ActionFirewallUnknownWaits, eval_time: 2m, exp_alerts: *unknown}
+
+  - name: quarantine for a day
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_oldest_action_age_seconds{instance="gw-1", state="QUARANTINED"}', values: "86400 86460"}
+      - {series: 'action_firewall_oldest_action_age_seconds{instance="gw-2", state="QUARANTINED"}', values: "86400 86461"}
+    alert_rule_test:
+      - {alertname: ActionFirewallQuarantineWaits, eval_time: 0m, exp_alerts: []}
+      - alertname: ActionFirewallQuarantineWaits
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "An action has been in quarantine for more than a day", runbook: "docs/operations/runbook.md#actionfirewallquarantinewaits"}
+
+  - name: actions that expire
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_actions_expired_total{instance="gw-1", tool="refund"}', values: "0 6x10"}
+      - {series: 'action_firewall_actions_expired_total{instance="gw-2", tool="refund"}', values: "0 4 5x10"}
+      - {series: 'action_firewall_actions_expired_total{instance="gw-1", tool="voucher"}', values: "0 10x10"}
+    alert_rule_test:
+      - {alertname: ActionFirewallActionsExpire, eval_time: 1m, exp_alerts: []}
+      - alertname: ActionFirewallActionsExpire
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {severity: warning, tool: refund}
+            exp_annotations: {summary: "Actions of refund expire before anybody approves or executes them", runbook: "docs/operations/runbook.md#actionfirewallactionsexpire"}
+
+  - name: messages that wait
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_outbox_oldest_open_age_seconds{instance="gw-1"}', values: "1740+60x10"}
+      - {series: 'action_firewall_outbox_oldest_open_age_seconds{instance="gw-2"}', values: "1740+60x10"}
+    alert_rule_test:
+      - {alertname: ActionFirewallMessagesWait, eval_time: 6m, exp_alerts: []}
+      - alertname: ActionFirewallMessagesWait
+        eval_time: 7m
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "A message has not been delivered for 36m 0s", runbook: "docs/operations/runbook.md#actionfirewallmessageswait"}
+
+  - name: messages that are given up
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_deliveries_total{instance="gw-1", kind="anchor", result="dead"}', values: "0 0 1x90"}
+      - {series: 'action_firewall_deliveries_total{instance="gw-1", kind="result", result="retry"}', values: "0+5x90"}
+      - {series: 'action_firewall_deliveries_total{instance="gw-1", kind="result", result="dead"}', values: "7x90"}
+    alert_rule_test:
+      - {alertname: ActionFirewallMessagesDead, eval_time: 1m, exp_alerts: []}
+      - alertname: ActionFirewallMessagesDead
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {severity: critical, kind: anchor}
+            exp_annotations: {summary: "The gateway has given up messages of the kind anchor", runbook: "docs/operations/runbook.md#actionfirewallmessagesdead"}
+      - {alertname: ActionFirewallMessagesDead, eval_time: 70m, exp_alerts: []}
+
+  - name: transactions that repeat
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_transactions_repeated_total{instance="gw-1"}', values: "0+60x40"}
+      - {series: 'action_firewall_transactions_repeated_total{instance="gw-2"}', values: "0+30x40"}
+    alert_rule_test:
+      - {alertname: ActionFirewallTransactionsRepeat, eval_time: 14m, exp_alerts: []}
+      - alertname: ActionFirewallTransactionsRepeat
+        eval_time: 25m
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "Transactions block each other, 1.5 a second run again", runbook: "docs/operations/runbook.md#actionfirewalltransactionsrepeat"}
+  - name: one repeated transaction a second is normal
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_transactions_repeated_total{instance="gw-1"}', values: "0+60x40"}
+    alert_rule_test:
+      - {alertname: ActionFirewallTransactionsRepeat, eval_time: 40m, exp_alerts: []}
+
+  - name: policies
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_policy_unavailable{job="action-firewall", instance="gw-1", tool="refund"}', values: "1x20"}
+      - {series: 'action_firewall_policy_unavailable{job="action-firewall", instance="gw-2", tool="refund"}', values: "0x20"}
+      - {series: 'action_firewall_policy_active_seq{job="action-firewall", instance="gw-1", tool="refund"}', values: "3 4x20"}
+      - {series: 'action_firewall_policy_loaded_seq{job="action-firewall", instance="gw-1", tool="refund"}', values: "3x20"}
+      - {series: 'action_firewall_policy_active_seq{job="action-firewall", instance="gw-2", tool="refund"}', values: "3 4x20"}
+      - {series: 'action_firewall_policy_loaded_seq{job="action-firewall", instance="gw-2", tool="refund"}', values: "3 3 4x20"}
+      - {series: 'action_firewall_policy_files_apart{job="action-firewall", instance="gw-2", tool="refund"}', values: "1x20"}
+      - {series: 'action_firewall_policy_files_apart{job="action-firewall", instance="gw-1", tool="refund"}', values: "1x9 0x10"}
+    alert_rule_test:
+      - {alertname: ActionFirewallPolicyUnavailable, eval_time: 1m, exp_alerts: []}
+      - alertname: ActionFirewallPolicyUnavailable
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: {severity: critical, instance: gw-1, tool: refund}
+            exp_annotations: {summary: "gw-1 cannot use the active policy of refund and refuses its actions", runbook: "docs/operations/runbook.md#actionfirewallpolicyunavailable"}
+      - {alertname: ActionFirewallPolicyBehind, eval_time: 5m, exp_alerts: []}
+      - alertname: ActionFirewallPolicyBehind
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: {severity: warning, job: action-firewall, instance: gw-1, tool: refund}
+            exp_annotations: {summary: "gw-1 has not loaded the last activation of refund", runbook: "docs/operations/runbook.md#actionfirewallpolicybehind"}
+      - {alertname: ActionFirewallFilesApart, eval_time: 14m, exp_alerts: []}
+      - alertname: ActionFirewallFilesApart
+        eval_time: 15m
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: gw-2, tool: refund}
+            exp_annotations: {summary: "gw-2 has other files for refund than the workers", runbook: "docs/operations/runbook.md#actionfirewallfilesapart"}
+
+  - name: a broken audit log
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_audit_breaks{instance="gw-1"}', values: "0 1"}
+      - {series: 'action_firewall_audit_breaks{instance="gw-2"}', values: "0 1"}
+    alert_rule_test:
+      - {alertname: ActionFirewallAuditBroken, eval_time: 0m, exp_alerts: []}
+      - alertname: ActionFirewallAuditBroken
+        eval_time: 1m
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations: {summary: "The audit log was changed or has lost events", runbook: "docs/operations/runbook.md#actionfirewallauditbroken"}
+
+  # In these tests the clock starts at 0. The last verification was at 12:00 of the first day.
+  - name: a verification that is late
+    interval: 2m
+    input_series:
+      - {series: 'action_firewall_audit_verified_timestamp_seconds{instance="gw-1"}', values: "43200x2200"}
+      - {series: 'action_firewall_audit_verification_complete{instance="gw-1"}', values: "1x2200"}
+    alert_rule_test:
+      - {alertname: ActionFirewallAuditNotVerified, eval_time: 72h, exp_alerts: []}
+      - alertname: ActionFirewallAuditNotVerified
+        eval_time: 72h1m
+        exp_alerts: &late
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "The audit log was not verified completely for two days", runbook: "docs/operations/runbook.md#actionfirewallauditnotverified"}
+      - {alertname: ActionFirewallAuditNeverVerified, eval_time: 72h1m, exp_alerts: []}
+  - name: a verification that does not get to its end
+    interval: 2m
+    input_series:
+      - {series: 'action_firewall_audit_verified_timestamp_seconds{instance="gw-1"}', values: "0+120x400"}
+      - {series: 'action_firewall_audit_verification_complete{instance="gw-1"}', values: "0x400"}
+    alert_rule_test:
+      - {alertname: ActionFirewallAuditNotVerified, eval_time: 11h59m, exp_alerts: []}
+      - {alertname: ActionFirewallAuditNotVerified, eval_time: 12h, exp_alerts: *late}
+
+  - name: no worker has ever verified or anchored
+    interval: 2m
+    input_series:
+      - {series: 'up{job="action-firewall", instance="gw-1"}', values: "1x800"}
+    alert_rule_test:
+      - {alertname: ActionFirewallAuditNeverVerified, eval_time: 23h59m, exp_alerts: []}
+      - alertname: ActionFirewallAuditNeverVerified
+        eval_time: 24h
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "No worker has verified the audit log since the monitoring began", runbook: "docs/operations/runbook.md#actionfirewallauditneververified"}
+      - {alertname: ActionFirewallAnchorsLate, eval_time: 29m, exp_alerts: []}
+      - alertname: ActionFirewallAnchorsLate
+        eval_time: 30m
+        exp_alerts: &unanchored
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "The audit log has no anchor for the last hours", runbook: "docs/operations/runbook.md#actionfirewallanchorslate"}
+  - name: anchors that are late
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_audit_anchored_until_timestamp_seconds{instance="gw-1"}', values: "0x59 3600x200"}
+      - {series: 'action_firewall_audit_anchored_until_timestamp_seconds{instance="gw-2"}', values: "0x59 3600x200"}
+    alert_rule_test:
+      - {alertname: ActionFirewallAnchorsLate, eval_time: 4h30m, exp_alerts: []}
+      - {alertname: ActionFirewallAnchorsLate, eval_time: 4h31m, exp_alerts: *unanchored}
+
+  - name: jobs that fail
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_job_failures_total{instance="gw-1", task="anchors"}', values: "0+1x10"}
+      - {series: 'action_firewall_job_failures_total{instance="gw-1", task="retention"}', values: "0 3x10"}
+    alert_rule_test:
+      - {alertname: ActionFirewallJobsFail, eval_time: 3m, exp_alerts: []}
+      - alertname: ActionFirewallJobsFail
+        eval_time: 4m
+        exp_alerts:
+          - exp_labels: {severity: warning, task: anchors}
+            exp_annotations: {summary: "The job anchors of the workers fails again and again", runbook: "docs/operations/runbook.md#actionfirewalljobsfail"}

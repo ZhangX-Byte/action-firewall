@@ -1,0 +1,14 @@
+tool:
+  name: send_voucher
+  version: "1"
+description: Send a voucher to a customer after a problem with an order.
+target_type: customer
+arguments:
+  required: [amount, reason]
+  properties:
+    amount: { type: integer, minimum: 1, maximum: 500 }
+    reason: { type: string, enum: [late_delivery, damaged] }
+idempotency:
+  key_arguments: [amount, reason]
+facts:
+  requested: [customer_active, reason_confirmed]

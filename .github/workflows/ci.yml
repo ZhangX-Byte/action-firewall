@@ -8,7 +8,7 @@ on:
 
 jobs:
   frontend:
-    name: Frontend (typecheck & build)
+    name: Frontend (typecheck, test & build)
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -21,11 +21,12 @@ jobs:
           cache: 'npm'
           cache-dependency-path: web/package-lock.json
 
-      - name: Install, typecheck, and build
+      - name: Install, typecheck, test, and build
         working-directory: web
         run: |
           npm ci --no-audit --no-fund
           npm run typecheck
+          npm test
           npm run build
 
   go-mysql:
@@ -56,20 +57,35 @@ jobs:
       - name: Apply SQL migrations
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq default-mysql-client
-          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/002_generic_intents_mysql.sql
-          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/003_quarantine_review_mysql.sql
-          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < migrations/004_enterprise_hardening_mysql.sql
+          for file in migrations/*.sql; do
+            echo "Applying $file"
+            mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password action_firewall < "$file"
+          done
+          # Packages are tested side by side, each with several pools of connections.
+          mysql -h 127.0.0.1 -P 3306 -uroot -pci-root-password -e "SET GLOBAL max_connections = 400"
 
       - name: Check gofmt and go vet
         run: |
           test -z "$(gofmt -l .)"
           go vet ./...
 
+      - name: Build the browser demo
+        run: GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -o /dev/null ./cmd/action-firewall
+
+      - name: Check the example bundles
+        run: go run ./cmd/action-firewall bundle check examples/actions
+
+      - name: Test the alert rules
+        run: |
+          docker run --rm -v "$PWD/docs/operations:/w:ro" --entrypoint promtool prom/prometheus:v3.5.0 \
+            test rules /w/alerts_test.yml
+
       - name: Run full race tests against MySQL 8.4
         env:
           ACTION_FIREWALL_MYSQL_DSN: "root:ci-root-password@tcp(127.0.0.1:3306)/action_firewall?parseTime=true&loc=UTC"
           REQUIRE_MYSQL_TESTS: '1'
-        run: go test -count=1 -race ./...
+        # internal/faulttest starts real processes and waits for real deadlines.
+        run: go test -count=1 -race -timeout 40m ./...
 
   install-script:
     name: Install and uninstall script syntax
@@ -78,10 +94,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Validate POSIX sh syntax
+      - name: Validate the syntax
         run: |
           sh -n scripts/install.sh
           sh -n scripts/uninstall.sh
+          bash -n scripts/ops-check.sh
 
   docker-build:
     name: Docker Build
@@ -90,5 +107,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Validate docker-compose.yml
+        run: |
+          docker compose --env-file .env.example config --quiet
+          ACTION_FIREWALL_ACTIONS_DIR=examples/actions docker compose --env-file .env.example config |
+            grep -q 'ACTION_FIREWALL_ACTIONS_DIR: /app/actions'
+
       - name: Build Docker image
-        run: docker build -t action-firewall:ci .
+        run: |
+          docker build -t action-firewall:ci .
+          docker run --rm action-firewall:ci bundle check examples/actions

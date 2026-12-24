@@ -6,7 +6,8 @@ package policy
 import (
 	"time"
 
-	"action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
 )
 
 const (
@@ -15,7 +16,10 @@ const (
 	RuleCostLimit  = 100
 	TotalCostLimit = 1000
 	MemoryLimit    = 64 << 10
-	Budget         = 50 * time.Millisecond
+	// maxDuration is the last resort: the cost limits bound the work. It is generous
+	// because it counts time in which the process does not run, too, and a container
+	// that has used up its CPU quota is stopped for tens of milliseconds.
+	maxDuration = time.Second
 )
 
 type Decision string
@@ -30,34 +34,38 @@ const (
 // priority implements deny > quarantine > approve > allow.
 var priority = map[Decision]int{Allow: 1, Approve: 2, Quarantine: 3, Deny: 4}
 
-// Document is the YAML policy file.
+// Document is the YAML policy file. The JSON form of it and of Rule goes into the
+// policy version, see versionV2.
 type Document struct {
-	Tool                 envelope.ToolRef `yaml:"tool"`
-	DisallowSelfApproval bool             `yaml:"disallow_self_approval,omitempty"`
-	Policies             []Rule           `yaml:"policies"`
+	Tool                 envelope.ToolRef `yaml:"tool" json:"tool"`
+	DisallowSelfApproval bool             `yaml:"disallow_self_approval,omitempty" json:"disallow_self_approval,omitempty"`
+	Policies             []Rule           `yaml:"policies" json:"policies"`
 }
 
 // Rule is one policy rule. Either Condition (a CEL boolean expression) or
 // Require (registered boolean facts that must all be true) is set.
 type Rule struct {
-	ID                   string   `yaml:"id"`
-	Condition            string   `yaml:"condition"`
-	Require              []string `yaml:"require"`
-	Decision             Decision `yaml:"decision"`
-	Reason               string   `yaml:"reason_code"`
-	Route                string   `yaml:"approval_route"`
-	DisallowSelfApproval *bool    `yaml:"disallow_self_approval,omitempty"`
-	Notify               []string `yaml:"notify,omitempty"`
+	ID                   string   `yaml:"id" json:"id,omitempty"`
+	Condition            string   `yaml:"condition" json:"condition,omitempty"`
+	Require              []string `yaml:"require" json:"require,omitempty"`
+	Decision             Decision `yaml:"decision" json:"decision,omitempty"`
+	Reason               string   `yaml:"reason_code" json:"reason_code,omitempty"`
+	Route                string   `yaml:"approval_route" json:"approval_route,omitempty"`
+	DisallowSelfApproval *bool    `yaml:"disallow_self_approval,omitempty" json:"disallow_self_approval,omitempty"`
+	Notify               []string `yaml:"notify,omitempty" json:"notify,omitempty"`
 }
 
 // EvaluationInput is the generic policy input. Facts come from the L2 Fact
 // Provider, counters from the predefined time-window whitelist and
 // IdempotencyKeySeen from the idempotency slot. Nil values fail closed.
+// Usage is what earlier actions have reserved or settled, by limit name. An engine
+// with limits denies if one of them is missing; the others ignore it.
 type EvaluationInput struct {
 	Envelope           envelope.ActionEnvelope `json:"envelope"`
 	Facts              map[string]any          `json:"facts"`
 	Counters           map[string]int64        `json:"counters"`
 	IdempotencyKeySeen *bool                   `json:"idempotency_key_seen"`
+	Usage              map[string]int64        `json:"usage,omitempty"`
 }
 
 // ApprovalGrant is the policy view of a recorded approval.
@@ -96,4 +104,7 @@ type Result struct {
 	SelfApprovalDisallowed map[string]bool `json:"self_approval_disallowed,omitempty"`
 	NotifyChannels         []string        `json:"notify_channels,omitempty"`
 	Cost                   uint64          `json:"cel_cost"`
+	// Inspection is what the inspector of the tool has read, if it accepted the
+	// argument.
+	Inspection *inspect.Report `json:"inspection,omitempty"`
 }

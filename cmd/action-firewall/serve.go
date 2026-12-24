@@ -10,29 +10,37 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
 
-	actionfirewall "action-firewall"
-	"action-firewall/internal/api"
-	"action-firewall/internal/audit"
-	"action-firewall/internal/demobackend"
-	"action-firewall/internal/envelope"
-	"action-firewall/internal/executor"
-	"action-firewall/internal/facts"
-	"action-firewall/internal/firewall"
-	"action-firewall/internal/identity"
-	"action-firewall/internal/notify"
-	"action-firewall/internal/policy"
-	"action-firewall/internal/staging"
-	"action-firewall/internal/storage/mysql"
-	"action-firewall/internal/webui"
+	actionfirewall "github.com/ZhangX-Byte/action-firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/api"
+	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/bundle"
+	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
+	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
+	"github.com/ZhangX-Byte/action-firewall/internal/identity"
+	"github.com/ZhangX-Byte/action-firewall/internal/keys"
+	"github.com/ZhangX-Byte/action-firewall/internal/metrics"
+	"github.com/ZhangX-Byte/action-firewall/internal/notify"
+	"github.com/ZhangX-Byte/action-firewall/internal/oidc"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ports"
+	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/webui"
+	"github.com/ZhangX-Byte/action-firewall/internal/worker"
 )
 
 type serverConfig struct {
@@ -42,10 +50,15 @@ type serverConfig struct {
 	MigrationsDir    string
 	PolicyPath       string
 	DefinitionPath   string
+	Bundles          []bundle.Bundle // replace the two files
 	AuditPath        string
 	FactEndpoint     string
 	FactToken        string
-	ExecEndpoint     string
+	Role             processRole
+	Timing           timing
+	Downstream       executor.Executor
+	ApprovalWebhook  firewall.Sender
+	ResultWebhook    firewall.Sender
 	DemoMode         bool
 	ShadowMode       bool
 	ShadowNotify     bool
@@ -53,53 +66,79 @@ type serverConfig struct {
 	NotifyChannels   map[string]notify.ChannelConfig
 	DemoBackendURL   string
 	AllowedOrigin    string
-	IdemSecret       []byte
-	ApprovalSecret   []byte
-	CredentialSecret []byte
+	IdemSecret       secret
+	ApprovalSecret   secret
+	CredentialSecret secret
+	WebhookKeys      *keys.Ring // nil without a webhook
+	AllowOrphans     bool       // ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS
+	AskFirst         bool       // ACTION_FIREWALL_ASK_FIRST
 	CallerTokens     map[string]identity.Binding
 	ApproverTokens   map[string]identity.ApproverIdentity
+	SignIn           *oidc.Provider // nil without OIDC
+	Maintenance      maintenance
 }
 
 func runServe(args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	addr := flags.String("addr", envOr("PORT", ":8080"), "HTTP listen address")
-	defPath := flags.String("definition", envOr("ACTION_FIREWALL_DEFINITION_PATH", "examples/refund-demo/action-definition.yaml"), "action definition YAML")
-	polPath := flags.String("policy", envOr("ACTION_FIREWALL_POLICY_PATH", "policies/refund.yaml"), "policy YAML")
-	auditPath := flags.String("audit", envOr("ACTION_FIREWALL_AUDIT_PATH", "audit.jsonl"), "append-only JSONL audit path")
+	files := addActionFlags(flags)
+	auditPath := flags.String("audit", envOr("ACTION_FIREWALL_AUDIT_PATH", "audit.jsonl"), "JSONL copy of the audit log, or off")
 	migrationsDir := flags.String("migrations", envOr("ACTION_FIREWALL_MIGRATIONS_DIR", "migrations"), "SQL migrations directory")
 	defaultShadow := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_MODE"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_MODE") == "1"
 	shadowFlag := flags.Bool("shadow-mode", defaultShadow, "observe and audit all decisions without ever executing downstream writes")
+	roleFlag := flags.String("role", os.Getenv("ACTION_FIREWALL_ROLE"), "what this process does: api, worker or all (default all)")
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil
 		}
 		return err
 	}
+	actionsDir, err := actionsDirectory(flags, *files.dir)
+	if err != nil {
+		return err
+	}
 	listenAddr := strings.TrimSpace(*addr)
 	if listenAddr != "" && !strings.Contains(listenAddr, ":") {
 		listenAddr = ":" + listenAddr
 	}
-	demoMode := strings.EqualFold(os.Getenv("ACTION_FIREWALL_DEMO_MODE"), "true") || os.Getenv("ACTION_FIREWALL_DEMO_MODE") == "1"
+	demoMode := demoModeSet()
 	autoMigrate := strings.EqualFold(os.Getenv("ACTION_FIREWALL_AUTO_MIGRATE"), "true") || os.Getenv("ACTION_FIREWALL_AUTO_MIGRATE") == "1"
 
-	idemSecret, err := loadRequiredSecret("ACTION_FIREWALL_IDEMPOTENCY_SECRET", *auditPath, demoMode)
+	role, err := parseRole(*roleFlag)
 	if err != nil {
 		return err
 	}
-	approvalSecret, err := loadRequiredSecret("ACTION_FIREWALL_APPROVAL_SECRET", *auditPath, demoMode)
+	if demoMode && role != roleAll && slices.ContainsFunc(gatewaySecrets, func(name string) bool { return os.Getenv(name) == "" }) {
+		// Demo mode would generate them, and every process its own.
+		return fmt.Errorf("separate processes need the same %s", strings.Join(gatewaySecrets, ", "))
+	}
+	idemSecret, err := loadSecret("ACTION_FIREWALL_IDEMPOTENCY_SECRET", *auditPath, demoMode)
 	if err != nil {
 		return err
 	}
-	credentialSecret, err := loadRequiredSecret("ACTION_FIREWALL_CREDENTIAL_SECRET", *auditPath, demoMode)
+	approvalSecret, err := loadSecret("ACTION_FIREWALL_APPROVAL_SECRET", *auditPath, demoMode)
+	if err != nil {
+		return err
+	}
+	credentialSecret, err := loadSecret("ACTION_FIREWALL_CREDENTIAL_SECRET", *auditPath, demoMode)
+	if err != nil {
+		return err
+	}
+	allowOrphans, err := boolSetting("ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS")
+	if err != nil {
+		return err
+	}
+
+	askFirst, err := boolSetting("ACTION_FIREWALL_ASK_FIRST")
 	if err != nil {
 		return err
 	}
 
 	factEndpoint := os.Getenv("ACTION_FIREWALL_FACT_ENDPOINT")
-	factToken := envOr("ACTION_FIREWALL_FACT_TOKEN", "")
-	if demoMode && factToken == "" {
-		factToken = "demo-fact-token-0123456789"
+	if actionsDir != "" && !demoMode {
+		factEndpoint = "" // each bundle has its own
 	}
+	factToken := demoFactToken(demoMode)
 	if err := validateFactToken(factToken, factEndpoint, demoMode); err != nil {
 		return err
 	}
@@ -108,28 +147,63 @@ func runServe(args []string, out io.Writer) error {
 		return err
 	}
 	shadowNotify := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY") == "1"
+	times, err := loadTiming()
+	if err != nil {
+		return err
+	}
+	fromBundles := bundleSettings{Timing: times, Demo: demoMode, FactToken: factToken, Channels: channelNames(notifyChannels, demoMode)}
+	var bundles []bundle.Bundle
+	if actionsDir != "" {
+		if bundles, err = loadBundles(actionsDir, fromBundles); err != nil {
+			return err
+		}
+		warnIgnored(demoMode)
+	}
+	approvalWebhook, resultWebhook, webhookKeys, err := loadWebhooks(demoMode)
+	if err != nil {
+		return err
+	}
+	upkeep, err := loadMaintenance(listenAddr, demoMode)
+	if err != nil {
+		return err
+	}
+	webhookKeys = upkeep.signingKeys(webhookKeys)
+	demoBackendURL := strings.TrimRight(envOr("ACTION_FIREWALL_DEMO_BACKEND_URL", "http://127.0.0.1:8090"), "/")
+	downstream, err := loadDownstream(demoMode, demoBackendURL)
+	if err != nil {
+		return err
+	}
 
 	cfg := serverConfig{
 		Addr:             listenAddr,
 		DSN:              os.Getenv("ACTION_FIREWALL_MYSQL_DSN"),
 		AutoMigrate:      autoMigrate,
 		MigrationsDir:    *migrationsDir,
-		PolicyPath:       *polPath,
-		DefinitionPath:   *defPath,
+		PolicyPath:       *files.policy,
+		DefinitionPath:   *files.definition,
+		Bundles:          bundles,
 		AuditPath:        *auditPath,
 		FactEndpoint:     factEndpoint,
 		FactToken:        factToken,
-		ExecEndpoint:     os.Getenv("ACTION_FIREWALL_EXEC_ENDPOINT"),
+		Role:             role,
+		Timing:           times,
+		Downstream:       downstream,
+		ApprovalWebhook:  approvalWebhook,
+		ResultWebhook:    resultWebhook,
 		DemoMode:         demoMode,
 		ShadowMode:       *shadowFlag,
 		ShadowNotify:     shadowNotify,
 		ConsoleURL:       strings.TrimSpace(os.Getenv("ACTION_FIREWALL_CONSOLE_URL")),
 		NotifyChannels:   notifyChannels,
-		DemoBackendURL:   strings.TrimRight(envOr("ACTION_FIREWALL_DEMO_BACKEND_URL", "http://127.0.0.1:8090"), "/"),
+		DemoBackendURL:   demoBackendURL,
 		AllowedOrigin:    envOr("ACTION_FIREWALL_ALLOWED_ORIGIN", ""),
 		IdemSecret:       idemSecret,
 		ApprovalSecret:   approvalSecret,
 		CredentialSecret: credentialSecret,
+		WebhookKeys:      webhookKeys,
+		AllowOrphans:     allowOrphans,
+		AskFirst:         askFirst,
+		Maintenance:      upkeep,
 	}
 	if cfg.DSN == "" {
 		return errors.New("ACTION_FIREWALL_MYSQL_DSN is required for serve")
@@ -137,16 +211,15 @@ func runServe(args []string, out io.Writer) error {
 	if cfg.DemoMode && cfg.FactEndpoint == "" {
 		cfg.FactEndpoint = cfg.DemoBackendURL + "/facts"
 	}
-	if cfg.DemoMode && cfg.ExecEndpoint == "" {
-		cfg.ExecEndpoint = cfg.DemoBackendURL + "/execute"
+	var demoRoles []api.DemoRole
+	if role != roleWorker { // a worker answers nobody
+		if cfg.SignIn, err = loadSignIn(cfg.DemoMode); err != nil {
+			return err
+		}
+		if cfg.CallerTokens, cfg.ApproverTokens, demoRoles, err = loadTokenMaps(cfg.DemoMode, cfg.SignIn); err != nil {
+			return err
+		}
 	}
-
-	callerTokens, approverTokens, demoRoles, err := loadTokenMaps(cfg.DemoMode)
-	if err != nil {
-		return err
-	}
-	cfg.CallerTokens = callerTokens
-	cfg.ApproverTokens = approverTokens
 
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer cancel()
@@ -165,19 +238,20 @@ func runServe(args []string, out io.Writer) error {
 		slog.Info("migrations verified", "newly_applied", len(applied))
 	}
 
-	auditWriter, closeAudit, err := audit.NewFile(cfg.AuditPath)
-	if err != nil {
-		return fmt.Errorf("open audit log: %w", err)
+	if role != roleAPI {
+		// A worker holds connections only for moments, but all of its slots may want
+		// one at once, and each of its jobs has a loop of its own.
+		db.SetMaxOpenConns(20 + cfg.Timing.Concurrency)
 	}
-	defer closeAudit()
 
-	callerAuth, err := identity.NewStaticAPIKeys(cfg.CallerTokens)
-	if err != nil {
-		return fmt.Errorf("configure caller tokens: %w", err)
-	}
-	approverAuth, err := identity.NewStaticApproverTokens(cfg.ApproverTokens)
-	if err != nil {
-		return fmt.Errorf("configure approver tokens: %w", err)
+	var auditCopy audit.Sink
+	if cfg.AuditPath != "off" {
+		auditWriter, closeAudit, err := audit.NewFile(cfg.AuditPath)
+		if err != nil {
+			return fmt.Errorf("open audit log: %w", err)
+		}
+		defer closeAudit()
+		auditCopy = auditWriter
 	}
 
 	var notifyDispatcher *notify.Dispatcher
@@ -188,68 +262,190 @@ func runServe(args []string, out io.Writer) error {
 		}
 		notifyDispatcher = notify.NewDispatcher(notify.DispatcherConfig{
 			Registry:     notifyReg,
-			Audit:        auditWriter,
+			Audit:        auditCopy,
 			ConsoleBase:  cfg.ConsoleURL,
 			ShadowNotify: cfg.ShadowNotify,
 		})
 	} else if cfg.DemoMode {
-		notifyDispatcher, err = notify.NewPreviewDispatcher([]string{"team-db-alerts", "team-ci-alerts"})
+		notifyDispatcher, err = notify.NewPreviewDispatcher(demoChannels)
 		if err != nil {
 			return fmt.Errorf("configure demo preview notify channels: %w", err)
 		}
 	}
+	defer func() {
+		notifyCtx, notifyCancel := context.WithTimeout(context.Background(), notifyCloseTimeout)
+		defer notifyCancel()
+		_ = notifyDispatcher.Close(notifyCtx)
+	}()
 
 	store := mysql.New(db)
+	var registry *metrics.Registry
+	if cfg.Maintenance.MetricsAddr != "" {
+		registry = metrics.New()
+	}
+	counts := newGatewayMetrics(registry)
+	var serviceStore ports.Store = store
+	if registry != nil {
+		store.Actions.DB = repeatCounter{store.Actions.DB, counts.repeated}
+		serviceStore = shadowCounter{store, counts}
+	}
+	syncWait := cfg.Timing.SyncWait
+	if syncWait == 0 {
+		syncWait = -1 // zero would be the default
+	}
+	executorID := envOr("ACTION_FIREWALL_EXECUTOR_ID", "action-firewall-server")
 	svc, err := firewall.New(firewall.Config{
-		Store:             store,
-		Audit:             auditWriter,
-		IdempotencySecret: cfg.IdemSecret,
-		ApprovalSecret:    cfg.ApprovalSecret,
-		CredentialSecret:  cfg.CredentialSecret,
-		ExecutorID:        envOr("ACTION_FIREWALL_EXECUTOR_ID", "action-firewall-server"),
-		FactMaxAge:        2 * time.Minute,
-		ShadowMode:        cfg.ShadowMode,
-		ChannelNotifier:   notifyDispatcher,
+		Store:             serviceStore,
+		Meter:             counts,
+		Audit:             auditCopy,
+		IdempotencySecret: cfg.IdemSecret.Current,
+		ApprovalSecret:    cfg.ApprovalSecret.Current,
+		CredentialSecret:  cfg.CredentialSecret.Current,
+
+		PreviousIdempotencySecret: cfg.IdemSecret.Previous,
+		PreviousApprovalSecret:    cfg.ApprovalSecret.Previous,
+		PreviousCredentialSecret:  cfg.CredentialSecret.Previous,
+		WebhookKeys:               cfg.WebhookKeys,
+
+		ExecutorID:       executorID,
+		CredentialTTL:    cfg.Timing.CredentialTTL,
+		ExecutionWindow:  cfg.Timing.ExecutionWindow,
+		ExecutionTimeout: cfg.Timing.ExecutionTimeout,
+		FactMaxAge:       2 * time.Minute,
+		ShadowMode:       cfg.ShadowMode,
+		AskFirst:         cfg.AskFirst,
+		ApprovalWebhook:  cfg.ApprovalWebhook,
+		ResultWebhook:    cfg.ResultWebhook,
+		ChannelNotifier:  notifyDispatcher,
+		Queued:           true,
+		WithoutWorker:    role == roleAPI,
+		SyncWait:         syncWait,
 	})
 	if err != nil {
-		if notifyDispatcher != nil {
-			_ = notifyDispatcher.Close(context.Background())
-		}
 		return err
 	}
-
-	if err := registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint, cfg.DemoMode); err != nil {
-		if notifyDispatcher != nil {
-			_ = notifyDispatcher.Close(context.Background())
-		}
+	if len(cfg.Bundles) > 0 {
+		err = registerBundles(svc, cfg.Bundles, fromBundles)
+	} else {
+		err = registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.Downstream, cfg.DemoMode)
+	}
+	if err != nil {
 		return err
 	}
 	if cfg.DemoMode {
 		// Also register the cross-system partial settlement, SQL write gate, and CI PR merge gate demo tools.
-		if err := registerDemoSettlement(svc, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
-			if notifyDispatcher != nil {
-				_ = notifyDispatcher.Close(context.Background())
+		for _, register := range []func(*firewall.Service, string, string, executor.Executor) error{registerDemoSettlement, registerDemoSQL, registerDemoCIMerge} {
+			if err := register(svc, cfg.FactEndpoint, cfg.FactToken, cfg.Downstream); err != nil {
+				return err
 			}
-			return err
-		}
-		if err := registerDemoSQL(svc, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
-			if notifyDispatcher != nil {
-				_ = notifyDispatcher.Close(context.Background())
-			}
-			return err
-		}
-		if err := registerDemoCIMerge(svc, cfg.FactEndpoint, cfg.FactToken, cfg.ExecEndpoint); err != nil {
-			if notifyDispatcher != nil {
-				_ = notifyDispatcher.Close(context.Background())
-			}
-			return err
 		}
 	}
 
+	counts.known(svc)
+	counts.observe(store, svc, time.Now,
+		func(ctx context.Context) (census, error) { return countActions(ctx, db) },
+		func(ctx context.Context) (backlog, error) { return countMessages(ctx, db) })
+
+	var handler http.Handler
+	if role == roleWorker {
+		handler, err = api.NewProbes(api.Options{Service: svc, Readiness: store.Ready})
+	} else {
+		handler, err = newConsole(cfg, svc, store.Ready, demoRoles)
+	}
+	if err != nil {
+		return err
+	}
+
+	httpSrv := newHTTPServer(handler, waitBudget(svc, cfg.Timing))
+	ln, err := net.Listen("tcp", cfg.Addr)
+	if err != nil {
+		return fmt.Errorf("listen: %w", err)
+	}
+	var work *worker.Worker
+	if role != roleAPI {
+		wc := worker.Config{Engine: svc, Concurrency: cfg.Timing.Concurrency, Poll: cfg.Timing.Poll, SweepInterval: cfg.Timing.Sweep}
+		if wc.Jobs, wc.Deliver, err = maintain(store, cfg.Maintenance, executorID, counts); err == nil {
+			work, err = worker.New(wc)
+		}
+	}
+	if err == nil && registry != nil {
+		var address string
+		var stopMetrics func()
+		if address, stopMetrics, err = serveMetrics(cfg.Maintenance.MetricsAddr, registry); err == nil {
+			defer stopMetrics()
+			slog.Info("action-firewall offers metrics without a sign-in, so keep the address private", "address", address, "path", "/metrics")
+		}
+	}
+	if err == nil {
+		// The last step, since the waiting actions belong to this process from here on.
+		err = takeOver(ctx, svc, store, cfg)
+	}
+	if err != nil {
+		_ = ln.Close()
+		return err
+	}
+	if cfg.AskFirst {
+		slog.Warn("action-firewall asks the downstream before every execution, as after a restore; see docs/operations/backup-restore.md")
+	}
+	stopPolicies := inBackground(svc.RunPolicies)
+	defer stopPolicies()
+	var stopWorker func(context.Context) error
+	if work != nil {
+		stopWorker = startWorker(work)
+	}
+	fmt.Fprintf(out, "action-firewall v%s listening on %s (role=%s, demo_mode=%v, shadow_mode=%v)\n", api.Version, ln.Addr(), role, cfg.DemoMode, cfg.ShadowMode)
+	slog.Info("a shutdown may take this long; a supervisor must not kill the process earlier", "stop_grace_period", stopGrace(svc, cfg.Timing).String())
+	served := make(chan error, 1)
+	go func() {
+		served <- httpSrv.Serve(ln)
+		cancel()
+	}()
+
+	<-ctx.Done()
+	cancel() // a second signal ends the process without waiting
+	err = shutdown(httpSrv, svc, stopWorker, shutdownTimeout(svc, cfg.Timing))
+	if serveErr := <-served; !errors.Is(serveErr, http.ErrServerClosed) {
+		err = errors.Join(fmt.Errorf("serve: %w", serveErr), err)
+	}
+	return err
+}
+
+// takeOver checks what is stored against the secrets and the files of this process and
+// makes its policies the current ones (ADR 0001 section 11).
+func takeOver(ctx context.Context, svc *firewall.Service, store *mysql.Store, cfg serverConfig) error {
+	if err := store.Ready(ctx); err != nil {
+		return fmt.Errorf("the database schema is not up to date, run action-firewall migrate first: %w", err)
+	}
+	slog.Info("action-firewall uses these secrets, the current one of each kind first", "key_ids", svc.KeyIDs())
+	switch err := svc.CheckSlots(ctx); {
+	case errors.Is(err, firewall.ErrOrphanedSlots) && cfg.AllowOrphans:
+		slog.Warn("action-firewall may execute actions of a dropped idempotency secret again if they are submitted again", "error", err)
+	case errors.Is(err, firewall.ErrOrphanedSlots):
+		return fmt.Errorf("%w: actions that hold them could be executed twice. Set ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS to the secret with this id "+
+			"and run action-firewall secrets rekey-slots before it is removed, or accept that with ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS=true", err)
+	case err != nil:
+		return fmt.Errorf("check the idempotency slots: %w", err)
+	}
+	return svc.LoadPolicies(ctx)
+}
+
+// newConsole builds everything that answers callers and approvers.
+func newConsole(cfg serverConfig, svc *firewall.Service, ready func(context.Context) error, demoRoles []api.DemoRole) (http.Handler, error) {
+	callerAuth, err := identity.NewStaticAPIKeys(cfg.CallerTokens)
+	if err != nil {
+		return nil, fmt.Errorf("configure caller tokens: %w", err)
+	}
+	approverAuth, err := identity.NewStaticApproverTokens(cfg.ApproverTokens)
+	if err != nil {
+		return nil, fmt.Errorf("configure approver tokens: %w", err)
+	}
 	var apiServer *api.Server
 	var demoHandler api.DemoHandler
 	var callers identity.Authenticator = callerAuth
 	var approvers identity.ApproverAuthenticator = approverAuth
+	if cfg.SignIn != nil {
+		callers, approvers = cfg.SignIn.CallersNextTo(callers), cfg.SignIn.ApproversNextTo(approvers)
+	}
 	if cfg.DemoMode {
 		handler := &httpDemoHandler{
 			backendURL: cfg.DemoBackendURL,
@@ -262,56 +458,34 @@ func runServe(args []string, out io.Writer) error {
 		auth := roundAuth{callerAuth, approverAuth, handler}
 		callers, approvers = auth, auth
 	}
-
+	fixtures := loadBuiltinFixture
+	if len(cfg.Bundles) > 0 {
+		fixtures = bundleFixtures(svc)
+	}
 	uiHandler, err := webui.Handler()
 	if err != nil {
-		return fmt.Errorf("init web ui: %w", err)
+		return nil, fmt.Errorf("init web ui: %w", err)
 	}
-
 	apiServer, err = api.New(api.Options{
 		Service:       svc,
 		CallerAuth:    callers,
 		ApproverAuth:  approvers,
-		AuditPath:     cfg.AuditPath,
+		SignIn:        cfg.SignIn,
 		StorageMode:   "mysql",
 		DemoMode:      cfg.DemoMode,
 		Demo:          demoHandler,
 		AllowedOrigin: cfg.AllowedOrigin,
 		UI:            uiHandler,
-		Readiness: func(rctx context.Context) error {
-			return db.PingContext(rctx)
-		},
-		Fixtures: loadBuiltinFixture,
+		Readiness:     ready,
+		Fixtures:      fixtures,
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
-
-	handler := apiServer.Handler()
 	if cfg.DemoMode {
-		handler = guardDemo(handler)
+		return guardDemo(apiServer.Handler()), nil
 	}
-	httpSrv := &http.Server{
-		Addr:              cfg.Addr,
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-	}
-	go func() {
-		fmt.Fprintf(out, "action-firewall v%s listening on %s (demo_mode=%v, shadow_mode=%v)\n", api.Version, cfg.Addr, cfg.DemoMode, cfg.ShadowMode)
-		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Error("server error", "error", err)
-			cancel()
-		}
-	}()
-
-	<-ctx.Done()
-	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer shutdownCancel()
-	err = httpSrv.Shutdown(shutdownCtx)
-	if notifyDispatcher != nil {
-		_ = notifyDispatcher.Close(shutdownCtx)
-	}
-	return err
+	return apiServer.Handler(), nil
 }
 
 func parseNotifyChannels(raw string) (map[string]notify.ChannelConfig, error) {
@@ -329,7 +503,7 @@ func parseNotifyChannels(raw string) (map[string]notify.ChannelConfig, error) {
 	return out, nil
 }
 
-func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factToken, execEndpoint string, demo bool) error {
+func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factToken string, downstream executor.Executor, demo bool) error {
 	defBytes, err := readBounded(defPath, 64<<10)
 	if err != nil {
 		return err
@@ -350,6 +524,7 @@ func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factT
 		Engine:     engine,
 		PolicyPath: filepath.Clean(polPath),
 		PolicyYAML: polBytes,
+		Executor:   downstream,
 	}
 	if factEndpoint != "" {
 		reg.Facts = facts.HTTPProvider{
@@ -360,11 +535,6 @@ func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factT
 	}
 	if demo && reg.Facts != nil {
 		reg.Facts = demoFacts{reg.Facts}
-	}
-	if execEndpoint != "" {
-		reg.Executor = executor.HTTPExecutor{
-			Endpoint: execEndpoint,
-		}
 	}
 	return svc.RegisterAction(reg)
 }
@@ -455,7 +625,7 @@ policies:
     reason_code: SETTLEMENT_READY
 `
 
-func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken, execEndpoint string) error {
+func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken string, downstream executor.Executor) error {
 	def, err := envelope.LoadActionDefinition([]byte(demoSettlementDefYAML), staging.IsKnownCounter)
 	if err != nil {
 		return err
@@ -473,7 +643,7 @@ func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken, exec
 			Token:    factToken,
 			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
 		}},
-		Executor: executor.HTTPExecutor{Endpoint: execEndpoint},
+		Executor: downstream,
 	})
 }
 
@@ -538,7 +708,7 @@ counters:
 approval_ttl: 30m
 `
 
-func registerDemoSQL(svc *firewall.Service, factEndpoint, factToken, execEndpoint string) error {
+func registerDemoSQL(svc *firewall.Service, factEndpoint, factToken string, downstream executor.Executor) error {
 	def, err := envelope.LoadActionDefinition([]byte(demoSQLDefYAML), staging.IsKnownCounter)
 	if err != nil {
 		return err
@@ -560,11 +730,11 @@ func registerDemoSQL(svc *firewall.Service, factEndpoint, factToken, execEndpoin
 			Token:    factToken,
 			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
 		}},
-		Executor: executor.HTTPExecutor{Endpoint: execEndpoint},
+		Executor: downstream,
 	})
 }
 
-func registerDemoCIMerge(svc *firewall.Service, factEndpoint, factToken, execEndpoint string) error {
+func registerDemoCIMerge(svc *firewall.Service, factEndpoint, factToken string, downstream executor.Executor) error {
 	def, err := envelope.LoadActionDefinition([]byte(demoCIMergeDefYAML), staging.IsKnownCounter)
 	if err != nil {
 		return err
@@ -586,7 +756,7 @@ func registerDemoCIMerge(svc *firewall.Service, factEndpoint, factToken, execEnd
 			Token:    factToken,
 			Rules:    facts.Rules{MaxAge: 2 * time.Minute, MaxSkew: 5 * time.Second, RequireAll: true},
 		}},
-		Executor: executor.HTTPExecutor{Endpoint: execEndpoint},
+		Executor: downstream,
 	})
 }
 
@@ -748,7 +918,13 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 	return callers, approvers, roles
 }
 
-func loadTokenMaps(demoMode bool) (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole, error) {
+func demoModeSet() bool {
+	value := os.Getenv("ACTION_FIREWALL_DEMO_MODE")
+	return strings.EqualFold(value, "true") || value == "1"
+}
+
+// loadTokenMaps reads the static tokens. They are optional for a use that signIn covers.
+func loadTokenMaps(demoMode bool, signIn *oidc.Provider) (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole, error) {
 	if demoMode {
 		callers, approvers, roles := newDemoTokenMaps()
 		return callers, approvers, roles, nil
@@ -766,8 +942,8 @@ func loadTokenMaps(demoMode bool) (map[string]identity.Binding, map[string]ident
 			return nil, nil, nil, fmt.Errorf("parse ACTION_FIREWALL_APPROVER_TOKENS: %w", err)
 		}
 	}
-	if len(callers) == 0 || len(approvers) == 0 {
-		return nil, nil, nil, errors.New("caller and approver token maps must be configured (or enable ACTION_FIREWALL_DEMO_MODE=true)")
+	if len(callers) == 0 && (signIn == nil || !signIn.HasCallers()) || len(approvers) == 0 && (signIn == nil || !signIn.HasApprovers()) {
+		return nil, nil, nil, errors.New("caller and approver token maps must be configured, or ACTION_FIREWALL_OIDC_CONFIG for both uses (or enable ACTION_FIREWALL_DEMO_MODE=true)")
 	}
 	return callers, approvers, nil, nil
 }
@@ -1122,7 +1298,9 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return finish(code, out, err)
 
 	case "if_match_conflict":
-		if err := postBackend("/demo/bump-after-facts", map[string]any{"target_id": "order_conflict", "enabled": true}); err != nil {
+		// Facts are read for the decision and again right before the execution. The
+		// order changes after the second read, when only If-Match can notice.
+		if err := postBackend("/demo/bump-after-facts", map[string]any{"target_id": "order_conflict", "enabled": true, "reads": 2}); err != nil {
 			return nil, err
 		}
 		code, out, err := submit(demoTokComCallerAlice, map[string]any{
@@ -1313,11 +1491,20 @@ func validateFactToken(token, endpoint string, demoMode bool) error {
 		}
 		return nil
 	}
-	if len(token) < 16 {
-		return fmt.Errorf("ACTION_FIREWALL_FACT_TOKEN must be at least 16 bytes (got %d)", len(token))
+	if err := checkFactToken(token, demoMode); err != nil {
+		return fmt.Errorf("ACTION_FIREWALL_FACT_TOKEN %w", err)
 	}
-	if isPublicOrPlaceholder(token) {
-		return errors.New("ACTION_FIREWALL_FACT_TOKEN must not use a public demo or placeholder value in non-demo mode")
+	return nil
+}
+
+func checkFactToken(token string, demoMode bool) error {
+	switch {
+	case demoMode:
+		return nil
+	case len(token) < 16:
+		return fmt.Errorf("must be at least 16 bytes (got %d)", len(token))
+	case isPublicOrPlaceholder(token):
+		return errors.New("must not use a public demo or placeholder value in non-demo mode")
 	}
 	return nil
 }

@@ -1,4 +1,4 @@
-import { Bell, ExternalLink } from 'lucide-react';
+import { Bell, ChevronRight, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
 import { useI18n } from '../i18n';
 import type { StepNotificationGroup } from '../types';
@@ -15,7 +15,7 @@ const PLATFORM_ACCENT: Record<string, string> = {
   feishu: 'border-l-blue-500',
   slack: 'border-l-emerald-600',
   wecom: 'border-l-sky-600',
-  dingtalk: 'border-l-indigo-600',
+  dingtalk: 'border-l-navy-600',
   generic: 'border-l-slate-700',
 };
 
@@ -63,31 +63,31 @@ export function NotificationPreviewCard({ groups }: { groups: StepNotificationGr
   const np = t.playground.notifyPreview;
 
   return (
-    <div className="mt-3 rounded-lg border border-sky-200 bg-sky-50/40 p-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-1.5 font-semibold text-slate-800">
-          <Bell className="h-3.5 w-3.5 text-sky-700 shrink-0" />
-          <span>{np.title}</span>
+    <details className="group mt-3 rounded-xl border border-border bg-white text-sm">
+      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-lg px-4 py-3 hover:bg-slate-50 [&::-webkit-details-marker]:hidden">
+          <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 group-open:rotate-90" aria-hidden="true" />
+          <Bell className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
+          <span className="font-medium text-slate-900">{np.title}</span>
           {groups.map((g) => (
-            <span key={g.channel_id} className="rounded bg-white px-1.5 py-0.5 font-mono text-[10px] text-sky-800 ring-1 ring-sky-200">
+            <span key={g.channel_id} className="text-slate-500">
               #{g.channel_id}
             </span>
           ))}
-        </div>
-        <span className="text-[10px] text-slate-500">
-          {np.noticePrefix} <code className="font-mono">ACTION_FIREWALL_NOTIFY_CHANNELS</code> {np.noticeSuffix}
-        </span>
-      </div>
+      </summary>
+      <div className="border-t border-border px-4 pb-4 pt-3">
+        <p className="text-slate-500">
+          {np.noticePrefix} <code className="font-mono text-xs">ACTION_FIREWALL_NOTIFY_CHANNELS</code> {np.noticeSuffix}
+        </p>
 
-      <div className="mt-2 flex flex-wrap gap-1">
+      <div className="mt-3 flex flex-wrap gap-1.5">
         {first.previews.map((p) => (
           <button
             key={p.platform}
             type="button"
             onClick={() => setPlatform(p.platform)}
-            className={`whitespace-nowrap shrink-0 rounded px-2 py-1 text-[11px] font-medium transition-colors ${
+            className={`shrink-0 whitespace-nowrap rounded-xl px-3 py-1.5 text-sm font-medium transition-colors ${
               active.platform === p.platform
-                ? 'bg-slate-900 text-white'
+                ? 'bg-accent-50 text-accent-700 ring-1 ring-accent-200'
                 : 'bg-white text-slate-600 ring-1 ring-slate-200 hover:bg-slate-50'
             }`}
           >
@@ -96,40 +96,41 @@ export function NotificationPreviewCard({ groups }: { groups: StepNotificationGr
         ))}
       </div>
 
-      <div className={`mt-2 rounded-md border border-slate-200 border-l-4 ${PLATFORM_ACCENT[active.platform] || 'border-l-slate-600'} bg-white p-3 shadow-xs`}>
+      <div className={`mt-3 rounded-xl border border-slate-200 border-l-4 ${PLATFORM_ACCENT[active.platform] || 'border-l-slate-600'} bg-white p-4`}>
         <div className="flex items-start justify-between gap-2">
           <div className="min-w-0 font-semibold text-slate-900 leading-snug">{active.title}</div>
-          <span className="whitespace-nowrap shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] text-slate-600">
+          <span className="shrink-0 whitespace-nowrap text-slate-500">
             {PLATFORM_LABELS[active.platform]}
           </span>
         </div>
 
-        <dl className="mt-2.5 divide-y divide-slate-100 border-t border-slate-100 text-[11px]">
+        <dl className="mt-2.5 divide-y divide-slate-100 border-t border-slate-100 text-sm">
           {kvFields.map((field, i) => (
-            <div key={`${field.label}-${i}`} className="grid grid-cols-[minmax(88px,auto)_minmax(0,1fr)] gap-2 py-1.5">
-              <dt className="font-medium text-slate-500 whitespace-nowrap">{np.fields[field.label] || field.label}</dt>
-              <dd className="font-mono text-slate-800 break-words">{field.value}</dd>
+            <div key={`${field.label}-${i}`} className="grid grid-cols-[7rem_minmax(0,1fr)] gap-3 py-2">
+              <dt className="text-slate-500">{np.fields[field.label] || field.label}</dt>
+              <dd className="break-words text-slate-900">{field.value}</dd>
             </div>
           ))}
         </dl>
 
         {hasConsoleLink && (
           <div className="mt-2 pt-1">
-            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded bg-slate-900 px-2.5 py-1 text-[10px] font-medium text-white">
-              {np.openConsole} <ExternalLink className="h-2.5 w-2.5 shrink-0" />
+            <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl bg-navy-700 px-3 py-1.5 text-sm font-medium text-white">
+              {np.openConsole} <ExternalLink className="h-3.5 w-3.5 shrink-0" />
             </span>
           </div>
         )}
 
         <details className="mt-2.5 border-t border-slate-100 pt-2">
-          <summary className="cursor-pointer text-[11px] font-medium text-slate-500 hover:text-slate-800">
+          <summary className="cursor-pointer text-sm text-slate-500 hover:text-slate-800">
             {np.inspectPrefix} {PLATFORM_LABELS[active.platform]} {np.inspectSuffix}
           </summary>
-          <pre className="mt-2 max-h-48 overflow-auto rounded bg-slate-950 p-2.5 font-mono text-[10px] leading-relaxed text-emerald-200">
+          <pre className="mt-2 max-h-48 overflow-auto rounded-xl bg-slate-100 p-4 font-mono text-xs leading-relaxed text-slate-800">
             {JSON.stringify(active.payload, null, 2)}
           </pre>
         </details>
       </div>
-    </div>
+      </div>
+    </details>
   );
 }

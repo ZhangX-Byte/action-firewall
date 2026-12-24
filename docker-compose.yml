@@ -1,3 +1,94 @@
+x-gateway-environment: &gateway-environment
+  # Shared by the API and the worker: one signs and stores what the other checks.
+  PORT: ":8080"
+  ACTION_FIREWALL_MYSQL_DSN: &dsn ${MYSQL_USER:-action_firewall}:${MYSQL_PASSWORD:-demo-app-change-me}@tcp(mysql:3306)/${MYSQL_DATABASE:-action_firewall}?parseTime=true&loc=UTC
+  ACTION_FIREWALL_DEMO_MODE: ${ACTION_FIREWALL_DEMO_MODE:-true}
+  ACTION_FIREWALL_DEMO_BACKEND_URL: ${ACTION_FIREWALL_DEMO_BACKEND_URL:-http://demo-backend:8090}
+  ACTION_FIREWALL_FACT_ENDPOINT: ${ACTION_FIREWALL_FACT_ENDPOINT:-}
+  ACTION_FIREWALL_FACT_TOKEN: ${ACTION_FIREWALL_FACT_TOKEN:-demo-fact-token-0123456789}
+  ACTION_FIREWALL_EXEC_ENDPOINT: ${ACTION_FIREWALL_EXEC_ENDPOINT:-}
+  ACTION_FIREWALL_QUERY_ENDPOINT: ${ACTION_FIREWALL_QUERY_ENDPOINT:-}
+  ACTION_FIREWALL_VERIFIES_CREDENTIAL: ${ACTION_FIREWALL_VERIFIES_CREDENTIAL:-}
+  ACTION_FIREWALL_EXECUTION_TIMEOUT: ${ACTION_FIREWALL_EXECUTION_TIMEOUT:-}
+  ACTION_FIREWALL_EXECUTION_WINDOW: ${ACTION_FIREWALL_EXECUTION_WINDOW:-}
+  ACTION_FIREWALL_CREDENTIAL_TTL: ${ACTION_FIREWALL_CREDENTIAL_TTL:-}
+  ACTION_FIREWALL_SYNC_WAIT: ${ACTION_FIREWALL_SYNC_WAIT:-}
+  ACTION_FIREWALL_WORKER_CONCURRENCY: ${ACTION_FIREWALL_WORKER_CONCURRENCY:-}
+  ACTION_FIREWALL_WORKER_POLL: ${ACTION_FIREWALL_WORKER_POLL:-}
+  ACTION_FIREWALL_SWEEP_INTERVAL: ${ACTION_FIREWALL_SWEEP_INTERVAL:-}
+  ACTION_FIREWALL_APPROVAL_WEBHOOK_URL: ${ACTION_FIREWALL_APPROVAL_WEBHOOK_URL:-}
+  ACTION_FIREWALL_RESULT_WEBHOOK_URL: ${ACTION_FIREWALL_RESULT_WEBHOOK_URL:-}
+  ACTION_FIREWALL_WEBHOOK_SECRET: ${ACTION_FIREWALL_WEBHOOK_SECRET:-}
+  ACTION_FIREWALL_SHADOW_MODE: ${ACTION_FIREWALL_SHADOW_MODE:-false}
+  ACTION_FIREWALL_SHADOW_NOTIFY: ${ACTION_FIREWALL_SHADOW_NOTIFY:-false}
+  ACTION_FIREWALL_CONSOLE_URL: ${ACTION_FIREWALL_CONSOLE_URL:-}
+  ACTION_FIREWALL_NOTIFY_CHANNELS: ${ACTION_FIREWALL_NOTIFY_CHANNELS:-}
+  ACTION_FIREWALL_IDEMPOTENCY_SECRET: ${ACTION_FIREWALL_IDEMPOTENCY_SECRET:-demo-idempotency-secret-0123456789abcdef}
+  ACTION_FIREWALL_APPROVAL_SECRET: ${ACTION_FIREWALL_APPROVAL_SECRET:-demo-approval-secret-0123456789abcdef01}
+  ACTION_FIREWALL_CREDENTIAL_SECRET: ${ACTION_FIREWALL_CREDENTIAL_SECRET:-demo-credential-secret-0123456789abcdef}
+  # Only during a rotation, see .env.example
+  ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS: ${ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS:-}
+  ACTION_FIREWALL_APPROVAL_SECRET_PREVIOUS: ${ACTION_FIREWALL_APPROVAL_SECRET_PREVIOUS:-}
+  ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS: ${ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS:-}
+  ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS: ${ACTION_FIREWALL_WEBHOOK_SECRET_PREVIOUS:-}
+  ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS: ${ACTION_FIREWALL_ALLOW_ORPHANED_SLOTS:-}
+  # Only after a restore, see docs/operations/backup-restore.md
+  ACTION_FIREWALL_ASK_FIRST: ${ACTION_FIREWALL_ASK_FIRST:-}
+  ACTION_FIREWALL_CALLER_TOKENS: ${ACTION_FIREWALL_CALLER_TOKENS:-}
+  ACTION_FIREWALL_APPROVER_TOKENS: ${ACTION_FIREWALL_APPROVER_TOKENS:-}
+  ACTION_FIREWALL_ALLOWED_ORIGIN: ${ACTION_FIREWALL_ALLOWED_ORIGIN:-}
+  # The next two are a file and a directory of this host, which have to exist; the volumes below bring them in.
+  ACTION_FIREWALL_OIDC_CONFIG: ${ACTION_FIREWALL_OIDC_CONFIG:+/app/oidc.yaml}
+  OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+  ACTION_FIREWALL_ANCHOR_DIR: ${ACTION_FIREWALL_ANCHOR_DIR:+/app/anchors}
+  ACTION_FIREWALL_ANCHOR_WEBHOOK_URL: ${ACTION_FIREWALL_ANCHOR_WEBHOOK_URL:-}
+  ACTION_FIREWALL_OUTBOX_RETENTION: ${ACTION_FIREWALL_OUTBOX_RETENTION:-}
+  # For example ":9464". It is reachable inside of the network of this file only: do not publish it.
+  ACTION_FIREWALL_METRICS_ADDR: ${ACTION_FIREWALL_METRICS_ADDR:-}
+  # Set it to a directory on this host; the volume below brings it into the containers.
+  # Without it the two files are used. A token variable that a bundle names has to be
+  # added to this list, and its endpoints are those that a container can reach: the
+  # examples need http://demo-backend:8090.
+  ACTION_FIREWALL_ACTIONS_DIR: ${ACTION_FIREWALL_ACTIONS_DIR:+/app/actions}
+  ACTION_FIREWALL_POLICY_PATH: ${ACTION_FIREWALL_POLICY_PATH:-policies/refund.yaml}
+  ACTION_FIREWALL_DEFINITION_PATH: ${ACTION_FIREWALL_DEFINITION_PATH:-examples/refund-demo/action-definition.yaml}
+
+x-gateway: &gateway
+  build: .
+  # A shutdown takes up to 80s with the default timeouts: the longest recheck and
+  # execution, then open requests and notifications. The log says how long it is
+  # with other settings.
+  stop_grace_period: 90s
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+    demo-backend:
+      condition: service_healthy
+  volumes:
+    - audit_data:/app/data
+    # What is not there is an error. Docker would create an empty directory instead and hide,
+    # for example, that the mount for the anchors is missing.
+    - type: bind
+      source: ${ACTION_FIREWALL_ACTIONS_DIR:-./examples/actions}
+      target: /app/actions
+      read_only: true
+      bind: &existing
+        create_host_path: false
+    - type: bind
+      source: ${ACTION_FIREWALL_OIDC_CONFIG:-./.env.example} # only a placeholder that exists
+      target: /app/oidc.yaml
+      read_only: true
+      bind: *existing
+    - type: bind
+      source: ${ACTION_FIREWALL_ANCHOR_DIR:-./.env.example} # the same
+      target: /app/anchors
+      bind: *existing
+  healthcheck:
+    test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
+    interval: 5s
+    timeout: 3s
+    retries: 15
+
 services:
   mysql:
     image: mysql:8.4
@@ -25,50 +116,43 @@ services:
       DEMO_BACKEND_ADDR: ":8090"
       DEMO_FACT_TOKEN: ${ACTION_FIREWALL_FACT_TOKEN:-demo-fact-token-0123456789}
       ACTION_FIREWALL_CREDENTIAL_SECRET: ${ACTION_FIREWALL_CREDENTIAL_SECRET:-demo-credential-secret-0123456789abcdef}
+      ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS: ${ACTION_FIREWALL_CREDENTIAL_SECRET_PREVIOUS:-}
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8090/healthz"]
       interval: 5s
       timeout: 3s
       retries: 10
 
-  action-firewall:
+  migrate:
     build: .
-    ports:
-      - "127.0.0.1:${PORT:-8080}:8080"
+    command: ["migrate"]
+    restart: "no"
+    healthcheck:
+      disable: true # the one of the image is for serve
     depends_on:
       mysql:
         condition: service_healthy
-      demo-backend:
-        condition: service_healthy
     environment:
-      PORT: ":8080"
-      ACTION_FIREWALL_MYSQL_DSN: ${MYSQL_USER:-action_firewall}:${MYSQL_PASSWORD:-demo-app-change-me}@tcp(mysql:3306)/${MYSQL_DATABASE:-action_firewall}?parseTime=true&loc=UTC
-      ACTION_FIREWALL_AUTO_MIGRATE: ${ACTION_FIREWALL_AUTO_MIGRATE:-true}
-      ACTION_FIREWALL_DEMO_MODE: ${ACTION_FIREWALL_DEMO_MODE:-true}
-      ACTION_FIREWALL_DEMO_BACKEND_URL: ${ACTION_FIREWALL_DEMO_BACKEND_URL:-http://demo-backend:8090}
-      ACTION_FIREWALL_FACT_ENDPOINT: ${ACTION_FIREWALL_FACT_ENDPOINT:-}
-      ACTION_FIREWALL_FACT_TOKEN: ${ACTION_FIREWALL_FACT_TOKEN:-demo-fact-token-0123456789}
-      ACTION_FIREWALL_EXEC_ENDPOINT: ${ACTION_FIREWALL_EXEC_ENDPOINT:-}
-      ACTION_FIREWALL_SHADOW_MODE: ${ACTION_FIREWALL_SHADOW_MODE:-false}
-      ACTION_FIREWALL_SHADOW_NOTIFY: ${ACTION_FIREWALL_SHADOW_NOTIFY:-false}
-      ACTION_FIREWALL_CONSOLE_URL: ${ACTION_FIREWALL_CONSOLE_URL:-}
-      ACTION_FIREWALL_NOTIFY_CHANNELS: ${ACTION_FIREWALL_NOTIFY_CHANNELS:-}
-      ACTION_FIREWALL_IDEMPOTENCY_SECRET: ${ACTION_FIREWALL_IDEMPOTENCY_SECRET:-demo-idempotency-secret-0123456789abcdef}
-      ACTION_FIREWALL_APPROVAL_SECRET: ${ACTION_FIREWALL_APPROVAL_SECRET:-demo-approval-secret-0123456789abcdef01}
-      ACTION_FIREWALL_CREDENTIAL_SECRET: ${ACTION_FIREWALL_CREDENTIAL_SECRET:-demo-credential-secret-0123456789abcdef}
-      ACTION_FIREWALL_CALLER_TOKENS: ${ACTION_FIREWALL_CALLER_TOKENS:-}
-      ACTION_FIREWALL_APPROVER_TOKENS: ${ACTION_FIREWALL_APPROVER_TOKENS:-}
-      ACTION_FIREWALL_ALLOWED_ORIGIN: ${ACTION_FIREWALL_ALLOWED_ORIGIN:-}
-      ACTION_FIREWALL_POLICY_PATH: ${ACTION_FIREWALL_POLICY_PATH:-policies/refund.yaml}
-      ACTION_FIREWALL_DEFINITION_PATH: ${ACTION_FIREWALL_DEFINITION_PATH:-examples/refund-demo/action-definition.yaml}
+      ACTION_FIREWALL_MYSQL_DSN: *dsn
+
+  # Answers callers and approvers. It executes nothing.
+  action-firewall:
+    <<: *gateway
+    command: ["serve", "--role=api"]
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    environment:
+      <<: *gateway-environment
       ACTION_FIREWALL_AUDIT_PATH: /app/data/audit.jsonl
-    volumes:
-      - audit_data:/app/data
-    healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/readyz"]
-      interval: 5s
-      timeout: 3s
-      retries: 15
+
+  # Executes permitted actions, asks about unknown results and delivers messages.
+  # Without it actions stay APPROVED until their execution window ends.
+  worker:
+    <<: *gateway
+    command: ["serve", "--role=worker"]
+    environment:
+      <<: *gateway-environment
+      ACTION_FIREWALL_AUDIT_PATH: /app/data/audit-worker.jsonl
 
 volumes:
   mysql_data:
