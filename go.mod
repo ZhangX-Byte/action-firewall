@@ -6,7 +6,9 @@ require (
 	cel.dev/cel-go v0.33.5
 	github.com/go-sql-driver/mysql v1.11.0
 	github.com/modelcontextprotocol/go-sdk v1.9.1
+	github.com/pelletier/go-toml/v2 v2.4.3
 	github.com/pingcap/tidb/pkg/parser v0.0.0-20261215194157-6cb54a255d00
+	github.com/tailscale/hujson v0.0.0-20221223112325-20486734a56a
 	go.yaml.in/yaml/v3 v3.0.6
 	golang.org/x/text v0.41.0
 )

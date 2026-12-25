@@ -77,6 +77,9 @@ func TestDecisionsWaitForAnActivation(t *testing.T) {
 	}
 	in.reachesRound(approved, 2)
 	in.reachesRound(large, 2)
+	// settle cannot see a pending action until reevaluation queues its next
+	// approval. Wait for that round before comparing intents and outbox rows.
+	in.reachesRoundAnd(waiting, 2, in.current())
 	in.reaches(small, 20*time.Second, staging.Succeeded)
 	in.reaches(denied, 20*time.Second, staging.Rejected)
 	for _, id := range []string{a.id(), approved, large, small, denied} {

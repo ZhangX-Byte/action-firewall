@@ -34,7 +34,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
-const Version = "1.1.0"
+const Version = "1.2.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {

@@ -30,6 +30,23 @@ action-firewall demo
 >
 > Installing from source via `go install` only embeds the minimal placeholder HTML (so `go test ./...` stays Node-free). For the full Web Console in a single binary, use `scripts/install.sh` or download a prebuilt archive from GitHub Releases.
 
+#### Connect a coding tool over MCP
+
+With the demo running, use a second terminal to register it with your client.
+For example, to connect Codex:
+
+```sh
+action-firewall mcp configure codex --demo --apply
+```
+
+Omit `--apply` to preview the change. Restart the client and look for
+`action_firewall`. The client starts a stdio bridge to the running gateway.
+Requests show up in the same Engineering Inbox. This requires a build with
+`mcp configure`. The v1.1.0 release supports direct Streamable HTTP.
+
+[Setup for Codex, Claude Code, Cursor, Antigravity, WorkBuddy Code and OpenCode](docs/mcp.md)
+includes team credentials, a synthetic test request and removal.
+
 #### Uninstall the standalone binary
 
 Stop the demo with `Ctrl+C`, then run the following command to remove the binary. Audit logs, configuration, and MySQL data are preserved.

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -163,13 +164,18 @@ func TestConformanceFindsMistakes(t *testing.T) {
 		}, want: []string{"without a credential: HTTP 500", "query for something unknown: HTTP 404, but only 200 counts", "WRONG      execution: HTTP 500"}},
 		"the second request is refused": {change: func(s *testedService) {
 			real := s.mux["/execute"]
-			seen := map[string]bool{}
+			var seen sync.Map
 			s.mux["/execute"] = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if key := r.Header.Get("Idempotency-Key"); seen[key] {
+				key := r.Header.Get("Idempotency-Key")
+				var duplicate bool
+				if r.Header.Get("Authorization") != "" {
+					_, duplicate = seen.LoadOrStore(key, true)
+				} else {
+					_, duplicate = seen.Load(key)
+				}
+				if duplicate {
 					answer(409, `duplicate`).ServeHTTP(w, r)
 					return
-				} else if r.Header.Get("Authorization") != "" {
-					seen[key] = true
 				}
 				real.ServeHTTP(w, r)
 			})

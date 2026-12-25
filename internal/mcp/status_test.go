@@ -78,6 +78,13 @@ func TestActionStatusTool(t *testing.T) {
 			if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
 				t.Error("the tool does not say that it only reads")
 			}
+			schema, _ := json.Marshal(tool.OutputSchema)
+			var output struct {
+				Properties map[string]map[string]any `json:"properties"`
+			}
+			if err := json.Unmarshal(schema, &output); err != nil || output.Properties["result"] == nil {
+				t.Fatalf("MCP clients need an object schema for result: %s", schema)
+			}
 			return
 		}
 	}

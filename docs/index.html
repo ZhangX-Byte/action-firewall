@@ -84,8 +84,8 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <a class="release-pill" href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer">
-            <span class="release-ver">v1.1.0</span><span aria-hidden="true">·</span>
-            <span data-i18n="hero.releaseText">Stable 1.x, Go SDK &amp; OIDC sign-in</span>
+            <span class="release-ver">v1.2.0</span><span aria-hidden="true">·</span>
+            <span data-i18n="hero.releaseText">MCP stdio &amp; one-command setup</span>
           </a>
           <h1 data-i18n-html="hero.title"><span>Set permissions for</span><em>your AI coding tools.</em></h1>
           <p class="hero-sub" data-i18n="hero.desc">Connect your coding assistant over MCP. Let it update staging, ask a teammate before it writes to production, and block changes without a WHERE clause.</p>
@@ -156,7 +156,7 @@
                 <pre><code>curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.sh | sh
 action-firewall demo</code></pre>
               </div>
-              <p data-i18n-html="connect.caller"></p>
+              <p id="http-caller" data-i18n-html="connect.caller"></p>
             </div>
             <div id="team-setup" hidden>
               <p data-i18n-html="connect.teamInfo"></p>
@@ -173,7 +173,13 @@ action-firewall demo</code></pre>
             </details>
           </div>
           <div class="setup-config">
-            <h3><span>02</span><span id="client-title"></span></h3>
+            <div class="setup-method">
+              <h3><span>02</span><span id="client-title"></span></h3>
+              <div class="switch-group">
+                <button type="button" data-transport="stdio" aria-pressed="true">stdio</button>
+                <button type="button" data-transport="http" aria-pressed="false">HTTP</button>
+              </div>
+            </div>
             <p id="client-help"></p>
             <div class="code-box" data-code-group="client">
               <div class="code-box-head"><span id="client-path"></span><button type="button" class="copy-btn" data-copy-group="client"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>

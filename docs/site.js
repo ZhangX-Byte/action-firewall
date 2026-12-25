@@ -432,26 +432,37 @@ function mcpConfig(client, url) {
 
 const clientButtons = $$('[data-client]');
 const modes = $$('[data-mode]');
+const transports = $$('[data-transport]');
 let connectionMode = 'local';
+let transport = 'stdio';
 function renderClient(button) {
   const key = button.dataset.client;
   const client = clients[key];
-  const local = connectionMode === 'local' && !client.httpsOnly;
+  const stdio = transport === 'stdio';
+  const local = connectionMode === 'local' && (stdio || !client.httpsOnly);
   const copy = I18N[currentLang].connect;
   choose(clientButtons, button);
   choose(modes, modes.find(b => b.dataset.mode === (local ? 'local' : 'team')));
-  $('[data-mode="local"]').disabled = !!client.httpsOnly;
+  choose(transports, transports.find(b => b.dataset.transport === transport));
+  $('[data-mode="local"]').disabled = !stdio && !!client.httpsOnly;
   $('#local-setup').hidden = !local;
   $('#team-setup').hidden = local;
   $('#start-label').textContent = local ? copy.start : copy.credentials;
-  $('#shell-setup').hidden = key === 'workbuddy' || key === 'antigravity';
-  $('#credential-note').textContent = key === 'workbuddy' ? copy.connector :
+  $('#http-caller').hidden = stdio;
+  $('#shell-setup').hidden = stdio ? local : key === 'workbuddy' || key === 'antigravity';
+  $('#credential-note').textContent = stdio ? (local ? copy.demoIdentity : copy.env) :
+    key === 'workbuddy' ? copy.connector :
     key === 'antigravity' ? copy.header : copy.env;
-  $('#client-title').textContent = copy.configure.replace('{tool}', button.textContent.trim());
-  $('#client-path').textContent = client.file;
-  $('#client-help').textContent = copy[key];
-  $('#client-code').textContent = mcpConfig(key, local ? 'http://127.0.0.1:8080/mcp' : 'https://af.example.com/mcp');
-  $('#client-docs').href = client.guide;
+  const tool = stdio && key === 'workbuddy' ? 'WorkBuddy Code CLI' : button.textContent.trim();
+  $('#client-title').textContent = copy.configure.replace('{tool}', tool);
+  $('#client-path').textContent = stdio ? 'CLI · stdio' : client.file;
+  $('#client-help').textContent = stdio ? copy.stdio : copy[key];
+  const profile = key === 'claudecode' ? 'claude-code' : key;
+  const endpoint = local ? '--demo' : '--url https://af.example.com/mcp';
+  $('#client-code').textContent = stdio
+    ? `action-firewall mcp configure ${profile} ${endpoint} --apply`
+    : mcpConfig(key, local ? 'http://127.0.0.1:8080/mcp' : 'https://af.example.com/mcp');
+  $('#client-docs').href = stdio && key === 'workbuddy' ? 'https://www.workbuddy.cn/docs/cli/mcp' : client.guide;
   $('#connection-check').textContent = local ? copy.localCheck : copy.teamCheck;
   $('#prompt-box').hidden = !local;
   const { target, sql } = previews.sql.staging_allow;
@@ -460,6 +471,10 @@ function renderClient(button) {
   for (const btn of $$('#connect .copy-btn')) resetCopyLabel(btn);
 }
 for (const button of clientButtons) button.addEventListener('click', () => renderClient(button));
+for (const button of transports) button.addEventListener('click', () => {
+  transport = button.dataset.transport;
+  renderClient($('[data-client][aria-pressed="true"]'));
+});
 for (const button of modes) button.addEventListener('click', () => {
   connectionMode = button.dataset.mode;
   renderClient($('[data-client][aria-pressed="true"]'));
@@ -496,7 +511,8 @@ $('#case-link').addEventListener('click', () => {
   if ($('#case-link').hash === '#connect') {
     connectionMode = 'local';
     const selected = $('[data-client][aria-pressed="true"]');
-    renderClient(clients[selected.dataset.client].httpsOnly ? clientButtons[0] : selected);
+    if (clients[selected.dataset.client].httpsOnly) transport = 'stdio';
+    renderClient(selected);
   }
 });
 

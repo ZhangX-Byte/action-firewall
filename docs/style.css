@@ -865,6 +865,7 @@ pre {
 }
 .setup-grid > div, .case-body > div { padding: clamp(20px, 2.4vw, 34px); }
 .setup-config { border-left: 1px solid var(--line); }
+.setup-method { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
 .setup-test { grid-column: 1 / -1; border-top: 1px solid var(--line); }
 .setup-grid h3 { display: flex; align-items: baseline; gap: 10px; font-size: 18px; }
 .setup-grid h3 span:first-child { font: 12px var(--mono); color: var(--meta); }

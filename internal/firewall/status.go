@@ -28,7 +28,9 @@ type ActionStatus struct {
 	ApprovalRoutes []string   `json:"approval_routes,omitempty"`
 	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
 	// Result is a json.RawMessage. As such it would get the schema of a byte array.
-	Result       any       `json:"result,omitempty"`
+	// Keep its MCP schema an object. Some clients reject the equivalent
+	// boolean schema "true" for an unconstrained result.
+	Result       any       `json:"result,omitempty" jsonschema:"Redacted downstream result, when available."`
 	FailureClass string    `json:"failure_class,omitempty"`
 	CreatedAt    time.Time `json:"created_at"`
 	UpdatedAt    time.Time `json:"updated_at"`
