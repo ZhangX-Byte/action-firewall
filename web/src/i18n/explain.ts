@@ -21,8 +21,9 @@ export function explainError(e: unknown, t: Messages, fallback: string, liveUnti
   }
   const text = (t.errors as Record<string, string>)[e.code] || (t.login.failures as Record<string, string>)[e.code];
   if (!text) return e.message;
+  const detail = e.code === 'watch_invalid' && e.message && e.message !== e.code ? ` — ${e.message}` : '';
   const trace = e.body && typeof e.body === 'object' && 'trace_id' in e.body ? ` · ${String(e.body.trace_id)}` : '';
-  return `${text} (${e.code}${trace})`;
+  return `${text}${detail} (${e.code}${trace})`;
 }
 
 // The same codes mean something else for a release than for an action.

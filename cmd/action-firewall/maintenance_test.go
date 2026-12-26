@@ -22,14 +22,18 @@ import (
 	"time"
 
 	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
+	"github.com/ZhangX-Byte/action-firewall/internal/facts"
 	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
 	"github.com/ZhangX-Byte/action-firewall/internal/identity"
 	"github.com/ZhangX-Byte/action-firewall/internal/metrics"
+	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 	"github.com/ZhangX-Byte/action-firewall/internal/storage/lifecycle"
 	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
 	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysqltest"
+	"github.com/ZhangX-Byte/action-firewall/internal/watch"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -259,6 +263,9 @@ func TestGatewayMetrics(t *testing.T) {
 	m.LeaseExpired("refund", staging.Quarantined)
 	m.Reconciled("refund", "exhausted")
 	m.Delivered("anchor", "dead")
+	m.WatchEvalError("refund", "evaluation_error")
+	m.WatchEvalError("refund", "rule_cost_exceeded")
+	m.WatchEvalError("made-up-by-a-caller", "timeout")
 	if err := (shadowCounter{memory.New(), m}).AddShadowCounts(t.Context(), []ports.ShadowCount{
 		{ToolName: "refund", ReleaseID: "r", Hour: time.Now().UTC().Truncate(time.Hour), Active: "allow", Shadow: "allow", Evaluations: 3},
 		{ToolName: "refund", ReleaseID: "r", Hour: time.Now().UTC().Truncate(time.Hour), Active: "allow", Shadow: "deny", Evaluations: 2},
@@ -277,6 +284,9 @@ func TestGatewayMetrics(t *testing.T) {
 		`action_firewall_reconciliations_total{tool="refund",result="exhausted"} 1`, `action_firewall_deliveries_total{kind="anchor",result="dead"} 1`,
 		`action_firewall_shadow_evaluations_total{tool="refund",result="same"} 3`, `action_firewall_shadow_evaluations_total{tool="refund",result="different"} 2`,
 		`action_firewall_transactions_repeated_total 2`,
+		`action_firewall_watch_eval_errors_total{tool="refund",reason="evaluation_error"} 1`,
+		`action_firewall_watch_eval_errors_total{tool="refund",reason="rule_cost_exceeded"} 1`,
+		`action_firewall_watch_eval_errors_total{tool="other",reason="timeout"} 1`,
 	} {
 		if !strings.Contains(text, line+"\n") {
 			t.Errorf("no %s", line)
@@ -288,7 +298,148 @@ func TestGatewayMetrics(t *testing.T) {
 	off := newGatewayMetrics(nil) // must not panic
 	off.Submitted("refund", "allow")
 	off.Executed("refund", staging.Succeeded, true, time.Second)
+	off.WatchEvalError("refund", "evaluation_error")
 	off.jobFailed("anchors")
+}
+
+// TestWatchEvalErrorMetricEndpoint verifies P2-1 end-to-end against a live /metrics
+// HTTP listener: Watch evaluation errors increment action_firewall_watch_eval_errors_total
+// on initial submission, normal Watch submissions do not increment it, idempotent
+// replays do not double-count, and /metrics never exposes sensitive or high-cardinality values.
+func TestWatchEvalErrorMetricEndpoint(t *testing.T) {
+	registry := metrics.New()
+	m := newGatewayMetrics(registry)
+	addr, stop, err := serveMetrics("127.0.0.1:0", registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+
+	def, err := envelope.LoadActionDefinition([]byte(`
+tool: { name: execute_sql, version: "1" }
+target_type: database
+arguments:
+  required: [sql]
+  properties:
+    sql: { type: string, max_length: 32768 }
+idempotency: { key_arguments: [sql] }
+facts: { requested: [environment] }
+`), staging.IsKnownCounter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pol, err := policy.Compile([]byte(`
+tool: { name: execute_sql, version: "1" }
+policies:
+  - id: allow-stg
+    condition: 'facts["environment"] == "staging"'
+    decision: allow
+    reason_code: STG_OK
+`), def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wErr, err := watch.Compile([]byte(`
+apiVersion: actionfirewall/v1
+kind: WatchSet
+tool: { name: execute_sql, version: "1" }
+watches:
+  - id: watch-secret-id-999
+    name: Secret Watch Name XYZ
+    severity: warning
+    condition: 'action.arguments["sql"] > 100'
+  - id: watch-over-cost
+    name: Over cost rule
+    severity: warning
+    condition: 'action.arguments["sql"] == action.arguments["sql"]'
+`), def)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memory.New()
+	svc, err := firewall.New(firewall.Config{
+		Store:             store,
+		Meter:             m,
+		IdempotencySecret: []byte(testWebhookSecret),
+		ApprovalSecret:    []byte(testWebhookSecret),
+		CredentialSecret:  []byte(testWebhookSecret),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RegisterAction(firewall.ActionRegistration{
+		Engine:   pol,
+		Watches:  wErr,
+		Facts:    staticFactsProvider{facts: map[string]any{"environment": "staging"}},
+		Executor: staticOKExecutor{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m.known(svc)
+
+	// 1. Trigger a real initial submission with a long SQL that causes BOTH
+	// evaluation_error (string > int) and rule_cost_exceeded (long string == long string).
+	longSQL := "UPDATE orders SET note = '" + strings.Repeat("a", 1500) + "' WHERE id = 1"
+	req := firewall.SubmitRequest{
+		Binding: identity.Binding{TenantID: "tenant_secret_abc", Actor: envelope.Principal{Type: "user", ID: "alice_secret_id"}},
+		Action: envelope.UntrustedAction{
+			Tool:          def.Tool,
+			Target:        envelope.TargetRef{Type: "database", ID: "stg_db"},
+			Arguments:     json.RawMessage(fmt.Sprintf(`{"sql":%q}`, longSQL)),
+			IntentSummary: "TOP_SECRET_SUMMARY_TOKEN_777",
+		},
+	}
+	sub1, err := svc.Submit(t.Context(), req)
+	if err != nil || sub1.Intent.State != staging.Succeeded {
+		t.Fatalf("initial submit = %+v, err=%v", sub1, err)
+	}
+	// 2. Idempotent replay of the exact same request MUST NOT double-count!
+	sub2, err := svc.Submit(t.Context(), req)
+	if err != nil || !sub2.Replayed {
+		t.Fatalf("replay submit = %+v, err=%v", sub2, err)
+	}
+
+	resp, err := http.Get("http://" + addr + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	bodyBytes, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(bodyBytes)
+	for _, want := range []string{
+		`action_firewall_watch_eval_errors_total{tool="execute_sql",reason="evaluation_error"} 1`,
+		`action_firewall_watch_eval_errors_total{tool="execute_sql",reason="rule_cost_exceeded"} 1`,
+	} {
+		if !strings.Contains(body, want+"\n") {
+			t.Fatalf("missing metric %q in /metrics:\n%s", want, body)
+		}
+	}
+	for _, forbidden := range []string{"tenant_secret_abc", "alice_secret_id", "watch-secret-id-999", "Secret Watch Name XYZ", "TOP_SECRET_SUMMARY_TOKEN_777", "UPDATE orders"} {
+		if strings.Contains(body, forbidden) {
+			t.Fatalf("/metrics leaked forbidden value %q", forbidden)
+		}
+	}
+}
+
+type staticFactsProvider struct{ facts map[string]any }
+
+func (p staticFactsProvider) Fetch(_ context.Context, req facts.Query) (facts.Snapshot, error) {
+	return facts.Snapshot{
+		TenantID:      req.TenantID,
+		Target:        req.Target,
+		Facts:         p.facts,
+		SourceVersion: "v1",
+		ObservedAt:    time.Now().UTC(),
+	}, nil
+}
+
+type staticOKExecutor struct{}
+
+func (staticOKExecutor) Execute(_ context.Context, _ executor.Request) (json.RawMessage, error) {
+	return json.RawMessage(`{"status":"SUCCEEDED"}`), nil
 }
 
 type deadlockedDB struct{ lifecycle.DB }

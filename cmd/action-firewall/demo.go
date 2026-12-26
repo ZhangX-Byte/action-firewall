@@ -32,6 +32,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 	"github.com/ZhangX-Byte/action-firewall/internal/storage/memory"
+	"github.com/ZhangX-Byte/action-firewall/internal/watch"
 	"github.com/ZhangX-Byte/action-firewall/internal/webui"
 )
 
@@ -148,7 +149,7 @@ func registerEmbeddedRefund(svc *firewall.Service, factEndpoint, factToken, exec
 	if err != nil {
 		return fmt.Errorf("compile embedded refund policy: %w", err)
 	}
-	return svc.RegisterAction(firewall.ActionRegistration{
+	reg := firewall.ActionRegistration{
 		Engine:     engine,
 		PolicyPath: "embedded:policies/refund.yaml",
 		PolicyYAML: polBytes,
@@ -160,7 +161,17 @@ func registerEmbeddedRefund(svc *firewall.Service, factEndpoint, factToken, exec
 		Executor: executor.HTTPExecutor{
 			Endpoint: execEndpoint,
 		},
-	})
+	}
+	if svc.DemoMode() {
+		watchEng, err := watch.Compile([]byte(demoRefundWatchesYAML), def)
+		if err != nil {
+			return fmt.Errorf("compile embedded refund watches: %w", err)
+		}
+		reg.Watches = watchEng
+		reg.WatchesPath = "builtin:demo-refund-watches"
+		reg.WatchesYAML = []byte(demoRefundWatchesYAML)
+	}
+	return svc.RegisterAction(reg)
 }
 
 type demoRuntime struct {
@@ -283,7 +294,7 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		return nil, err
 	}
 
-	previewNotify, err := notify.NewPreviewDispatcher([]string{"team-db-alerts", "team-ci-alerts"})
+	previewNotify, err := notify.NewPreviewDispatcherWithConfig(demoChannelConfigs())
 	if err != nil {
 		return nil, err
 	}
@@ -296,6 +307,7 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		CredentialSecret:  []byte(credHex),
 		ExecutorID:        "action-firewall-demo",
 		FactMaxAge:        2 * time.Minute,
+		DemoMode:          true,
 		ChannelNotifier:   previewNotify,
 	})
 	if err != nil {

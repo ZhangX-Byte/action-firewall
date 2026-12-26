@@ -78,9 +78,10 @@ Explore the console (available in **EN / 中文 / 日本語 / 한국어**):
 
 - **Overview (`/overview`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
 - **Inbox (`/inbox`, the default page)** — search for a request, see who can act, approve or reject `PENDING_APPROVAL`, hand an approval over, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
+- **Alerts (`/alerts`)** — inspect non-blocking Watch alerts triggered at submission, see per-channel delivery states (`NOTIFIED`, `PARTIAL`, `FAILED`, `SUPPRESSED`, `PREVIEW`, `NONE`), and track personal unread `High` / `Critical` alerts.
 - **Delegations (`/delegations`)** — let somebody stand in for you, see [Approvals](docs/approvals.md).
-- **Actions (`/actions`)** — inspect loaded tools, parameters, facts, approval settings, active rules and request history.
-- **Policies (`/policies`)** — edit YAML drafts, run sandbox `Validate CEL`, and view `Visual Replay Diff`. Policy admins publish rules here, see [Changing rules](#changing-rules).
+- **Actions (`/actions`)** — inspect loaded tools, parameters, facts, approval settings, active rules, Watch summaries, and request history.
+- **Policies (`/policies`)** — switch between **Decision Rules** and **Watch Rules** (with a zero-YAML Visual Watch Builder, 8-metric Dual-Track Replay Diff, and tenant-scoped `watch_admin` publishing). Policy admins publish decision rules here, see [Changing rules](#changing-rules).
 - **Activity log (`/audit`)** — follow the hash-chained, token-redacted events of an action and export JSONL/CSV. Policy admins also see the events of the installation itself.
 
 Copy `.env.example` to `.env` to customize ports, MySQL passwords, or production bearer-token maps.
@@ -219,6 +220,10 @@ person and activated in all processes. Actions that wait are evaluated again. Go
 person and a reason. It needs two approvers with `"policy_admin": true`, and their releases are
 valid for all tenants. [**Policy releases**](docs/policy-releases.md) says what that proves and what
 it does not.
+
+To observe or report on keywords and conditions without pausing or altering business decisions, add
+an optional [`watches.yaml`](docs/action-bundles.md#watchesyaml) to a bundle or manage tenant-scoped
+**Watch Rules** in `/policies` with `"watch_admin": true` (see [v1.3.0 release notes](docs/releases/v1.3.0.md)).
 
 ### Approvals and people
 

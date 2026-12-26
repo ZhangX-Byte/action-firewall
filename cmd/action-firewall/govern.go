@@ -160,7 +160,8 @@ func keyDeriver(store firewall.Store, idempotency secret, flags *flag.FlagSet, f
 		if err != nil {
 			return nil, err
 		}
-		bundles, err := loadBundles(dir, bundleSettings{Timing: times, Demo: demo, FactToken: demoFactToken(demo), Channels: channelNames(channels, demo),
+		bundles, err := loadBundles(dir, bundleSettings{Timing: times, Demo: demo, FactToken: demoFactToken(demo),
+			Channels: channelNames(channels, demo), ChannelConfigs: channels,
 			Note: func(string) {}})
 		if err != nil {
 			return nil, err
@@ -177,7 +178,7 @@ func keyDeriver(store firewall.Store, idempotency secret, flags *flag.FlagSet, f
 	if err != nil {
 		return nil, err
 	}
-	svc, err := firewall.New(firewall.Config{Store: store, ChannelNotifier: nobody, Queued: true, WithoutWorker: true,
+	svc, err := firewall.New(firewall.Config{Store: store, ChannelNotifier: nobody, Queued: true, WithoutWorker: true, DemoMode: demo,
 		IdempotencySecret: idempotency.Current, PreviousIdempotencySecret: idempotency.Previous})
 	if err != nil {
 		return nil, err
@@ -194,12 +195,135 @@ func keyDeriver(store firewall.Store, idempotency secret, flags *flag.FlagSet, f
 }
 
 // actionFiles are the flags that say which tools there are.
-type actionFiles struct{ definition, policy, dir *string }
+type actionFiles struct{ definition, policy, watches, dir *string }
 
 func addActionFlags(flags *flag.FlagSet) *actionFiles {
 	return &actionFiles{
 		definition: flags.String("definition", envOr("ACTION_FIREWALL_DEFINITION_PATH", "examples/refund-demo/action-definition.yaml"), "action definition YAML"),
 		policy:     flags.String("policy", envOr("ACTION_FIREWALL_POLICY_PATH", "policies/refund.yaml"), "policy YAML"),
+		watches:    flags.String("watches", os.Getenv("ACTION_FIREWALL_WATCHES_PATH"), "optional watches YAML (single-tool mode)"),
 		dir:        flags.String("actions-dir", os.Getenv("ACTION_FIREWALL_ACTIONS_DIR"), "directory of action bundles, instead of -definition and -policy"),
+	}
+}
+
+func runWatch(args []string, out io.Writer) error {
+	const usage = "usage:\n  action-firewall watch use-file -tenant TENANT TOOL -reason TEXT [-by NAME]\n  action-firewall watch reconcile -tenant TENANT [-limit N]"
+	if len(args) == 0 {
+		return errors.New(usage)
+	}
+	switch args[0] {
+	case "use-file":
+		flags := flag.NewFlagSet("watch use-file", flag.ContinueOnError)
+		tenant := flags.String("tenant", "", "tenant ID whose active watch release should revert to disk file")
+		reason := flags.String("reason", "", "why, for the audit log")
+		by := flags.String("by", operatorName(), "who, for the audit log")
+		fileVersion := flags.String("file-version", "watch-file", "watch_version label recorded for the file activation")
+		if err := flags.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		// flag stops at TOOL. Accept both the documented trailing flags
+		// and the flags-first form used by scripts.
+		tool := strings.TrimSpace(flags.Arg(0))
+		if tool == "" {
+			return errors.New(usage)
+		}
+		if err := flags.Parse(flags.Args()[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		if flags.NArg() != 0 || strings.TrimSpace(*tenant) == "" || strings.TrimSpace(*reason) == "" || strings.TrimSpace(*by) == "" {
+			return errors.New(usage)
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer cancel()
+		db, err := openDatabase(ctx)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		store := mysql.New(db)
+		head, found, err := store.WatchHead(ctx, strings.TrimSpace(*tenant), tool)
+		if err != nil {
+			return err
+		}
+		if !found || head.ReleaseID == "" {
+			return fmt.Errorf("no online watch release is active for tenant %s tool %s", *tenant, tool)
+		}
+		next, _, err := firewall.UseWatchFile(ctx, store, ports.UseWatchFileInput{
+			TenantID:         strings.TrimSpace(*tenant),
+			ToolName:         tool,
+			ExpectedSeq:      head.Seq,
+			FileWatchVersion: strings.TrimSpace(*fileVersion),
+			ActivatedBy:      strings.TrimSpace(*by),
+			Reason:           strings.TrimSpace(*reason),
+			Now:              time.Now().UTC(),
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "tenant %s tool %s uses its watches.yaml file again (seq %d)\n", next.TenantID, next.ToolName, next.Seq)
+		return nil
+
+	case "reconcile":
+		flags := flag.NewFlagSet("watch reconcile", flag.ContinueOnError)
+		tenant := flags.String("tenant", "", "tenant ID whose sealed audit watch_hits should be reconciled into action_alerts")
+		limit := flags.Int("limit", 200, "maximum evaluated audit events to scan (1..1000)")
+		if err := flags.Parse(args[1:]); err != nil {
+			if errors.Is(err, flag.ErrHelp) {
+				return nil
+			}
+			return err
+		}
+		if flags.NArg() != 0 || strings.TrimSpace(*tenant) == "" || *limit < 1 || *limit > 1000 {
+			return errors.New(usage)
+		}
+		demo := demoModeSet()
+		idem, err := loadSecret("ACTION_FIREWALL_IDEMPOTENCY_SECRET", "", demo)
+		if err != nil {
+			return err
+		}
+		ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer cancel()
+		db, err := openDatabase(ctx)
+		if err != nil {
+			return err
+		}
+		defer db.Close()
+		// keyDeriver deliberately installs a preview-only dispatcher. Recovery
+		// needs the actual channel permissions, but must only enqueue messages.
+		channels, err := parseNotifyChannels(os.Getenv("ACTION_FIREWALL_NOTIFY_CHANNELS"))
+		if err != nil {
+			return err
+		}
+		if demo && len(channels) == 0 {
+			channels = demoChannelConfigs()
+		}
+		reg, err := notify.NewRegistry(channels)
+		if err != nil {
+			return err
+		}
+		dispatcher := notify.NewDispatcher(notify.DispatcherConfig{Registry: reg,
+			ShadowNotify: shadowNotificationsEnabled()})
+		defer dispatcher.Close(context.Background())
+		svc, err := firewall.New(firewall.Config{Store: mysql.New(db), ChannelNotifier: dispatcher,
+			Queued: true, WithoutWorker: true, DemoMode: demo,
+			IdempotencySecret: idem.Current, PreviousIdempotencySecret: idem.Previous})
+		if err != nil {
+			return err
+		}
+		n, err := svc.ReconcileWatchAlerts(ctx, strings.TrimSpace(*tenant), *limit)
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(out, "reconciled %d watch alert action(s) for tenant %s\n", n, strings.TrimSpace(*tenant))
+		return nil
+
+	default:
+		return errors.New(usage)
 	}
 }

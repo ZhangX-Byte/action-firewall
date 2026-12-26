@@ -48,7 +48,7 @@ function parseMarkdownFields(markdown: string): ParsedField[] {
   return fields;
 }
 
-export function NotificationPreviewCard({ groups }: { groups: StepNotificationGroup[] }) {
+export function NotificationPreviewCard({ groups, title }: { groups: StepNotificationGroup[]; title?: string }) {
   const { t } = useI18n();
   const [platform, setPlatform] = useState<'feishu' | 'slack' | 'wecom' | 'dingtalk' | 'generic'>('feishu');
   if (!groups || groups.length === 0) return null;
@@ -67,7 +67,7 @@ export function NotificationPreviewCard({ groups }: { groups: StepNotificationGr
       <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-[5px] px-3.5 py-2.5 text-[13px] hover:bg-[#fafafa] [&::-webkit-details-marker]:hidden">
           <ChevronRight className="h-4 w-4 shrink-0 text-slate-400 group-open:rotate-90" aria-hidden="true" />
           <Bell className="h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />
-          <span className="font-medium text-slate-900">{np.title}</span>
+          <span className="font-medium text-slate-900">{title || np.title}</span>
           {groups.map((g) => (
             <span key={g.channel_id} className="text-slate-500">
               #{g.channel_id}

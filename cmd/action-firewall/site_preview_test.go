@@ -14,6 +14,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/watch"
 )
 
 // The static site has no running gateway. Generate its preview data with the
@@ -161,9 +162,100 @@ func TestSitePreviews(t *testing.T) {
 	if err := runBundle([]string{"check", "examples/actions"}, io.Discard); err != nil {
 		t.Fatal(err)
 	}
+
+	// Evaluate real Watch Engines against concrete SQL, CI, and Refund samples so the
+	// landing page Watch previews come from the real Go engine, never hardcoded mocks.
+	type watchPreviewItem struct {
+		Key       string   `json:"key"`
+		Tool      string   `json:"tool"`
+		Target    string   `json:"target"`
+		Decision  string   `json:"decision"`
+		Reason    string   `json:"reason"`
+		WatchID   string   `json:"watchId"`
+		WatchName string   `json:"watchName"`
+		Severity  string   `json:"severity"`
+		Channels  []string `json:"channels"`
+		Delivery  string   `json:"delivery"`
+		Mandatory bool     `json:"mandatory,omitempty"`
+	}
+	evalWatchPreview := func(key string, defYAML, watchYAML string, polEng *policy.Engine, in policy.EvaluationInput) watchPreviewItem {
+		def, err := envelope.LoadActionDefinition([]byte(defYAML), staging.IsKnownCounter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wEng, err := watch.Compile([]byte(watchYAML), def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		polRes := polEng.Evaluate(t.Context(), in)
+		normArgs, err := def.Arguments.Normalize(in.Envelope.Action.Arguments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wRes := wEng.Evaluate(t.Context(), watch.EvaluationInput{
+			Envelope:       in.Envelope,
+			Arguments:      normArgs,
+			Facts:          in.Facts,
+			FactsAvailable: true,
+			Counters:       in.Counters,
+		})
+		if len(wRes.Hits) == 0 {
+			t.Fatalf("watch preview %q produced 0 hits", key)
+		}
+		h := wRes.Hits[0]
+		channels := make([]string, 0, len(h.Notify))
+		for _, n := range h.Notify {
+			channels = append(channels, n.Channel)
+		}
+		delivery := "NONE"
+		if len(channels) > 0 {
+			delivery = "PREVIEW"
+		}
+		return watchPreviewItem{
+			Key:       key,
+			Tool:      def.Tool.Name,
+			Target:    in.Envelope.Action.Target.ID,
+			Decision:  strings.ToUpper(string(polRes.Decision)),
+			Reason:    polRes.Reason,
+			WatchID:   h.WatchID,
+			WatchName: h.WatchName,
+			Severity:  string(h.Severity),
+			Channels:  channels,
+			Delivery:  delivery,
+			Mandatory: h.Mandatory,
+		}
+	}
+
+	sqlWatchIn := sqlCases[0].EvaluationInput
+	sqlWatchIn.Envelope.Action.Target.ID = "staging_orders_db"
+	sqlWatchIn.Facts["environment"], sqlWatchIn.Facts["estimated_rows"] = "staging", int64(12)
+	args(&sqlWatchIn, map[string]any{"sql": "DELETE FROM temp_sessions WHERE id = 42"})
+	sqlWatchIn.Envelope.Action.IntentSummary = "Clean expired staging session row"
+
+	ciWatchIn := ciCases[0].EvaluationInput
+	ciWatchIn.Envelope.Action.Target.ID = "pr_418"
+	ciWatchIn.Facts["ai_authored"], ciWatchIn.Facts["touches_sensitive_path"] = false, false
+	ciWatchIn.Facts["ci_passed"], ciWatchIn.Facts["security_scan_passed"] = true, true
+	ciWatchIn.Facts["recent_merges_1h"], ciWatchIn.Facts["changed_lines"] = int64(1), int64(80)
+	ciWatchIn.Envelope.Action.IntentSummary = "Urgent hotfix for webhook retry backoff"
+
+	refundWatchIn := refundCases[0].EvaluationInput
+	refundWatchIn.Envelope.Action.Target.ID = "order_dispute_499"
+	refundWatchIn.Facts["owner_id"] = refundWatchIn.Envelope.TrustedContext.Actor.ID
+	refundWatchIn.Counters["actor_tool_10m"] = 0
+	args(&refundWatchIn, map[string]any{"amount": 499, "currency": "CNY"})
+	refundWatchIn.Envelope.Action.IntentSummary = "Customer reported damaged item and mentioned chargeback"
+
+	watchPreviews := []watchPreviewItem{
+		evalWatchPreview("sql", demoSQLDefYAML, demoSQLWatchesYAML, sql, sqlWatchIn),
+		evalWatchPreview("ci", demoCIMergeDefYAML, demoCIMergeWatchesYAML, ci, ciWatchIn),
+		evalWatchPreview("refund", read("examples/refund-demo/action-definition.yaml"), demoRefundWatchesYAML, refund, refundWatchIn),
+	}
+
 	data, err := json.MarshalIndent(map[string]any{
 		"sql": queries, "ci": prs, "refund": refunds, "settlement": settlements,
-		"bundle": read("examples/actions/run_sql/bundle.yaml"),
+		"watches": watchPreviews,
+		"bundle":  read("examples/actions/run_sql/bundle.yaml"),
 	}, "", "  ")
 	if err != nil {
 		t.Fatal(err)

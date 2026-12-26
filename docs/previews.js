@@ -507,5 +507,50 @@ window.AF_PREVIEWS = {
       "sql": "UPDATE orders SET status = (SELECT s FROM states WHERE id = 1)",
       "target": "staging_orders_db"
     }
-  }
+  },
+  "watches": [
+    {
+      "key": "sql",
+      "tool": "execute_sql",
+      "target": "staging_orders_db",
+      "decision": "ALLOW",
+      "reason": "STAGING_SMALL_WRITE_ALLOWED",
+      "watchId": "watch-destructive-sql",
+      "watchName": "Destructive or privilege SQL keyword",
+      "severity": "critical",
+      "channels": [
+        "security-alerts"
+      ],
+      "delivery": "PREVIEW",
+      "mandatory": true
+    },
+    {
+      "key": "ci",
+      "tool": "merge_pull_request",
+      "target": "pr_418",
+      "decision": "ALLOW",
+      "reason": "CI_MERGE_READY",
+      "watchId": "watch-hotfix-pr",
+      "watchName": "Urgent or migration PR merge",
+      "severity": "warning",
+      "channels": [
+        "team-ci-alerts"
+      ],
+      "delivery": "PREVIEW"
+    },
+    {
+      "key": "refund",
+      "tool": "refund_order",
+      "target": "order_dispute_499",
+      "decision": "ALLOW",
+      "reason": "SELF_SERVICE_REFUND",
+      "watchId": "watch-escalation-keywords",
+      "watchName": "Chargeback or legal escalation keywords",
+      "severity": "warning",
+      "channels": [
+        "security-alerts"
+      ],
+      "delivery": "PREVIEW"
+    }
+  ]
 };

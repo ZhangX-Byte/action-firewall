@@ -1,4 +1,4 @@
-import { ArrowLeft, ArrowUpRight, ChevronRight, Search } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, ChevronRight, Lock, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { api } from '../api';
@@ -8,6 +8,7 @@ import { useWords } from '../i18n/words';
 import { explainError } from '../i18n/explain';
 import { Note, StatusBadge, Tabs, formatTime } from '../components/ui';
 import { ToolTile } from '../components/art';
+import { WatchSeverityBadge } from '../components/WatchBuilder';
 import type { ActionInfo, ActionSummary, IntentSummary } from '../types';
 
 function Loaded({ ok }: {ok: boolean}) {
@@ -98,6 +99,8 @@ function Definition({ name }: { name: string }) {
   if (error) return <Note kind="err">{error}</Note>;
   if (!data) return <p>…</p>;
   const policy = '/policies?tool='+encodeURIComponent(name);
+  const watchPolicy = '/policies?tool='+encodeURIComponent(name)+'&track=watches';
+  const watchCount = data.watch_count ?? data.public_watches?.length ?? 0;
   return <div className="space-y-5">
     <Link to="/actions" className="btn-link"><ArrowLeft size={14}/> {c.actions}</Link>
     <div className="flex flex-wrap items-center gap-3"><ToolTile tool={name}/><h1 className="page-title">{tool(name)}</h1><code>{name}</code><Loaded ok={data.loaded}/></div>
@@ -108,6 +111,7 @@ function Definition({ name }: { name: string }) {
         <div className="definition-row"><b>{ui.toolName}</b><code>{name} · v{data.tool_version}</code></div>
         <div className="definition-row"><b>{targetType(data.target_type)}</b><code>{data.target_type}</code></div>
         <Link className="definition-row" to={policy}><b>{c.rules} ({data.rule_count})</b><code>{data.policy_version || c.unavailable}</code><ArrowUpRight size={15}/></Link>
+        <Link className="definition-row" to={watchPolicy}><b>{t.watches.watchTrack} ({watchCount})</b><code>{data.watch_version || '—'}</code><ArrowUpRight size={15}/></Link>
       </>}
       {tab==='params' && Object.entries(data.arguments.properties || {}).map(([k,v]) => <div className="definition-row" key={k}>
         <code>{k}</code><span>{v.type}</span><span>{data.arguments.required?.includes(k) ? c.required : c.optional}</span>
@@ -117,6 +121,19 @@ function Definition({ name }: { name: string }) {
       {tab==='rules' && <>
         <Link className="btn-link" to={policy}>{c.policies} ↗</Link>
         {data.rules.map(r => <div className="definition-row" key={r.id}><code>{r.id}</code><span>{reason(r.reason_code)}</span><StatusBadge value={r.decision}/></div>)}
+        {!!data.public_watches?.length && <>
+          <Link className="btn-link mt-4 inline-block" to={watchPolicy}>{t.watches.watchTrack} ↗</Link>
+          {data.public_watches.map(w => (
+            <div className="definition-row" key={w.id}>
+              <code>{w.id}</code>
+              <span>
+                {w.name}
+                {w.mandatory && <span className="ml-2 inline-flex items-center gap-1 font-mono text-xs text-slate-500"><Lock size={11}/>{t.watches.mandatoryBadge}</span>}
+              </span>
+              <WatchSeverityBadge severity={w.severity}/>
+            </div>
+          ))}
+        </>}
       </>}
       {tab==='settings' && <>
         <div className="definition-row"><b>{c.distinct}</b>{data.distinct_approvers ? c.yes : c.no}</div>

@@ -87,7 +87,15 @@ FROM action_intents i FORCE INDEX (ix_intents_created), approval_grants g, idemp
 	if err != nil {
 		return fmt.Errorf("check schema: %w", err)
 	}
-	return rows.Close()
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	watchRows, err := s.db.QueryContext(ctx, `SELECT wr.watch_version, wh.seq, wa.watch_version, aa.notify_status, ad.include_summary, ar.read_at
+FROM watch_releases wr, watch_heads wh, watch_activations wa, action_alerts aa FORCE INDEX (ix_alerts_tenant_time), alert_deliveries ad, alert_reads ar LIMIT 0`)
+	if err != nil {
+		return fmt.Errorf("check watch schema: %w", err)
+	}
+	return watchRows.Close()
 }
 
 // ApplyMigration executes a migration file statement by statement on one

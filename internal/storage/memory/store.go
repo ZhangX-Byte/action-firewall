@@ -66,6 +66,7 @@ type Store struct {
 	usage       map[string]ports.Usage
 	policies    policies
 	operations  operations
+	watches     watchesState
 
 	lifecycle.Actions
 }
@@ -95,6 +96,7 @@ func (s *Store) Reset() {
 	s.usage = make(map[string]ports.Usage)
 	s.policies = newPolicies()
 	s.operations = newOperations()
+	s.watches = newWatchesState()
 }
 
 func (s *Store) countIntentsLocked(specs []staging.CounterSpec, tenantID, actorID, subjectID, tool string,
@@ -172,6 +174,10 @@ func (s *Store) ListIntents(_ context.Context, f ports.ListIntentsFilter) ([]sta
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var since time.Time
+	if f.Since != nil {
+		since = f.Since.UTC().Truncate(time.Microsecond)
+	}
 	var matched []staging.Intent
 	for _, it := range s.intents {
 		if it.TenantID != f.TenantID {
@@ -184,6 +190,9 @@ func (s *Store) ListIntents(_ context.Context, f ports.ListIntentsFilter) ([]sta
 			continue
 		}
 		if f.ActorID != "" && it.ActorID != f.ActorID {
+			continue
+		}
+		if !since.IsZero() && it.CreatedAt.UTC().Before(since) {
 			continue
 		}
 		matched = append(matched, cloneIntent(it))

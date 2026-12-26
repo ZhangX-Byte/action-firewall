@@ -127,7 +127,7 @@ func remark(ev audit.Event, it staging.Intent) bool {
 	case "action.late_result":
 		return ev.State == string(staging.Unknown) || !strings.HasPrefix(it.ManualResolveEvidenceRef, ports.LateResultEvidence)
 	}
-	return strings.HasPrefix(ev.EventType, "notification.")
+	return strings.HasPrefix(ev.EventType, "notification.") || strings.HasPrefix(ev.EventType, "watch.notification_")
 }
 
 // legal tells whether some rule allows the change. DeferReconciliation and the first

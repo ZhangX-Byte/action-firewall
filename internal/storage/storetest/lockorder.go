@@ -43,8 +43,11 @@ type orderedTx struct {
 	waited []string
 	// granted is set once the grants are read or a delegation is locked, which come
 	// after the intent.
-	granted bool
-	job     bool
+	granted   bool
+	job       bool
+	watchHead bool
+	lastAlert string
+	outbox    bool
 }
 
 func (o *orderedTx) Reassignments(ctx context.Context, tenantID, actionID string) ([]staging.Reassignment, error) {
@@ -213,4 +216,36 @@ func (o *orderedTx) UpdateIntent(ctx context.Context, it staging.Intent) error {
 		o.t.Errorf("intent %s is executed without a lock on the head", it.ActionID)
 	}
 	return o.Tx.UpdateIntent(ctx, it)
+}
+
+func (o *orderedTx) WatchHead(ctx context.Context, tenantID, toolName string, lock bool) (ports.WatchHead, bool, error) {
+	if lock {
+		if !o.patient {
+			o.t.Errorf("watch head %s/%s is locked without InPolicyTx", tenantID, toolName)
+		}
+		if o.watchHead || o.head != nil || o.intent || o.slots > 0 || len(o.usage) > 0 || o.lastAlert != "" || o.outbox {
+			o.t.Errorf("watch head %s/%s is locked after other resources", tenantID, toolName)
+		}
+		o.watchHead = true
+	}
+	return o.Tx.WatchHead(ctx, tenantID, toolName, lock)
+}
+
+func (o *orderedTx) LockAlert(ctx context.Context, tenantID, alertID string) (ports.ActionAlert, error) {
+	key := tenantID + "\x00" + alertID
+	if o.outbox {
+		o.t.Errorf("alert %s is locked after an outbox message", alertID)
+	}
+	if o.lastAlert != "" && o.lastAlert >= key {
+		o.t.Errorf("alert %s is locked out of ascending order after %q", key, o.lastAlert)
+	}
+	o.lastAlert = key
+	return o.Tx.LockAlert(ctx, tenantID, alertID)
+}
+
+func (o *orderedTx) Message(ctx context.Context, eventID string, lock bool) (lifecycle.Message, error) {
+	if lock {
+		o.outbox = true
+	}
+	return o.Tx.Message(ctx, eventID, lock)
 }

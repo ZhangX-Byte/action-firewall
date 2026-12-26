@@ -67,6 +67,7 @@ type Approvers struct {
 type Role struct {
 	Routes      []string `yaml:"routes"`
 	PolicyAdmin bool     `yaml:"policy_admin"`
+	WatchAdmin  bool     `yaml:"watch_admin"`
 }
 
 // LoadFile reads and checks a configuration.
@@ -231,7 +232,7 @@ func (is Issuer) check(failf func(string, ...any)) {
 			if !validName(name) {
 				failf("approvers.roles: %q is not the name of a role", name)
 			}
-			if len(role.Routes) == 0 && !role.PolicyAdmin {
+			if len(role.Routes) == 0 && !role.PolicyAdmin && !role.WatchAdmin {
 				failf("approvers.roles.%s: gives no right", name)
 			}
 			for _, route := range role.Routes {

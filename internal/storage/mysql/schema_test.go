@@ -75,7 +75,8 @@ func TestMigrationsAreRepeatable(t *testing.T) {
 	}
 	for _, table := range []string{"execution_attempts", "audit_events", "outbox_events", "usage_ledger", "policy_releases",
 		"policy_heads", "policy_activations", "policy_versions", "policy_shadow_stats", "approval_reassignments", "approval_delegations",
-		"audit_anchors", "audit_anchor_chains", "audit_jobs"} {
+		"audit_anchors", "audit_anchor_chains", "audit_jobs",
+		"watch_releases", "watch_heads", "watch_activations", "action_alerts", "alert_deliveries", "alert_reads"} {
 		if first[table] == "" {
 			t.Errorf("table %s is missing", table)
 		}
@@ -220,7 +221,7 @@ func TestReadyNeedsTheTablesOfThisVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Each step takes one table away and gives it back under the name it needs.
-	for _, table := range append(append(slices.Clone(governanceTables), operationTables...), "usage_ledger") {
+	for _, table := range append(append(append(slices.Clone(governanceTables), operationTables...), watchTables...), "usage_ledger") {
 		exec(t, db, "RENAME TABLE "+table+" TO gone")
 		if err := store.Ready(t.Context()); err == nil {
 			t.Errorf("ready without %s", table)

@@ -20,9 +20,11 @@ import (
 
 // Kinds of messages in the outbox.
 const (
-	MessageApproval = "approval" // ask people to decide, with fresh tokens
-	MessageResult   = "result"   // an action reached a final state
-	MessageChannel  = "channel"  // an informational message to a chat channel
+	MessageApproval         = "approval"          // ask people to decide, with fresh tokens
+	MessageResult           = "result"            // an action reached a final state
+	MessageChannel          = "channel"           // an informational message to a chat channel
+	MessageWatchMaterialize = "watch_materialize" // materialize watch hits into action_alerts + alert_deliveries
+	MessageWatchChannel     = "watch_channel"     // coalesced Watch alert card to a chat channel
 )
 
 const (
@@ -101,10 +103,13 @@ type ResultMessage struct {
 // message is a delivery that belongs to a change. Exactly one field next to kind
 // is used. In queued mode its payload is stored, so it must not contain secrets.
 type message struct {
-	kind    string
-	round   approvalPayload
-	result  Notification
-	channel channelPayload
+	id        string
+	kind      string
+	round     approvalPayload
+	result    Notification
+	channel   channelPayload
+	watchMat  watchMaterializeSeed
+	watchChan watchChannelPayload
 }
 
 type approvalPayload struct {
@@ -122,6 +127,10 @@ func (m message) payload() any {
 		return m.round
 	case MessageResult:
 		return m.result
+	case MessageWatchMaterialize:
+		return m.watchMat
+	case MessageWatchChannel:
+		return m.watchChan
 	default:
 		return m.channel
 	}
@@ -187,7 +196,7 @@ func (s *Service) channelMessage(after staging.Intent, eval policy.Result, now t
 }
 
 func (s *Service) toChannels(after staging.Intent, eval policy.Result, channels []string, msg notify.Message, now time.Time) (messages []message, events []audit.Event) {
-	if s.channelNotifier == nil || s.channelNotifier.PreviewOnly() {
+	if s.demoMode || s.channelNotifier == nil || s.channelNotifier.PreviewOnly() {
 		return nil, nil
 	}
 	for _, channel := range channels {
@@ -197,7 +206,11 @@ func (s *Service) toChannels(after staging.Intent, eval policy.Result, channels 
 			}), eval))
 			continue
 		}
-		messages = append(messages, message{kind: MessageChannel, channel: channelPayload{ChannelID: channel, Message: msg}})
+		perChannel := msg
+		if policy, ok := s.ChannelPolicy(channel); !ok || !policy.AllowPolicySummary {
+			perChannel.Summary = ""
+		}
+		messages = append(messages, message{kind: MessageChannel, channel: channelPayload{ChannelID: channel, Message: perChannel}})
 	}
 	return messages, events
 }
@@ -224,6 +237,8 @@ func (s *Service) deliverNow(ctx context.Context, fx effect) {
 			err = s.notifier(ctx, m.result)
 		case MessageChannel:
 			s.channelNotifier.Dispatch([]string{m.channel.ChannelID}, m.channel.Message)
+		case MessageWatchMaterialize:
+			err = s.materializeWatchSeed(ctx, "", m.watchMat)
 		}
 		if err != nil {
 			slog.Error("action-firewall hook failed", "kind", m.kind, "tenant_id", fx.after.TenantID, "action_id", fx.after.ActionID,
@@ -241,6 +256,12 @@ func (s *Service) ClaimMessages(ctx context.Context, kind string, limit int) ([]
 // Deliver sends one claimed message and records what became of it. If that fails
 // the message is sent again after its lease: receivers drop repeated event ids.
 func (s *Service) Deliver(ctx context.Context, m ports.OutboxEvent) error {
+	switch m.Kind {
+	case MessageWatchMaterialize:
+		return s.deliverWatchMaterialize(ctx, m)
+	case MessageWatchChannel:
+		return s.deliverWatchChannel(ctx, m)
+	}
 	defer s.running.begin()()
 	sendCtx, cancel := detached(ctx, deliveryTimeout)
 	sent, failure := s.send(sendCtx, m)
@@ -330,6 +351,9 @@ func (s *Service) send(ctx context.Context, m ports.OutboxEvent) (sent bool, err
 		}
 		return true, post(ctx, s.resultWebhook, m.ID, body)
 	case MessageChannel:
+		if s.demoMode {
+			return false, nil
+		}
 		var p channelPayload
 		if json.Unmarshal(m.Payload, &p) != nil {
 			return false, unreadable

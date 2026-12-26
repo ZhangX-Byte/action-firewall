@@ -49,8 +49,13 @@ func (s *Service) RegisterBundle(b bundle.Bundle, provider facts.Provider, exec 
 			return fmt.Errorf("tool %q: %s has the value of a secret of the gateway", name, b.Executor.SecretEnv)
 		}
 	}
-	reg := ActionRegistration{Engine: b.Engine, Facts: provider, Executor: exec, PolicyPath: b.PolicyPath, PolicyYAML: b.PolicyYAML,
-		DistinctApprovers: b.Approval.DistinctApprovers, bundle: &b, credentials: credentials}
+	reg := ActionRegistration{
+		Engine: b.Engine, Watches: b.Watches,
+		Facts: provider, Executor: exec,
+		PolicyPath: b.PolicyPath, PolicyYAML: b.PolicyYAML,
+		WatchesPath: b.WatchesPath, WatchesYAML: b.WatchesYAML,
+		DistinctApprovers: b.Approval.DistinctApprovers, bundle: &b, credentials: credentials,
+	}
 	if err := CheckTiming(s.timeoutOf(reg), s.credentialTTL, s.executionWindow, 0); err != nil {
 		return fmt.Errorf("tool %q: %w", name, err)
 	}

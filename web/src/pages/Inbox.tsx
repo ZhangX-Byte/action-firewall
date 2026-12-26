@@ -4,6 +4,7 @@ import { Link, useSearchParams, useOutletContext } from 'react-router-dom';
 import { api, ApiError } from '../api';
 import { approvalBy, firstWay, keepWay, marksOf, rejectWith, routesOf, waysOf, type Way } from '../approvals';
 import { NotificationPreviewCard } from '../components/NotificationPreview';
+import { AlertDeliveryBadge, WatchSeverityBadge } from '../components/WatchBuilder';
 import { useAuth } from '../AuthContext';
 import { credentialLiveUntil, currentGrants, isFinal, isRunning, movesByItself, nextRefresh } from '../execution';
 import { fill, useI18n } from '../i18n';
@@ -574,6 +575,47 @@ export function Inbox() {
               <aside className="detail-records">
               <Link className="btn-link" to={'/audit?action_id='+encodeURIComponent(intent.action_id)}>{B.viewAuditTrail} ↗</Link>
               {detail?.notification_previews?.map(group => <NotificationPreviewCard key={group.channel_id} groups={[group]}/>)}
+              {detail?.alerts_unavailable && <Note kind="warn">{t.watches.alertsUnavailable}</Note>}
+              {detail?.watch_notification_previews?.map(group => <NotificationPreviewCard key={'watch-' + group.channel_id} title={t.watches.watchPreviewTitle} groups={[group]}/>)}
+              {!!detail?.alerts?.length && (
+                <Section title={fill(t.watches.intentAlertsSection, { count: detail.alerts.length })}>
+                  <div className="space-y-2">
+                    {detail.alerts.map((al) => (
+                      <div key={al.alert_id} className="rounded-[5px] border border-border bg-[#fafafa] px-3 py-2 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <WatchSeverityBadge severity={al.severity} />
+                            <span className="font-semibold text-slate-900">{al.watch_name}</span>
+                            <code className="font-mono text-[11px] text-slate-500">{al.watch_id}</code>
+                          </div>
+                          <AlertDeliveryBadge status={al.notify_status} />
+                        </div>
+                        {!!al.matched_fields?.length && (
+                          <div className="mt-1.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-600">
+                            <span className="text-slate-500">{t.watches.matchedFields}:</span>
+                            {al.matched_fields.map((f) => (
+                              <code key={f} className="rounded-[3px] border border-border bg-white px-1.5 py-0.5">{f}</code>
+                            ))}
+                          </div>
+                        )}
+                        {!!al.deliveries?.length && (
+                          <div className="mt-1.5 flex flex-wrap gap-1.5">
+                            {al.deliveries.map((d) => (
+                              <span key={d.channel_id} className="inline-flex items-center gap-1.5 rounded-[4px] border border-border bg-white px-2 py-0.5 font-mono text-[11px] text-slate-700">
+                                <span>#{d.channel_id}</span>
+                                <AlertDeliveryBadge status={d.status} />
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    <Link className="btn-link text-xs" to={'/alerts?action_id=' + encodeURIComponent(intent.action_id)}>
+                      {t.watches.alertsTitle} ↗
+                    </Link>
+                  </div>
+                </Section>
+              )}
               {intent.state === 'SUCCEEDED' && intent.result && (
                 <Section title={c.executionResult}>
                   <pre className="max-h-64 overflow-auto text-xs">{JSON.stringify(intent.result, null, 2)}</pre>

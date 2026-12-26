@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -20,6 +21,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
 	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/watch"
 	"go.yaml.in/yaml/v3"
 )
 
@@ -97,6 +99,7 @@ func (r *reader) bundle() *Bundle {
 		compilable = compilable && limited && inspected
 	}
 	b.PolicyYAML, b.Engine = r.policy(doc.Policy, def, options, compilable)
+	b.WatchesPath, b.WatchesYAML, b.Watches = r.watches(def, options, compilable)
 	return b
 }
 
@@ -424,6 +427,43 @@ func (r *reader) policy(name string, def envelope.ActionDefinition, options poli
 		r.fail(name, "", err)
 	}
 	return data, engine
+}
+
+func (r *reader) watches(def envelope.ActionDefinition, options policy.Options, compilable bool) (string, []byte, *watch.Engine) {
+	info, err := r.root.Lstat(WatchesFile)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil, nil
+	}
+	if err != nil {
+		r.fail(WatchesFile, "", err)
+		return r.path(WatchesFile), nil, nil
+	}
+	if !info.Mode().IsRegular() {
+		r.fail(WatchesFile, "", fmt.Errorf("%s is not a regular file", WatchesFile))
+		return r.path(WatchesFile), nil, nil
+	}
+	data, err := readFile(r.root, WatchesFile)
+	if err != nil {
+		r.fail(WatchesFile, "", err)
+		return r.path(WatchesFile), nil, nil
+	}
+	readable := r.document(WatchesFile, data, strict(data, new(watch.Document)))
+	if !compilable {
+		r.fail(WatchesFile, "", errors.New("the watch rules were not checked because of the other errors"))
+	}
+	if !compilable || !readable {
+		return r.path(WatchesFile), nil, nil
+	}
+	engine, err := watch.CompileWith(data, def, watch.Options{
+		Limits:         options.Limits,
+		Inspector:      options.Inspector,
+		AllowMandatory: true,
+	})
+	if err != nil {
+		r.fail(WatchesFile, "", err)
+		return r.path(WatchesFile), nil, nil
+	}
+	return r.path(WatchesFile), data, engine
 }
 
 func (r *reader) endpoint(key, value string) {

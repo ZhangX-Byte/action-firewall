@@ -48,7 +48,6 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 			"actor_id":                 msg.ActorID,
 			"tool":                     msg.Tool,
 			"target":                   map[string]string{"type": msg.TargetType, "id": msg.TargetID},
-			"summary":                  msg.Summary,
 			"matched_rules":            msg.MatchedRules,
 			"approval_routes":          msg.ApprovalRoutes,
 			"self_approval_disallowed": msg.SelfApprovalDisallowed,
@@ -56,6 +55,15 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 			"console_url":              msg.ConsoleURL,
 			"shadow_mode":              msg.ShadowMode,
 			"occurred_at":              msg.OccurredAt.UTC().Format("2006-01-02T15:04:05Z"),
+		}
+		if msg.Summary != "" {
+			payload["summary"] = truncate(msg.Summary, 256)
+		} else if msg.Watch == nil {
+			payload["summary"] = ""
+		}
+		if msg.Watch != nil {
+			payload["watch"] = msg.Watch
+			payload["executed"] = msg.Watch.Executed
 		}
 		if msg.WaitingSince != nil {
 			payload["reminder"], payload["waiting_since"] = true, msg.WaitingSince
@@ -74,15 +82,24 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 
 	case "feishu":
 		template := "blue"
-		switch msg.Decision {
-		case "deny":
-			template = "red"
-		case "approve":
-			template = "orange"
-		case "quarantine":
-			template = "purple"
-		case "allow":
-			template = "green"
+		if msg.Watch != nil {
+			switch strings.ToLower(msg.Watch.Severity) {
+			case "critical", "high":
+				template = "red"
+			case "warning":
+				template = "orange"
+			}
+		} else {
+			switch msg.Decision {
+			case "deny":
+				template = "red"
+			case "approve":
+				template = "orange"
+			case "quarantine":
+				template = "purple"
+			case "allow":
+				template = "green"
+			}
 		}
 		elements := []any{
 			map[string]any{
@@ -122,6 +139,13 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 		return body, headers, err
 
 	case "slack":
+		decisionField := fmt.Sprintf("*Decision:*\n`%s` (%s)", strings.ToUpper(msg.Decision), msg.State)
+		reasonField := fmt.Sprintf("*Reason:*\n`%s`", msg.Reason)
+		if msg.Watch != nil {
+			decisionField = fmt.Sprintf("*At %s:*\n`%s` / `%s` (executed: `%v`)",
+				msg.Watch.Stage, strings.ToUpper(msg.Decision), watchStateText(msg), msg.Watch.Executed)
+			reasonField = fmt.Sprintf("*Watch Severity:*\n`%s` (%d matched)", strings.ToUpper(msg.Watch.Severity), len(msg.Watch.Rules))
+		}
 		blocks := []any{
 			map[string]any{
 				"type": "header",
@@ -130,12 +154,26 @@ func formatPayload(cfg ChannelConfig, msg Message, signedAt time.Time) ([]byte, 
 			map[string]any{
 				"type": "section",
 				"fields": []any{
-					map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*Decision:*\n`%s` (%s)", strings.ToUpper(msg.Decision), msg.State)},
+					map[string]any{"type": "mrkdwn", "text": decisionField},
 					map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*Actor:*\n`%s`", msg.ActorID)},
 					map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*Action:*\n`%s` -> `%s/%s`", msg.Tool, msg.TargetType, msg.TargetID)},
-					map[string]any{"type": "mrkdwn", "text": fmt.Sprintf("*Reason:*\n`%s`", msg.Reason)},
+					map[string]any{"type": "mrkdwn", "text": reasonField},
 				},
 			},
+		}
+		if msg.Watch != nil && len(msg.Watch.Rules) > 0 {
+			var lines []string
+			for _, r := range msg.Watch.Rules {
+				line := fmt.Sprintf("• `[%s]` *%s* (`%s`)", strings.ToUpper(r.Severity), r.Name, r.ID)
+				if len(r.MatchedFields) > 0 {
+					line += fmt.Sprintf(" — fields: `%s`", strings.Join(r.MatchedFields, ", "))
+				}
+				lines = append(lines, line)
+			}
+			blocks = append(blocks, map[string]any{
+				"type": "section",
+				"text": map[string]any{"type": "mrkdwn", "text": strings.Join(lines, "\n")},
+			})
 		}
 		metaLines := []string{fmt.Sprintf("Action ID: `%s`", msg.ActionID)}
 		if waits := waiting(msg); waits != "" {
@@ -217,6 +255,16 @@ func buildTitle(msg Message) string {
 	if msg.ShadowMode {
 		prefix = "[SHADOW MODE] "
 	}
+	if msg.Watch != nil {
+		lead := msg.Tool
+		if len(msg.Watch.Rules) == 1 && msg.Watch.Rules[0].Name != "" {
+			lead = truncate(msg.Watch.Rules[0].Name, 64)
+		} else if len(msg.Watch.Rules) > 1 && msg.Watch.Rules[0].Name != "" {
+			lead = fmt.Sprintf("%s +%d more", truncate(msg.Watch.Rules[0].Name, 48), len(msg.Watch.Rules)-1)
+		}
+		return fmt.Sprintf("%sAction Firewall Watch · %s · %s (%s)",
+			prefix, strings.ToUpper(msg.Watch.Severity), lead, msg.ActionID)
+	}
 	if msg.WaitingSince != nil {
 		prefix += "Still waiting · "
 	}
@@ -224,12 +272,33 @@ func buildTitle(msg Message) string {
 		prefix, strings.ToUpper(msg.Decision), msg.Tool, msg.ActionID)
 }
 
+func watchStateText(msg Message) string {
+	if msg.Watch != nil && !msg.Watch.Executed && msg.State == "APPROVED" {
+		return "APPROVED (permitted, not yet executed)"
+	}
+	return msg.State
+}
+
 func buildMarkdownBody(title string, msg Message) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "### %s\n", title)
 	fmt.Fprintf(&b, "- **Action ID**: `%s`\n", msg.ActionID)
-	fmt.Fprintf(&b, "- **Decision / State**: `%s` / `%s`\n", strings.ToUpper(msg.Decision), msg.State)
-	fmt.Fprintf(&b, "- **Reason**: `%s`\n", msg.Reason)
+	if msg.Watch != nil {
+		fmt.Fprintf(&b, "- **Stage**: `%s` (executed: `%v`)\n", msg.Watch.Stage, msg.Watch.Executed)
+		fmt.Fprintf(&b, "- **Decision / Initial State**: `%s` / `%s`\n", strings.ToUpper(msg.Decision), watchStateText(msg))
+		for _, r := range msg.Watch.Rules {
+			if len(r.MatchedFields) > 0 {
+				fmt.Fprintf(&b, "- **Watch**: `[%s]` %s (`%s` · fields: `%s`)\n",
+					strings.ToUpper(r.Severity), r.Name, r.ID, strings.Join(r.MatchedFields, ", "))
+			} else {
+				fmt.Fprintf(&b, "- **Watch**: `[%s]` %s (`%s`)\n",
+					strings.ToUpper(r.Severity), r.Name, r.ID)
+			}
+		}
+	} else {
+		fmt.Fprintf(&b, "- **Decision / State**: `%s` / `%s`\n", strings.ToUpper(msg.Decision), msg.State)
+		fmt.Fprintf(&b, "- **Reason**: `%s`\n", msg.Reason)
+	}
 	fmt.Fprintf(&b, "- **Actor**: `%s`\n", msg.ActorID)
 	fmt.Fprintf(&b, "- **Target**: `%s/%s`\n", msg.TargetType, msg.TargetID)
 	if waits := waiting(msg); waits != "" {

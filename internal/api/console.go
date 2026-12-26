@@ -22,7 +22,18 @@ func publicDemoRoles(roles []DemoRole) []DemoRole {
 	out := []DemoRole{}
 	for _, role := range roles {
 		if role.Kind == "approver" {
-			out = append(out, DemoRole{ID: role.ID, Label: role.Label, Kind: role.Kind, TenantID: role.Workspace, Workspace: role.Workspace})
+			out = append(out, DemoRole{
+				ID:            role.ID,
+				Label:         role.Label,
+				Kind:          role.Kind,
+				TenantID:      role.Workspace,
+				Workspace:     role.Workspace,
+				AllowedRoutes: slices.Clone(role.AllowedRoutes),
+				CanManage:     role.CanManage,
+				PolicyAdmin:   role.PolicyAdmin,
+				WatchAdmin:    role.WatchAdmin,
+				Description:   role.Description,
+			})
 		}
 	}
 	return out
@@ -84,7 +95,8 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 		if name != "" && d.Tool.Name != name {
 			continue
 		}
-		item := map[string]any{"tool": d.Tool.Name, "tool_version": d.Tool.Version, "target_type": d.TargetType, "description": redact.Text(d.Description), "loaded": reg.Policy().Unavailable == nil, "rule_count": 0}
+		watchVer, pubWatches := s.opts.Service.PublicWatchSummaries(a.TenantID, d.Tool.Name)
+		item := map[string]any{"tool": d.Tool.Name, "tool_version": d.Tool.Version, "target_type": d.TargetType, "description": redact.Text(d.Description), "loaded": reg.Policy().Unavailable == nil, "rule_count": 0, "watch_version": watchVer, "watch_count": len(pubWatches)}
 		if reg.Policy().Unavailable == nil {
 			item["policy_version"] = reg.Engine.Version()
 			item["rule_count"] = reg.Engine.Count()
@@ -96,6 +108,7 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 		item["arguments"] = d.Arguments
 		item["facts"] = append([]string{}, d.Facts.Requested...)
 		item["distinct_approvers"] = reg.DistinctApprovers
+		item["public_watches"] = pubWatches
 		if b, ok := reg.Bundle(); ok {
 			item["allow_self_approval"] = b.Approval.AllowSelfApproval
 		}
@@ -122,7 +135,7 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 
 // Only preview a stored policy evaluation, never interpret a downstream
 // execution payload as a decision or infer delivery from the preview.
-func notificationPreviews(it staging.Intent) []map[string]any {
+func (s *Server) notificationPreviews(it staging.Intent) []map[string]any {
 	if it.State != staging.PendingApproval && it.State != staging.Quarantined {
 		return nil
 	}
@@ -134,6 +147,9 @@ func notificationPreviews(it staging.Intent) []map[string]any {
 	var out []map[string]any
 	for _, ch := range eval.NotifyChannels {
 		msg := notify.Message{TenantID: it.TenantID, ActionID: it.ActionID, ChannelID: ch, Decision: string(eval.Decision), State: string(it.State), Reason: eval.Reason, ActorID: it.ActorID, Tool: it.ToolName, TargetType: a.Target.Type, TargetID: a.Target.ID, Summary: a.IntentSummary, MatchedRules: eval.Matched, ApprovalRoutes: eval.ApprovalRoutes, SelfApprovalDisallowed: eval.SelfApprovalDisallowed, OccurredAt: it.CreatedAt}
+		if policy, ok := s.opts.Service.ChannelPolicy(ch); !ok || !policy.AllowPolicySummary {
+			msg.Summary = ""
+		}
 		out = append(out, map[string]any{"channel_id": ch, "previews": notify.BuildPreviews(msg, "")})
 	}
 	return out

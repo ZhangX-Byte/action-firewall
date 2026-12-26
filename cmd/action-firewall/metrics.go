@@ -45,11 +45,11 @@ type gatewayMetrics struct {
 	tools    atomic.Pointer[map[string]bool]
 
 	submissions, reviews, reevaluations, executions, reconciliations, leases, expired, escalations *metrics.Counter
-	deliveries, repeated, shadow, failures                                                         *metrics.Counter
+	deliveries, repeated, shadow, failures, watchEvalErrors                                        *metrics.Counter
 	duration                                                                                       *metrics.Histogram
 
 	actions, oldestAction                                                        *metrics.Gauge
-	messages, oldestMessage                                                      *metrics.Gauge
+	messages, oldestMessage, watchMaterializeOpen                                *metrics.Gauge
 	anchored, verifiedAt, verifiedBreaks, verifiedComplete                       *metrics.Gauge
 	policyActive, policyLoaded, policyUnavailable, policyFromRelease, filesApart *metrics.Gauge
 }
@@ -74,10 +74,12 @@ func newGatewayMetrics(registry *metrics.Registry) *gatewayMetrics {
 	m.expired = counter("action_firewall_actions_expired_total", "Actions that nobody approved or executed in time.", tool)
 	m.escalations = counter("action_firewall_escalations_total", "Reminders about actions that wait for approval.", tool)
 	m.deliveries = counter("action_firewall_deliveries_total", "Tries to deliver a message.",
-		metrics.Closed("kind", firewall.MessageApproval, firewall.MessageResult, firewall.MessageChannel, anchor.Message), metrics.Closed("result", "sent", "dropped", "retry", "dead"))
+		metrics.Closed("kind", firewall.MessageApproval, firewall.MessageResult, firewall.MessageChannel, firewall.MessageWatchMaterialize, firewall.MessageWatchChannel, anchor.Message), metrics.Closed("result", "sent", "dropped", "retry", "dead"))
 	m.repeated = counter("action_firewall_transactions_repeated_total", "Transactions that ran again after a deadlock, a lock wait or a lost race.")
 	m.shadow = counter("action_firewall_shadow_evaluations_total", "Evaluations of a release in shadow, by whether it decided like the active policy.", tool, metrics.Closed("result", "same", "different"))
 	m.failures = counter("action_firewall_job_failures_total", "Failed rounds of the jobs of a worker.", metrics.Closed("task", "anchors", "verification", "retention"))
+	m.watchEvalErrors = counter("action_firewall_watch_eval_errors_total", "Watch evaluation errors during initial submissions, by closed error reason.",
+		tool, metrics.Closed("reason", "evaluation_error", "rule_cost_exceeded", "total_cost_exceeded", "timeout", "panic", "invalid_arguments"))
 	m.names["action_firewall_execution_duration_seconds"] = true
 	m.duration = registry.Histogram("action_firewall_execution_duration_seconds", "How long a downstream took for an execution.", executionBuckets, tool)
 
@@ -90,6 +92,7 @@ func newGatewayMetrics(registry *metrics.Registry) *gatewayMetrics {
 		"How long the action that waits longest has been waiting in this state: since its permit, since its round of approvals began, or since its last change.", metrics.Closed("state", states...))
 	m.messages = gauge("action_firewall_outbox_messages", fmt.Sprintf("Messages that were not delivered: open, or dead after too many tries. %d means that many or more.", censusLimit), metrics.Closed("status", "open", "dead"))
 	m.oldestMessage = gauge("action_firewall_outbox_oldest_open_age_seconds", "Age of the oldest message that still has to be delivered, 0 without one.")
+	m.watchMaterializeOpen = gauge("action_firewall_watch_materialize_open", fmt.Sprintf("Watch materialization seeds waiting to be materialized into action_alerts. %d means that many or more.", censusLimit))
 	m.anchored = gauge("action_firewall_audit_anchored_until_timestamp_seconds", "End of the last hour that has an audit anchor.")
 	m.verifiedAt = gauge("action_firewall_audit_verified_timestamp_seconds", "When the last verification of the audit log ended.")
 	m.verifiedBreaks = gauge("action_firewall_audit_breaks", "What the last verification of the audit log found.")
@@ -141,7 +144,13 @@ func (m *gatewayMetrics) Reconciled(tool, result string) { m.reconciliations.Inc
 func (m *gatewayMetrics) Expired(tool string)            { m.expired.Inc(m.tool(tool)) }
 func (m *gatewayMetrics) Escalated(tool string)          { m.escalations.Inc(m.tool(tool)) }
 func (m *gatewayMetrics) Delivered(kind, result string)  { m.deliveries.Inc(kind, result) }
-func (m *gatewayMetrics) jobFailed(job string)           { m.failures.Inc(job) }
+func (m *gatewayMetrics) WatchEvalError(tool, reason string) {
+	if m == nil || m.watchEvalErrors == nil {
+		return
+	}
+	m.watchEvalErrors.Inc(m.tool(tool), reason)
+}
+func (m *gatewayMetrics) jobFailed(job string) { m.failures.Inc(job) }
 
 func (m *gatewayMetrics) Executed(tool string, outcome staging.State, sent bool, took time.Duration) {
 	label := "unknown"
@@ -225,7 +234,7 @@ type census struct {
 	actions map[staging.State]waitingCount
 }
 
-type backlog struct{ open, dead waitingCount }
+type backlog struct{ open, dead, watchMaterialize waitingCount }
 
 // countRows never looks at more than censusLimit rows. MySQL ends the query itself, too:
 // it does not notice that nobody waits for the answer any more.
@@ -262,7 +271,9 @@ func countActions(ctx context.Context, db *sql.DB) (census, error) {
 
 func countMessages(ctx context.Context, db *sql.DB) (b backlog, err error) {
 	if b.open, err = countRows(ctx, db, "created_at", "outbox_events WHERE delivered_at IS NULL AND dead_at IS NULL"); err == nil {
-		b.dead, err = countRows(ctx, db, "dead_at", "outbox_events WHERE delivered_at IS NULL AND dead_at IS NOT NULL")
+		if b.dead, err = countRows(ctx, db, "dead_at", "outbox_events WHERE delivered_at IS NULL AND dead_at IS NOT NULL"); err == nil {
+			b.watchMaterialize, err = countRows(ctx, db, "created_at", "outbox_events WHERE kind = ? AND delivered_at IS NULL AND dead_at IS NULL", firewall.MessageWatchMaterialize)
+		}
 	}
 	if err != nil {
 		return backlog{}, fmt.Errorf("count the messages: %w", err)
@@ -326,8 +337,9 @@ func (m *gatewayMetrics) observe(store ports.Store, svc *firewall.Service, now f
 		out.Set(m.messages, float64(b.open.n), "open")
 		out.Set(m.messages, float64(b.dead.n), "dead")
 		out.Set(m.oldestMessage, age(b.open.oldest))
+		out.Set(m.watchMaterializeOpen, float64(b.watchMaterialize.n))
 		return err
-	}, m.messages, m.oldestMessage)
+	}, m.messages, m.oldestMessage, m.watchMaterializeOpen)
 
 	keptAudit := &kept[auditState]{now: now, read: func(ctx context.Context) (s auditState, err error) {
 		if s.anchor, s.hasAnchor, err = store.LatestAnchor(ctx); err == nil {

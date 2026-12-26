@@ -35,6 +35,10 @@ type Meter interface {
 	// Delivered counts tries to deliver a message. result is sent, dropped (nothing was
 	// left to say), retry or dead.
 	Delivered(kind, result string)
+	// WatchEvalError counts Watch evaluation errors on committed initial submissions
+	// using a closed reason enum (evaluation_error, rule_cost_exceeded,
+	// total_cost_exceeded, timeout, panic, invalid_arguments).
+	WatchEvalError(tool, reason string)
 }
 
 // NopMeter counts nothing.
@@ -49,6 +53,24 @@ func (NopMeter) LeaseExpired(string, staging.State)                  {}
 func (NopMeter) Expired(string)                                      {}
 func (NopMeter) Escalated(string)                                    {}
 func (NopMeter) Delivered(string, string)                            {}
+func (NopMeter) WatchEvalError(string, string)                       {}
+
+func watchErrorMetricReason(code string) string {
+	switch code {
+	case "WATCH_RULE_COST_EXCEEDED":
+		return "rule_cost_exceeded"
+	case "WATCH_COST_LIMIT_EXCEEDED":
+		return "total_cost_exceeded"
+	case "WATCH_TIMEOUT":
+		return "timeout"
+	case "WATCH_PANIC", "WATCH_RULE_PANIC":
+		return "panic"
+	case "INVALID_ARGUMENTS":
+		return "invalid_arguments"
+	default:
+		return "evaluation_error"
+	}
+}
 
 // measure counts a committed change by its events.
 func (s *Service) measure(fx effect) {
@@ -57,6 +79,9 @@ func (s *Service) measure(fx effect) {
 		switch ev.EventType {
 		case "action.evaluated":
 			s.meter.Submitted(tool, ev.Decision)
+			for _, we := range fx.watchErrors {
+				s.meter.WatchEvalError(tool, watchErrorMetricReason(we.Reason))
+			}
 		case "approval.granted":
 			s.meter.Reviewed(tool, "approved")
 		case "approval.denied":

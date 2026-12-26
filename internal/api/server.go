@@ -34,7 +34,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
-const Version = "1.2.0"
+const Version = "1.3.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -52,6 +52,9 @@ type DemoRole struct {
 	TenantID      string   `json:"tenant_id"`
 	Workspace     string   `json:"workspace,omitempty"`
 	AllowedRoutes []string `json:"allowed_routes,omitempty"`
+	CanManage     bool     `json:"can_manage,omitempty"`
+	PolicyAdmin   bool     `json:"policy_admin,omitempty"`
+	WatchAdmin    bool     `json:"watch_admin,omitempty"`
 	Description   string   `json:"description,omitempty"`
 	Token         string   `json:"token,omitempty"`
 }
@@ -150,6 +153,7 @@ func New(opts Options) (*Server, error) {
 	s.mux.Handle("GET /api/v1/policies/active", s.requireApprover(s.handleActivePolicies))
 	s.mux.Handle("POST /api/v1/policies/validate", s.requireApprover(s.handleValidatePolicy))
 	s.mountReleases()
+	s.mountWatches()
 	s.mountOperations()
 	s.mux.Handle("POST /api/v1/replay", s.requireApprover(s.handleReplay))
 	s.mux.Handle("GET /api/v1/audit", s.requireApprover(s.handleAuditSearch))
@@ -393,6 +397,7 @@ func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request, approver ide
 	policies := make([]map[string]any, 0, len(visible))
 	for _, reg := range visible {
 		d := reg.Engine.Definition()
+		watchVer, pubWatches := s.opts.Service.PublicWatchSummaries(approver.TenantID, d.Tool.Name)
 		policies = append(policies, map[string]any{
 			"tool":           d.Tool.Name,
 			"tool_version":   d.Tool.Version,
@@ -400,6 +405,8 @@ func (s *Server) handleMeta(w http.ResponseWriter, _ *http.Request, approver ide
 			"policy_path":    reg.PolicyPath,
 			"policy_version": reg.Engine.Version(),
 			"rule_count":     reg.Engine.Count(),
+			"watch_version":  watchVer,
+			"watch_count":    len(pubWatches),
 		})
 	}
 	resp := map[string]any{
@@ -671,6 +678,7 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 		writeStoreError(w, r, err)
 		return
 	}
+	alerts, watchPreviews, alertErr := s.alertsForIntentView(r.Context(), approver, it)
 	detail := map[string]any{
 		"intent":          toIntentSummary(it, true),
 		"approval_grants": gv,
@@ -679,8 +687,17 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 		"reassignments":   history,
 		"manual_actions":  manualActions(approver, who, it, routes, s.opts.Service.OpenReviews(it, grants, attempts, approver.ApproverID)),
 	}
-	if previews := notificationPreviews(it); len(previews) > 0 {
+	if alertErr != nil {
+		// Alert history is supplemental. Its store cannot block disposition.
+		detail["alerts_unavailable"] = true
+	} else if len(alerts) > 0 {
+		detail["alerts"] = alerts
+	}
+	if previews := s.notificationPreviews(it); len(previews) > 0 {
 		detail["notification_previews"] = previews
+	}
+	if len(watchPreviews) > 0 {
+		detail["watch_notification_previews"] = watchPreviews
 	}
 	if len(told.Limits) > 0 {
 		detail["limits"] = told.Limits

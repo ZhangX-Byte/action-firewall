@@ -415,6 +415,7 @@ func (a *Approvers) identity(claims map[string]any) (identity.ApproverIdentity, 
 		}
 		known = true
 		out.PolicyAdmin = out.PolicyAdmin || role.PolicyAdmin
+		out.WatchAdmin = out.WatchAdmin || role.WatchAdmin
 		out.AllowedRoutes = append(out.AllowedRoutes, role.Routes...)
 	}
 	if !known { // Whoever signs in can read all actions of the tenant.

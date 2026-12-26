@@ -2,6 +2,7 @@ import { isLive, liveRequest } from './live';
 import { present, type Grant } from './session';
 import type {
   ActivePolicy, ActionSummary, ActionInfo, QueueCounts, QueueView, DemoRole,
+  AlertCounts, AlertNotifyStatus, AlertPage,
   DelegationView,
   DemoRun,
   Ledger,
@@ -20,8 +21,13 @@ import type {
   RuleSummary,
   ShadowCount,
   StatsResponse,
+  TenantWatchView,
   TimelineResponse,
   WaitingActions,
+  WatchReleaseItem,
+  WatchReplayReport,
+  WatchRuleSummary,
+  WatchSeverity,
 } from './types';
 
 export class ApiError extends Error {
@@ -278,4 +284,90 @@ export const api = {
       body: JSON.stringify({ scenario_id: scenarioId }),
     }),
   demoReset: (token: string) => request<{ status: string }>('/api/v1/demo/reset', token, { method: 'POST' }),
+
+  // Alerts & Watch governance (v1.3.0)
+  alertCounts: (token: string, signal?: AbortSignal) =>
+    request<AlertCounts>('/api/v1/alerts/counts', token, { signal }),
+  alerts: (
+    token: string,
+    params: {
+      severity?: WatchSeverity | '';
+      notify_status?: AlertNotifyStatus | '';
+      tool_name?: string;
+      action_id?: string;
+      unread_only?: boolean;
+      q?: string;
+      limit?: number;
+      offset?: number;
+    } = {},
+    signal?: AbortSignal,
+  ) => {
+    const q = new URLSearchParams();
+    if (params.severity) q.set('severity', params.severity);
+    if (params.notify_status) q.set('notify_status', params.notify_status);
+    if (params.tool_name) q.set('tool_name', params.tool_name);
+    if (params.action_id) q.set('action_id', params.action_id);
+    if (params.unread_only) q.set('unread_only', '1');
+    if (params.q) q.set('q', params.q);
+    if (params.limit) q.set('limit', String(params.limit));
+    if (params.offset) q.set('offset', String(params.offset));
+    const qs = q.toString();
+    return request<AlertPage>(`/api/v1/alerts${qs ? `?${qs}` : ''}`, token, { signal });
+  },
+  markAlertRead: (token: string, alertId: string) =>
+    request<{ marked: number; counts: AlertCounts }>(
+      `/api/v1/alerts/${encodeURIComponent(alertId)}/read`,
+      token,
+      { method: 'POST', body: '{}' },
+    ),
+  markAlertsRead: (
+    token: string,
+    body: { alert_ids?: string[]; all_filtered?: boolean; severity?: string; tool_name?: string; before?: string },
+  ) =>
+    request<{ marked: number; counts: AlertCounts }>('/api/v1/alerts/read', token, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  watches: (token: string) => request<{ watches: TenantWatchView[] }>('/api/v1/watches', token),
+  watch: (token: string, tool: string, signal?: AbortSignal) =>
+    request<TenantWatchView>(`/api/v1/watches/${encodeURIComponent(tool)}`, token, { signal }),
+  validateWatch: (token: string, tool: string, watches_yaml: string) =>
+    request<{ valid: boolean; tool?: string; watch_version?: string; rule_count?: number; rules: WatchRuleSummary[]; detail?: string }>(
+      `/api/v1/watches/${encodeURIComponent(tool)}/validate`,
+      token,
+      { method: 'POST', body: JSON.stringify({ watches_yaml }) },
+    ),
+  replayWatch: (
+    token: string,
+    tool: string,
+    body: { watches_yaml: string; source?: 'history' | 'builtin' | 'upload'; cases_jsonl?: string; limit?: number },
+  ) =>
+    request<WatchReplayReport>(`/api/v1/watches/${encodeURIComponent(tool)}/replay`, token, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  publishWatch: (
+    token: string,
+    tool: string,
+    body: {
+      watches_yaml: string;
+      expected_seq: number;
+      acknowledged_report_hash: string;
+      acknowledged_findings?: string[];
+      reason: string;
+      report?: WatchReplayReport;
+      report_signature?: string;
+    },
+  ) =>
+    request<{ release: WatchReleaseItem; head: { tenant_id: string; tool_name: string; seq: number; release_id?: string; watch_version: string } }>(
+      `/api/v1/watches/${encodeURIComponent(tool)}/publish`,
+      token,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  useWatchFile: (token: string, tool: string, body: { expected_seq: number; reason: string }) =>
+    request<{ head: { tenant_id: string; tool_name: string; seq: number; release_id?: string; watch_version: string } }>(
+      `/api/v1/watches/${encodeURIComponent(tool)}/use-file`,
+      token,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
 };

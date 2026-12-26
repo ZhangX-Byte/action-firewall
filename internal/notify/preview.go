@@ -19,18 +19,41 @@ type Preview struct {
 // validates logical policy notify channel IDs without ever performing outbound
 // HTTP requests. Production deployments MUST NOT use this constructor.
 func NewPreviewDispatcher(channelIDs []string) (*Dispatcher, error) {
+	t := true
 	channels := make(map[string]ChannelConfig, len(channelIDs))
 	for _, id := range channelIDs {
 		if !validChannelID.MatchString(id) {
 			return nil, fmt.Errorf("invalid notify channel id %q", id)
 		}
 		channels[id] = ChannelConfig{
-			Type: "generic",
-			URL:  "https://preview.invalid/disabled",
+			Type:         "generic",
+			URL:          "https://preview.invalid/disabled",
+			Tenants:      []string{"*"},
+			AllowSummary: &t,
 		}
 	}
+	return NewPreviewDispatcherWithConfig(channels)
+}
+
+// NewPreviewDispatcherWithConfig creates a zero-network Demo preview Dispatcher
+// with explicit per-channel tenant scopes and allow_summary privacy ceilings.
+func NewPreviewDispatcherWithConfig(cfg map[string]ChannelConfig) (*Dispatcher, error) {
+	normalized := make(map[string]ChannelConfig, len(cfg))
+	for id, ch := range cfg {
+		if ch.Type == "" {
+			ch.Type = "generic"
+		}
+		if ch.URL == "" {
+			ch.URL = "https://preview.invalid/disabled"
+		}
+		normalized[id] = ch
+	}
+	reg, err := NewRegistry(normalized)
+	if err != nil {
+		return nil, err
+	}
 	return &Dispatcher{
-		registry:    &Registry{channels: channels},
+		registry:    reg,
 		previewOnly: true,
 	}, nil
 }

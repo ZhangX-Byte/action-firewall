@@ -135,3 +135,17 @@ groups:
         annotations:
           summary: "The job {{ $labels.task }} of the workers fails again and again"
           runbook: docs/operations/runbook.md#actionfirewalljobsfail
+
+      - alert: ActionFirewallWatchEvalErrors
+        expr: sum by (tool, reason) (increase(action_firewall_watch_eval_errors_total[15m])) > 5
+        labels: {severity: warning}
+        annotations:
+          summary: "Watch rules for {{ $labels.tool }} reported {{ $value | humanize }} {{ $labels.reason }} errors"
+          runbook: docs/operations/runbook.md#actionfirewallwatchevalerrors
+      - alert: ActionFirewallWatchMaterializeBacklog
+        expr: max(action_firewall_watch_materialize_open) > 500
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $value | humanize }} Watch alert materialization seeds are waiting"
+          runbook: docs/operations/runbook.md#actionfirewallwatchmaterializebacklog

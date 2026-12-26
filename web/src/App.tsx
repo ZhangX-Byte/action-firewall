@@ -11,6 +11,7 @@ import { Layout } from './components/Layout';
 import { Note } from './components/ui';
 
 const Actions = lazy(() => import('./pages/Actions').then(module => ({ default: module.Actions })));
+const Alerts = lazy(() => import('./pages/Alerts').then(module => ({ default: module.Alerts })));
 const Audit = lazy(() => import('./pages/Audit').then(module => ({ default: module.Audit })));
 const Delegations = lazy(() => import('./pages/Delegations').then(module => ({ default: module.Delegations })));
 const Inbox = lazy(() => import('./pages/Inbox').then(module => ({ default: module.Inbox })));
@@ -123,6 +124,7 @@ function AppRoutes() {
         <Route path="/actions" element={<Actions />} />
         <Route path="/actions/:tool" element={<Actions />} />
         <Route path="/inbox" element={<Inbox />} />
+        <Route path="/alerts" element={<Alerts />} />
         <Route path="/delegations" element={<Delegations />} />
         <Route path="/policies" element={<Policies />} />
         <Route path="/audit" element={<Audit />} />

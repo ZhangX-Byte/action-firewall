@@ -84,11 +84,11 @@
       <div class="wrap hero-grid">
         <div class="hero-copy">
           <a class="release-pill" href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer">
-            <span class="release-ver">v1.2.0</span><span aria-hidden="true">·</span>
-            <span data-i18n="hero.releaseText">MCP stdio &amp; one-command setup</span>
+            <span class="release-ver">v1.3.0</span><span aria-hidden="true">·</span>
+            <span data-i18n="hero.releaseText">Watch Rules &amp; Alerts · MCP stdio</span>
           </a>
           <h1 data-i18n-html="hero.title"><span>Set permissions for</span><em>your AI coding tools.</em></h1>
-          <p class="hero-sub" data-i18n="hero.desc">Connect your coding assistant over MCP. Let it update staging, ask a teammate before it writes to production, and block changes without a WHERE clause.</p>
+          <p class="hero-sub" data-i18n="hero.desc">Choose which actions run, which notify your team, and which wait for approval. Connect over MCP or REST with deterministic rules and non-blocking Watch alerts.</p>
           <div class="hero-actions">
             <a class="btn btn-primary btn-lg" href="#connect"><span data-i18n="hero.connect">Connect a tool</span><svg><use href="#arrow"/></svg></a>
             <a class="btn btn-secondary btn-lg" href="./demo/"><svg class="play-icon"><use href="#play"/></svg><span data-i18n="hero.ctaDemo">Try in browser</span></a>
@@ -251,6 +251,72 @@ action-firewall demo</code></pre>
       </div>
     </section>
 
+    <section id="watches" class="section">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow" data-i18n="watches.eyebrow">Watch Rules &amp; Alerts</p>
+            <h2 data-i18n="watches.title">Get notified without blocking the workflow</h2>
+          </div>
+          <a class="source-link" href="./demo/#/alerts"><span data-i18n="watches.openAlerts">Open Alerts in Demo</span><svg class="sm"><use href="#arrow"/></svg></a>
+        </div>
+        <p class="lead" data-i18n="watches.lead">Business policy decides whether an action runs or waits for approval. Independent Watch rules decide who should know—without pausing execution or altering any business verdict.</p>
+
+        <div class="gov-table-wrap">
+          <table class="gov-table">
+            <thead>
+              <tr>
+                <th data-i18n="watches.colCase">Situation</th>
+                <th data-i18n="watches.colDecision">Business decision</th>
+                <th data-i18n="watches.colAlert">Watch alert</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td data-i18n="watches.r1Case">Routine staging update (≤ 50 rows)</td>
+                <td><span class="pill tone-allow">ALLOW</span></td>
+                <td data-i18n="watches.r1Alert">None (audit log only)</td>
+              </tr>
+              <tr>
+                <td data-i18n="watches.r2Case">Sensitive SQL keyword, urgent hotfix PR, or dispute mention</td>
+                <td><span class="pill tone-allow">ALLOW</span></td>
+                <td data-i18n="watches.r2Alert">Notify (Feishu · Slack · WeCom · DingTalk · Webhook)</td>
+              </tr>
+              <tr>
+                <td data-i18n="watches.r3Case">Missing outer WHERE or failed CI check</td>
+                <td><span class="pill tone-deny">DENY</span></td>
+                <td data-i18n="watches.r3Alert">Notify (configurable)</td>
+              </tr>
+              <tr>
+                <td data-i18n="watches.r4Case">Production DB write or refund above ¥500</td>
+                <td><span class="pill tone-approve">APPROVE</span></td>
+                <td data-i18n="watches.r4Alert">Configurable (+1 approval)</td>
+              </tr>
+              <tr>
+                <td data-i18n="watches.r5Case">Burst of repeated requests within 10 minutes</td>
+                <td><span class="pill tone-quarantine">QUARANTINE</span></td>
+                <td data-i18n="watches.r5Alert">Configurable (manual review)</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="watch-cards" id="watch-examples" aria-live="polite"></div>
+
+        <div class="watch-chips" role="list">
+          <span role="listitem"><code>watches.yaml</code></span>
+          <span role="listitem" data-i18n="watches.fBuilder">Visual Rule Builder</span>
+          <span role="listitem" data-i18n="watches.fCond">Keywords + CEL</span>
+          <span role="listitem">Feishu · WeCom · DingTalk · Slack · Webhook</span>
+          <span role="listitem" data-i18n="watches.fCenter">Alerts Center</span>
+          <span role="listitem" data-i18n="watches.fReplay">Dual-Track Replay Diff</span>
+          <span role="listitem"><code>watch_admin</code></span>
+        </div>
+
+        <p class="scope-note"><svg><use href="#bell"/></svg><span data-i18n="watches.scope">Watch rules inspect only actions submitted through Action Firewall REST / MCP endpoints and declared non-secret fields. They never read raw client prompts, IDE chats, or unrouted local commands, never alter business decisions, and external webhooks are at-least-once.</span></p>
+      </div>
+    </section>
+
     <section id="custom" class="section">
       <div class="wrap">
         <div class="section-head">
@@ -271,7 +337,7 @@ action-firewall demo</code></pre>
             <h3 data-i18n="custom.connect"></h3><p data-i18n="custom.facts"></p>
           </article>
           <article class="step-card">
-            <div class="step-meta"><span>03</span><code>policy.yaml</code></div>
+            <div class="step-meta"><span>03</span><code>policy.yaml</code> + <code>watches.yaml</code></div>
             <h3 data-i18n="custom.rules"></h3><p data-i18n="custom.limits"></p>
           </article>
         </div>
@@ -768,7 +834,7 @@ action-firewall demo</code></pre>
             <pre><code>git clone https://github.com/ZhangX-Byte/action-firewall.git
 cd action-firewall
 docker compose up --build</code></pre>
-            <p class="code-foot" data-i18n-html="qs.dockerFoot">Runs <code>migrate</code> (migrations <code>002</code>–<code>009</code>), API, and background <code>worker</code> with MySQL 8.4, binding the console strictly to <code>127.0.0.1:8080</code>. Stop with <code>docker compose down</code>.</p>
+            <p class="code-foot" data-i18n-html="qs.dockerFoot">Runs <code>migrate</code> (migrations <code>002</code>–<code>010</code>), API, and background <code>worker</code> with MySQL 8.4, binding the console strictly to <code>127.0.0.1:8080</code>. Stop with <code>docker compose down</code>.</p>
           </div>
 
           <div class="code-tab-panel" id="qs-ci" role="tabpanel" hidden>

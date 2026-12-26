@@ -26,15 +26,47 @@ const gatewayFactToken = "ACTION_FIREWALL_FACT_TOKEN"
 
 var (
 	demoTools    = []string{"settle_payee_balance", "execute_sql", "merge_pull_request"}
-	demoChannels = []string{"team-db-alerts", "team-ci-alerts"}
+	demoChannels = []string{"team-db-alerts", "team-ci-alerts", "security-alerts", "finance-alerts"}
 )
+
+func demoChannelConfigs() map[string]notify.ChannelConfig {
+	allowTrue := true
+	allowFalse := false
+	return map[string]notify.ChannelConfig{
+		"team-db-alerts": {
+			Type:         "slack",
+			URL:          "https://preview.invalid/team-db-alerts",
+			Tenants:      []string{"*"},
+			AllowSummary: &allowTrue,
+		},
+		"team-ci-alerts": {
+			Type:         "feishu",
+			URL:          "https://preview.invalid/team-ci-alerts",
+			Tenants:      []string{"*"},
+			AllowSummary: &allowFalse,
+		},
+		"security-alerts": {
+			Type:         "wecom",
+			URL:          "https://preview.invalid/security-alerts",
+			Tenants:      []string{"*"},
+			AllowSummary: &allowFalse,
+		},
+		"finance-alerts": {
+			Type:         "slack",
+			URL:          "https://preview.invalid/finance-alerts",
+			Tenants:      []string{"*"},
+			AllowSummary: &allowTrue,
+		},
+	}
+}
 
 // bundleSettings are what a bundle has to fit to (ADR 0001 section 10).
 type bundleSettings struct {
-	Timing    timing
-	Demo      bool
-	FactToken string
-	Channels  []string // of ACTION_FIREWALL_NOTIFY_CHANNELS
+	Timing         timing
+	Demo           bool
+	FactToken      string
+	Channels       []string // of ACTION_FIREWALL_NOTIFY_CHANNELS
+	ChannelConfigs map[string]notify.ChannelConfig
 	// Note receives what is only unusual without a running gateway: a token or secret
 	// variable that is not set and a channel although there are none. nil makes them mistakes.
 	// It is told about ignored directories, too, which are otherwise logged.
@@ -117,6 +149,22 @@ func loadBundles(dir string, s bundleSettings) ([]bundle.Bundle, error) {
 				errs = append(errs, fmt.Errorf("%s: notify channel %q is not in ACTION_FIREWALL_NOTIFY_CHANNELS", b.PolicyPath, channel))
 			}
 		}
+		if b.Watches != nil {
+			for _, target := range b.Watches.NotifyTargets() {
+				switch {
+				case slices.Contains(s.Channels, target.Channel):
+					if target.IncludeSummary && len(s.ChannelConfigs) > 0 {
+						if cfg, ok := s.ChannelConfigs[target.Channel]; ok && !cfg.AllowsWatchSummary() {
+							errs = append(errs, fmt.Errorf("%s: notify channel %q does not allow summary export (set allow_summary: true on the server channel)", b.WatchesPath, target.Channel))
+						}
+					}
+				case len(s.Channels) == 0 && s.Note != nil:
+					s.Note(fmt.Sprintf("%s: the notify channel %q is unknown, since ACTION_FIREWALL_NOTIFY_CHANNELS is not set", b.WatchesPath, target.Channel))
+				default:
+					errs = append(errs, fmt.Errorf("%s: notify channel %q is not in ACTION_FIREWALL_NOTIFY_CHANNELS", b.WatchesPath, target.Channel))
+				}
+			}
+		}
 	}
 	return bundles, errors.Join(errs...)
 }
@@ -165,8 +213,8 @@ func actionsDirectory(flags *flag.FlagSet, dir string) (string, error) {
 	switch {
 	case dir == "" && given["actions-dir"]:
 		return "", errors.New("-actions-dir needs a directory")
-	case dir != "" && (given["definition"] || given["policy"]):
-		return "", errors.New("-definition and -policy cannot be used with an actions directory: its bundles have their own files")
+	case dir != "" && (given["definition"] || given["policy"] || given["watches"]):
+		return "", errors.New("-definition and -policy (or -watches) cannot be used with an actions directory: its bundles have their own files")
 	}
 	return dir, nil
 }
@@ -207,8 +255,10 @@ func runBundle(args []string, out io.Writer) error {
 	}
 	var notes []string
 	settings := bundleSettings{
-		Timing: times, Demo: demo, FactToken: demoFactToken(demo), Channels: channelNames(channels, demo),
-		Note: func(note string) { notes = append(notes, note) },
+		Timing: times, Demo: demo, FactToken: demoFactToken(demo),
+		Channels:       channelNames(channels, demo),
+		ChannelConfigs: channels,
+		Note:           func(note string) { notes = append(notes, note) },
 	}
 	bundles, err := loadBundles(args[1], settings)
 	slices.Sort(notes)
@@ -230,8 +280,13 @@ func runBundle(args []string, out io.Writer) error {
 		if ring, err := settings.credentialKeys(b.Executor.SecretEnv); err == nil {
 			uses = append(uses, "credential key "+ring.Current().ID())
 		}
-		fmt.Fprintf(out, "ok: %s %s in %s (%s; rules: %d, limits: %d, policy: %s)\n",
-			tool.Name, tool.Version, b.Path, strings.Join(uses, ", "), b.Engine.Count(), len(b.Engine.Limits()), b.Engine.Version())
+		if b.Watches != nil {
+			fmt.Fprintf(out, "ok: %s %s in %s (%s; rules: %d, watches: %d, limits: %d, policy: %s)\n",
+				tool.Name, tool.Version, b.Path, strings.Join(uses, ", "), b.Engine.Count(), b.Watches.Count(), len(b.Engine.Limits()), b.Engine.Version())
+		} else {
+			fmt.Fprintf(out, "ok: %s %s in %s (%s; rules: %d, limits: %d, policy: %s)\n",
+				tool.Name, tool.Version, b.Path, strings.Join(uses, ", "), b.Engine.Count(), len(b.Engine.Limits()), b.Engine.Version())
+		}
 	}
 	return nil
 }

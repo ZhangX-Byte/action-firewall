@@ -4,3 +4,4 @@ import './execution.test';
 import './releases.test';
 import './signin.test';
 import './demo.test';
+import './watches.test';

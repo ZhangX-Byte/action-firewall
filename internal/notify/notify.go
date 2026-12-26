@@ -6,6 +6,8 @@ package notify
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +22,7 @@ import (
 	"time"
 
 	"github.com/ZhangX-Byte/action-firewall/internal/audit"
+	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 	"github.com/ZhangX-Byte/action-firewall/internal/webhook"
 )
@@ -37,9 +40,70 @@ var (
 // ChannelConfig defines one server-configured outbound notification target.
 // URLs and secrets are strictly server-side and never logged or audited.
 type ChannelConfig struct {
-	Type   string `json:"type"`   // generic | feishu | slack | dingtalk | wecom
-	URL    string `json:"url"`    // http(s) webhook URL
-	Secret string `json:"secret"` // optional HMAC signing secret
+	Type         string   `json:"type"`                    // generic | feishu | slack | dingtalk | wecom
+	URL          string   `json:"url"`                     // http(s) webhook URL
+	Secret       string   `json:"secret,omitempty"`        // optional HMAC signing secret
+	Tenants      []string `json:"tenants,omitempty"`       // authorized tenants ("*" for all; empty = file-only legacy)
+	AllowSummary *bool    `json:"allow_summary,omitempty"` // server privacy ceiling (Watch requires explicit true)
+}
+
+// TargetFingerprint returns a non-reversible SHA-256 fingerprint of the channel
+// protocol type and webhook destination URL so queued deliveries detect receiver changes.
+func (c ChannelConfig) TargetFingerprint() string {
+	h := sha256.New()
+	h.Write([]byte("af/channel-target/v1\x00"))
+	h.Write([]byte(strings.ToLower(strings.TrimSpace(c.Type))))
+	h.Write([]byte{0})
+	h.Write([]byte(strings.TrimSpace(c.URL)))
+	return "cfp_" + hex.EncodeToString(h.Sum(nil))[:32]
+}
+
+// AllowsPolicySummary reports whether legacy decision notifications may include
+// redacted intent_summary. Omitted defaults to true for v1.2 backward compatibility.
+func (c ChannelConfig) AllowsPolicySummary() bool {
+	return c.AllowSummary == nil || *c.AllowSummary
+}
+
+// AllowsWatchSummary reports whether Watch notifications may include redacted
+// intent_summary. Watch alerts fail closed unless allow_summary is explicitly true.
+func (c ChannelConfig) AllowsWatchSummary() bool {
+	return c.AllowSummary != nil && *c.AllowSummary
+}
+
+// AllowsTenant reports whether tenantID may send Watch alerts to this channel.
+// Online tenant-published watches require an explicit tenant entry or "*".
+// Operator-deployed disk files may also use legacy channels where Tenants is unset.
+func (c ChannelConfig) AllowsTenant(tenantID string, onlineRelease bool) bool {
+	if len(c.Tenants) == 0 {
+		return !onlineRelease
+	}
+	return slices.Contains(c.Tenants, "*") || (tenantID != "" && slices.Contains(c.Tenants, tenantID))
+}
+
+// ChannelPolicy is the safe, URL-free projection of a channel's governance limits.
+type ChannelPolicy struct {
+	ID                 string   `json:"id"`
+	Type               string   `json:"type"`
+	Tenants            []string `json:"-"` // a shared channel must not enumerate peer tenants
+	AllowPolicySummary bool     `json:"allow_policy_summary"`
+	AllowWatchSummary  bool     `json:"allow_watch_summary"`
+	TargetFingerprint  string   `json:"-"` // worker-only, not part of the editor API
+}
+
+// WatchRuleHit describes one matched watch rule inside a coalesced Watch notification.
+type WatchRuleHit struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Severity      string   `json:"severity"`
+	MatchedFields []string `json:"matched_fields,omitempty"`
+}
+
+// WatchNotice marks a Message as a Watch alert rather than a decision/result notice.
+type WatchNotice struct {
+	Stage    string         `json:"stage"`
+	Severity string         `json:"severity"`
+	Executed bool           `json:"executed"`
+	Rules    []WatchRuleHit `json:"rules"`
 }
 
 // Message is the informational payload sent to a logical channel.
@@ -66,6 +130,8 @@ type Message struct {
 	// WaitingSince is set in a reminder that nobody has approved the action yet.
 	WaitingSince *time.Time `json:"waiting_since,omitempty"`
 	ExpiresAt    *time.Time `json:"expires_at,omitempty"` // of the approval, in a reminder
+	// Watch is set when this message originates from Watch Rules.
+	Watch *WatchNotice `json:"watch,omitempty"`
 }
 
 // Registry validates and stores logical channel_id -> ChannelConfig mappings.
@@ -91,6 +157,23 @@ func NewRegistry(cfg map[string]ChannelConfig) (*Registry, error) {
 			return nil, fmt.Errorf("notify channel %q: invalid webhook url", id)
 		}
 		ch.URL = u.String()
+		if len(ch.Tenants) > 0 {
+			tenants := make([]string, 0, len(ch.Tenants))
+			for _, t := range ch.Tenants {
+				t = strings.TrimSpace(t)
+				if t != "*" && !envelope.ValidIdentifier(t) {
+					return nil, fmt.Errorf("notify channel %q: invalid tenant %q", id, t)
+				}
+				if !slices.Contains(tenants, t) {
+					tenants = append(tenants, t)
+				}
+			}
+			ch.Tenants = tenants
+		}
+		if ch.AllowSummary != nil {
+			v := *ch.AllowSummary
+			ch.AllowSummary = &v
+		}
 		out[id] = ch
 	}
 	return &Registry{channels: out}, nil
@@ -129,6 +212,40 @@ func (r *Registry) lookup(id string) (ChannelConfig, bool) {
 	}
 	ch, ok := r.channels[id]
 	return ch, ok
+}
+
+// Policy returns the URL-free governance metadata for channel id.
+func (r *Registry) Policy(id string) (ChannelPolicy, bool) {
+	ch, ok := r.lookup(id)
+	if !ok {
+		return ChannelPolicy{}, false
+	}
+	return ChannelPolicy{
+		ID:                 id,
+		Type:               ch.Type,
+		Tenants:            slices.Clone(ch.Tenants),
+		AllowPolicySummary: ch.AllowsPolicySummary(),
+		AllowWatchSummary:  ch.AllowsWatchSummary(),
+		TargetFingerprint:  ch.TargetFingerprint(),
+	}, true
+}
+
+// PoliciesForTenant returns sorted channel policies usable by tenantID.
+func (r *Registry) PoliciesForTenant(tenantID string, onlineRelease bool) []ChannelPolicy {
+	if r == nil {
+		return nil
+	}
+	var out []ChannelPolicy
+	for _, id := range r.ChannelIDs() {
+		ch := r.channels[id]
+		if !ch.AllowsTenant(tenantID, onlineRelease) {
+			continue
+		}
+		if p, ok := r.Policy(id); ok {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 // DispatcherConfig configures the bounded async notification dispatcher.
@@ -212,6 +329,31 @@ func (d *Dispatcher) PreviewOnly() bool { return d != nil && d.previewOnly }
 // ShadowNotify reports whether messages about shadow decisions are sent.
 func (d *Dispatcher) ShadowNotify() bool { return d != nil && d.shadowNotify }
 
+// ChannelPolicy returns the safe governance metadata for channelID.
+func (d *Dispatcher) ChannelPolicy(channelID string) (ChannelPolicy, bool) {
+	if d == nil {
+		return ChannelPolicy{}, false
+	}
+	return d.registry.Policy(channelID)
+}
+
+// ChannelPoliciesForTenant returns sorted channels authorized for tenantID.
+func (d *Dispatcher) ChannelPoliciesForTenant(tenantID string, onlineRelease bool) []ChannelPolicy {
+	if d == nil {
+		return nil
+	}
+	return d.registry.PoliciesForTenant(tenantID, onlineRelease)
+}
+
+// AllowsTenant reports whether channelID exists and permits tenantID.
+func (d *Dispatcher) AllowsTenant(channelID, tenantID string, onlineRelease bool) bool {
+	if d == nil || d.registry == nil {
+		return false
+	}
+	ch, ok := d.registry.lookup(channelID)
+	return ok && ch.AllowsTenant(tenantID, onlineRelease)
+}
+
 // Dispatch enqueues a redacted informational notification for each logical
 // channel. Failures never block or fail the main action state machine.
 func (d *Dispatcher) Dispatch(channels []string, base Message) {
@@ -240,6 +382,9 @@ func (d *Dispatcher) Dispatch(channels []string, base Message) {
 				"status":     "unknown_channel",
 			})
 			continue
+		}
+		if (msg.Watch != nil && !chCfg.AllowsWatchSummary()) || (msg.Watch == nil && !chCfg.AllowsPolicySummary()) {
+			msg.Summary = ""
 		}
 
 		d.mu.Lock()
@@ -344,6 +489,9 @@ func (d *Dispatcher) Send(ctx context.Context, eventID, channelID string, base M
 	}
 	msg := sanitizeMessage(base, d.consoleBase)
 	msg.ChannelID = channelID
+	if (msg.Watch != nil && !cfg.AllowsWatchSummary()) || (msg.Watch == nil && !cfg.AllowsPolicySummary()) {
+		msg.Summary = ""
+	}
 	if _, err := d.send(ctx, eventID, cfg, msg); err != nil {
 		return err
 	}
@@ -458,6 +606,25 @@ func (m Message) with(edit func(string) string) Message {
 		for i, text := range *list {
 			(*list)[i] = edit(text)
 		}
+	}
+	if m.Watch != nil {
+		w := *m.Watch
+		w.Stage = edit(w.Stage)
+		w.Severity = edit(w.Severity)
+		w.Rules = make([]WatchRuleHit, len(m.Watch.Rules))
+		for i, r := range m.Watch.Rules {
+			hit := WatchRuleHit{
+				ID:            edit(r.ID),
+				Name:          edit(r.Name),
+				Severity:      edit(r.Severity),
+				MatchedFields: slices.Clone(r.MatchedFields),
+			}
+			for j, f := range hit.MatchedFields {
+				hit.MatchedFields[j] = edit(f)
+			}
+			w.Rules[i] = hit
+		}
+		m.Watch = &w
 	}
 	return m
 }

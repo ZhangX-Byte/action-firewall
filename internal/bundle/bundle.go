@@ -18,13 +18,17 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
 	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/watch"
 )
 
 const (
 	// File is what makes a directory a bundle.
-	File       = "bundle.yaml"
-	APIVersion = "actionfirewall/v1"
-	Kind       = "ActionBundle"
+	File = "bundle.yaml"
+	// WatchesFile is the optional Watch Rules file auto-discovered alongside bundle.yaml.
+	// Keeping it out of bundle.yaml preserves strict KnownFields compatibility with v1.2.0.
+	WatchesFile = "watches.yaml"
+	APIVersion  = "actionfirewall/v1"
+	Kind        = "ActionBundle"
 
 	// ExecutorV1 is executor.HTTPExecutor, without a query endpoint. The other
 	// protocol is executor.ProtocolV2.
@@ -38,14 +42,17 @@ type Bundle struct {
 	Path string // of its bundle.yaml, for messages
 	// Engine has the limits, the inspector and the definition of the tool, in which
 	// ApprovalTTL is the one that applies, wherever it was written.
-	Engine     *policy.Engine
-	PolicyPath string
-	PolicyYAML []byte
-	Access     Access
-	Facts      *Facts // nil if the definition requests none
-	Executor   Executor
-	Approval   Approval
-	Escalation Escalation
+	Engine      *policy.Engine
+	PolicyPath  string
+	PolicyYAML  []byte
+	Watches     *watch.Engine // nil when watches.yaml is absent
+	WatchesPath string
+	WatchesYAML []byte
+	Access      Access
+	Facts       *Facts // nil if the definition requests none
+	Executor    Executor
+	Approval    Approval
+	Escalation  Escalation
 }
 
 // Escalation reminds somebody once in each round of an action that still waits for

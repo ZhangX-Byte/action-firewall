@@ -48,9 +48,27 @@ func Text(s string) string {
 		return ""
 	}
 	s = bearerRe.ReplaceAllString(s, "Bearer "+Marker)
-	s = dsnRe.ReplaceAllString(s, Marker)
-	s = urlCredRe.ReplaceAllString(s, "${1}://"+Marker+"@")
-	s = kvSecretRe.ReplaceAllStringFunc(s, func(match string) string {
+	// DSNs and URLs require a literal colon. Secret assignments require
+	// either ':' or '='. Keep the standalone credential checks unconditional.
+	if strings.Contains(s, ":") {
+		s = dsnRe.ReplaceAllString(s, Marker)
+		s = urlCredRe.ReplaceAllString(s, "${1}://"+Marker+"@")
+	}
+	if strings.ContainsAny(s, ":=") {
+		s = redactAssignments(s)
+	}
+	s = signedTokenRe.ReplaceAllString(s, Marker)
+	s = keyPrefixRe.ReplaceAllStringFunc(s, func(match string) string {
+		if tokenIDRe.MatchString(match) {
+			return match
+		}
+		return Marker
+	})
+	return s
+}
+
+func redactAssignments(s string) string {
+	return kvSecretRe.ReplaceAllStringFunc(s, func(match string) string {
 		parts := kvSecretRe.FindStringSubmatch(match)
 		if len(parts) < 5 {
 			return match
@@ -78,14 +96,6 @@ func Text(s string) string {
 		}
 		return openQ + key + closeQ + sep + Marker
 	})
-	s = signedTokenRe.ReplaceAllString(s, Marker)
-	s = keyPrefixRe.ReplaceAllStringFunc(s, func(match string) string {
-		if tokenIDRe.MatchString(match) {
-			return match
-		}
-		return Marker
-	})
-	return s
 }
 
 // IsSensitiveKey reports whether a JSON object key names a sensitive value.

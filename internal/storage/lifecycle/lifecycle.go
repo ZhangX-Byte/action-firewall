@@ -115,6 +115,21 @@ type Tx interface {
 	PurgeMessages(ctx context.Context, deliveredBefore time.Time, limit int) (int, error)
 	// PurgeUsage deletes windows that started before the time and have nothing reserved.
 	PurgeUsage(ctx context.Context, startedBefore time.Time, limit int) (int, error)
+
+	// Watch alerts, channel deliveries and tenant Watch releases (migration 010).
+	InsertAlertIfAbsent(ctx context.Context, a ports.ActionAlert) (alertID string, inserted bool, err error)
+	LockAlert(ctx context.Context, tenantID, alertID string) (ports.ActionAlert, error)
+	UpdateAlertStatus(ctx context.Context, tenantID, alertID string, status ports.AlertNotifyStatus, notifiedAt *time.Time, updatedAt time.Time) error
+	InsertAlertDeliveryIfAbsent(ctx context.Context, d ports.AlertDelivery) error
+	AlertDeliveriesByOutbox(ctx context.Context, outboxEventID string) ([]ports.AlertDelivery, error)
+	AlertDeliveriesByAlert(ctx context.Context, tenantID, alertID string) ([]ports.AlertDelivery, error)
+	UpdateAlertDelivery(ctx context.Context, d ports.AlertDelivery) error
+
+	WatchHead(ctx context.Context, tenantID, toolName string, lock bool) (ports.WatchHead, bool, error)
+	UpsertWatchHead(ctx context.Context, h ports.WatchHead) error
+	RetireActiveWatchRelease(ctx context.Context, tenantID, toolName string, now time.Time) error
+	InsertWatchRelease(ctx context.Context, r ports.WatchRelease) error
+	InsertWatchActivation(ctx context.Context, a ports.WatchActivation) error
 }
 
 // ErrTaken means that the id of a new row is in use.

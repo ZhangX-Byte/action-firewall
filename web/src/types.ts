@@ -21,6 +21,8 @@ export interface ApproverIdentity {
   can_manage?: boolean;
   // May publish policies, for every tenant. Neither a route nor can_manage implies it.
   policy_admin?: boolean;
+  // May manage tenant-scoped Watch rules. Independent of policy_admin and can_manage.
+  watch_admin?: boolean;
   // Who has signed the token. Without it, it is a fixed one of the gateway.
   issuer?: string;
 }
@@ -39,6 +41,9 @@ export interface DemoRole {
   tenant_id: string;
   workspace?: string;
   allowed_routes?: string[];
+  can_manage?: boolean;
+  policy_admin?: boolean;
+  watch_admin?: boolean;
   description?: string;
   token?: string;
 }
@@ -50,6 +55,8 @@ export interface PolicyMeta {
   policy_path: string;
   policy_version: string;
   rule_count: number;
+  watch_version?: string;
+  watch_count?: number;
 }
 
 export interface MetaResponse {
@@ -108,10 +115,12 @@ export type QueueCounts = Record<QueueView, number>;
 export interface ActionSummary {
   tool: string; tool_version: string; description?: string; target_type: string;
   loaded: boolean; rule_count: number; policy_version?: string;
+  watch_version?: string; watch_count?: number;
 }
 export interface ActionInfo extends ActionSummary {
   arguments: { required?: string[]; properties: Record<string, { type: string; minimum?: number; maximum?: number; enum?: string[]; max_length?: number }> };
   facts: string[]; rules: RuleSummary[];
+  public_watches?: PublicWatchRuleSummary[];
   distinct_approvers: boolean; allow_self_approval?: boolean; approval_ttl?: string;
 }
 
@@ -270,6 +279,9 @@ export interface Inspection {
 
 export interface IntentDetailResponse {
   notification_previews?: StepNotificationGroup[];
+  watch_notification_previews?: WatchNotificationPreviewGroup[];
+  alerts?: ActionAlert[];
+  alerts_unavailable?: boolean;
   intent: IntentSummary;
   approval_grants: GrantView[];
   // Empty unless the action waits for approval.
@@ -587,4 +599,245 @@ export interface DemoRun {
   before: Ledger;
   after?: Ledger;
   pending_action_id?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Watch Rules & Alerts (v1.3.0)
+
+export type WatchSeverity = 'info' | 'warning' | 'high' | 'critical';
+
+export type AlertNotifyStatus =
+  | 'NONE'
+  | 'PENDING'
+  | 'NOTIFIED'
+  | 'PARTIAL'
+  | 'FAILED'
+  | 'SUPPRESSED'
+  | 'PREVIEW';
+
+export type AlertDeliveryStatus = 'PENDING' | 'NOTIFIED' | 'FAILED' | 'SUPPRESSED' | 'PREVIEW';
+
+export interface AlertDelivery {
+  tenant_id: string;
+  alert_id: string;
+  action_id: string;
+  channel_id: string;
+  include_summary: boolean;
+  outbox_event_id?: string;
+  status: AlertDeliveryStatus;
+  attempts: number;
+  last_error?: string;
+  created_at: string;
+  updated_at: string;
+  delivered_at?: string;
+  dead_at?: string;
+}
+
+export interface ActionAlert {
+  tenant_id: string;
+  alert_id: string;
+  action_id: string;
+  tool_name: string;
+  actor_id: string;
+  target_type: string;
+  target_id: string;
+  watch_id: string;
+  watch_name: string;
+  watch_version: string;
+  severity: WatchSeverity;
+  stage: string;
+  matched_fields: string[];
+  decision_at_alert: string;
+  state_at_alert: string;
+  shadow_mode: boolean;
+  notify_status: AlertNotifyStatus;
+  created_at: string;
+  updated_at: string;
+  notified_at?: string;
+  current_state?: IntentState;
+  current_failure_reason?: string;
+  read: boolean;
+  read_at?: string;
+  deliveries?: AlertDelivery[];
+}
+
+export interface AlertCounts {
+  total: number;
+  unread_total: number;
+  unread_high_critical: number;
+  by_severity: Record<string, number>;
+  unread_by_severity: Record<string, number>;
+}
+
+export interface AlertPage {
+  total: number;
+  counts: AlertCounts;
+  items: ActionAlert[];
+}
+
+export interface WatchNotificationPreviewGroup extends StepNotificationGroup {
+  severity: WatchSeverity;
+  delivery_status: AlertDeliveryStatus;
+  include_summary: boolean;
+}
+
+export type WatchMatchMode = 'contains' | 'exact' | 'word';
+export type WatchKeywordOperator = 'any' | 'all';
+
+export interface WatchNotifyTarget {
+  channel: string;
+  include_summary: boolean;
+}
+
+export interface WatchRuleSummary {
+  id: string;
+  name: string;
+  severity: WatchSeverity;
+  mandatory?: boolean;
+  fields?: string[];
+  match_mode?: WatchMatchMode;
+  keyword_operator?: WatchKeywordOperator;
+  keywords?: string[];
+  condition?: string;
+  notify?: WatchNotifyTarget[];
+}
+
+export interface PublicWatchRuleSummary {
+  id: string;
+  name: string;
+  severity: WatchSeverity;
+  mandatory?: boolean;
+  has_keywords: boolean;
+  has_condition: boolean;
+  has_notify: boolean;
+}
+
+export interface WatchFieldSpec {
+  path: string;
+  kind: 'summary' | 'target' | 'argument' | string;
+  description?: string;
+}
+
+export interface WatchChannelPolicy {
+  id: string;
+  type: string;
+  allow_policy_summary: boolean;
+  allow_watch_summary: boolean;
+}
+
+export interface WatchReleaseItem {
+  tenant_id: string;
+  tool_name: string;
+  release_id: string;
+  state: 'ACTIVE' | 'RETIRED' | string;
+  watch_version: string;
+  base_version: string;
+  report_hash: string;
+  author: string;
+  reason: string;
+  created_at: string;
+  activated_at: string;
+  updated_at: string;
+}
+
+export interface WatchActivationItem {
+  tenant_id: string;
+  tool_name: string;
+  seq: number;
+  release_id?: string;
+  watch_version: string;
+  activated_by: string;
+  reason: string;
+  activated_at: string;
+}
+
+export interface TenantWatchView {
+  tenant_id: string;
+  tool: string;
+  tool_version: string;
+  target_type: string;
+  source: 'file' | 'release';
+  seq: number;
+  release_id?: string;
+  policy_version: string;
+  watch_version: string;
+  file_watch_version: string;
+  watches_yaml: string;
+  has_inspector: boolean;
+  rule_count: number;
+  rules: WatchRuleSummary[];
+  mandatory_rules: WatchRuleSummary[];
+  allowed_fields: WatchFieldSpec[];
+  authorized_channels: WatchChannelPolicy[];
+  releases?: WatchReleaseItem[];
+  activations?: WatchActivationItem[];
+}
+
+export interface WatchHitSummary {
+  watch_id: string;
+  watch_name: string;
+  watch_version: string;
+  severity: WatchSeverity;
+  stage: string;
+  mandatory?: boolean;
+  matched_fields: string[];
+  notify?: WatchNotifyTarget[];
+}
+
+export interface WatchModifiedHit {
+  watch_id: string;
+  watch_name: string;
+  before_severity: WatchSeverity;
+  after_severity: WatchSeverity;
+  before_notify?: WatchNotifyTarget[];
+  after_notify?: WatchNotifyTarget[];
+  summary_exposure_added?: boolean;
+  external_channel_added?: boolean;
+}
+
+export interface WatchEvalError {
+  watch_id: string;
+  reason_code: string;
+}
+
+export interface WatchAlertDiffCase {
+  case: string;
+  business_decision: string;
+  decision_changed?: boolean;
+  interference_note?: string;
+  added?: WatchHitSummary[];
+  removed?: WatchHitSummary[];
+  modified?: WatchModifiedHit[];
+  candidate_errors?: WatchEvalError[];
+  changed: boolean;
+}
+
+export interface WatchReplayReport {
+  tenant_id?: string;
+  base_seq: number;
+  expires_at: number;
+  tool: string;
+  policy_version: string;
+  base_watch_version: string;
+  candidate_watch_version: string;
+  candidate_yaml_sha256?: string;
+  sample_source?: 'history' | 'builtin' | 'upload' | string;
+  window_days?: number;
+  window_from?: string;
+  window_to?: string;
+  sampled_count?: number;
+  total_samples: number;
+  replayed_samples: number;
+  business_decisions_changed: number;
+  alerts_added: number;
+  alerts_removed: number;
+  severity_changed: number;
+  channels_changed: number;
+  summary_exposure_changed: number;
+  evaluation_errors: number;
+  skipped_samples?: Record<string, number>;
+  findings?: string[];
+  cases?: WatchAlertDiffCase[];
+  report_hash: string;
+  report_signature?: string;
 }

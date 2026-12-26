@@ -18,6 +18,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	watchpkg "github.com/ZhangX-Byte/action-firewall/internal/watch"
 )
 
 // SubmitRequest combines transport-authenticated identity with untrusted
@@ -148,9 +149,12 @@ func (s *Service) stage(ctx context.Context, req request, known *factSheet, wait
 		return Submission{}, err
 	}
 	var eval policy.Result
+	var watchRes watchpkg.Result
+	var watchOnline bool
 	var asked policy.EvaluationInput
 	var seen staging.DecisionContext
 	var evalTime time.Duration
+	factsAvailable := factErr == nil && (len(req.reg.Engine.Definition().Facts.Requested) == 0 || snap.SourceVersion != "")
 	j := s.journal(now)
 	waiter := s.waitFor(tc.TenantID, req.env.ActionID)
 	defer waiter.close()
@@ -187,6 +191,22 @@ func (s *Service) stage(ctx context.Context, req request, known *factSheet, wait
 				eval = denyDuplicate(eval)
 			}
 			evalTime = time.Since(start)
+			var watchFacts map[string]any
+			if factsAvailable {
+				watchFacts = factMap
+			}
+			watchEngine, fromRelease := s.activeWatchFor(tc.TenantID, req.reg)
+			watchOnline = fromRelease
+			watchRes = s.evaluateWatches(ctx, watchEngine, watchpkg.EvaluationInput{
+				Envelope:           req.env,
+				Arguments:          req.args,
+				Facts:              watchFacts,
+				FactsAvailable:     factsAvailable,
+				Counters:           dc.Counters,
+				IdempotencyKeySeen: dc.KeySeen,
+				Usage:              dc.Usage,
+				Inspection:         eval.Inspection,
+			})
 			return s.initialDecision(req.reg, eval, now)
 		},
 		Effects: j.effects(func(after staging.Intent) effect {
@@ -205,18 +225,29 @@ func (s *Service) stage(ctx context.Context, req request, known *factSheet, wait
 			if factErr != nil {
 				details["fact_error"] = factErr.Error()
 			}
+			addWatchAuditDetails(details, watchRes, watchOnline)
+			matMsg, hasWatches := s.watchMaterializeMessage(after, req.env, eval, watchRes, watchOnline, now)
+			if hasWatches {
+				details["watch_dispatch"] = matMsg.watchMat.Dispatch
+			}
 			told := slices.Clone(limits)
 			for i := range told {
 				told[i].Before = seen.Usage[told[i].Name]
 			}
 			explain(details, req.reg, told, eval, after)
-			fx := effect{events: []audit.Event{withEvaluation(s.event(after, "action.evaluated", now, details), eval)}}
+			fx := effect{
+				events:      []audit.Event{withEvaluation(s.event(after, "action.evaluated", now, details), eval)},
+				watchErrors: slices.Clone(watchRes.Errors),
+			}
 			if after.State == staging.PendingApproval {
 				fx.messages = s.approvalMessage(after)
 			}
 			if after.State != staging.Approved { // else told once the action was executed
 				messages, events := s.channelMessages(after, eval, now)
 				fx.messages, fx.events = append(fx.messages, messages...), append(fx.events, events...)
+			}
+			if hasWatches {
+				fx.messages = append(fx.messages, matMsg)
 			}
 			return fx
 		}),

@@ -120,6 +120,7 @@ func Run(t *testing.T, open func(*testing.T) Harness) {
 	}
 	runUsage(t, open)
 	runOperations(t, open)
+	runWatches(t, open)
 }
 
 // ---------------------------------------------------------------------------

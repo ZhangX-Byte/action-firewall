@@ -24,9 +24,6 @@ func TestIndexMigrationAddsOnlyIndexes(t *testing.T) {
 	if again := schemaOf(t, db); fmt.Sprint(after) != fmt.Sprint(again) {
 		t.Errorf("009 changes the schema when it runs again:\n%v\n%v", after, again)
 	}
-	if err := New(db).Ready(t.Context()); err != nil {
-		t.Error(err)
-	}
 	added := map[string]string{
 		"outbox_events":  "KEY `ix_outbox_kind_due` (`kind`,`delivered_at`,`dead_at`,`next_at`)",
 		"action_intents": "KEY `ix_intents_created` (`tenant_id`,`created_at`,`action_id`)",
@@ -46,6 +43,13 @@ func TestIndexMigrationAddsOnlyIndexes(t *testing.T) {
 	}
 	if len(added) != 0 || len(after) != len(before) {
 		t.Errorf("not added: %v", added)
+	}
+	// Apply remaining additive migrations (010+) and confirm Ready passes.
+	for _, path := range migrationFiles(t) {
+		runMigration(t, db, path)
+	}
+	if err := New(db).Ready(t.Context()); err != nil {
+		t.Error(err)
 	}
 	// v0.6 names this one.
 	exec(t, db, `SELECT 1 FROM outbox_events FORCE INDEX (ix_outbox_due) LIMIT 0`)

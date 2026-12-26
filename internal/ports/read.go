@@ -13,8 +13,10 @@ type ListIntentsFilter struct {
 	State    staging.State
 	ToolName string
 	ActorID  string
-	Limit    int
-	Offset   int
+	// Since restricts results to intents with created_at >= Since (UTC).
+	Since  *time.Time
+	Limit  int
+	Offset int
 }
 
 // Reader reads committed rows. It takes no locks, so a caller that acts on the

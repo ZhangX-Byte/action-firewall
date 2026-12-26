@@ -49,6 +49,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 	"github.com/ZhangX-Byte/action-firewall/internal/release"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	watchpkg "github.com/ZhangX-Byte/action-firewall/internal/watch"
 )
 
 // Store is the persistence contract required by the orchestrator.
@@ -57,11 +58,14 @@ type Store = ports.Store
 // ActionRegistration binds one business tool's definition and compiled policy
 // to its L2 Fact Provider and downstream Executor.
 type ActionRegistration struct {
-	Engine     *policy.Engine
-	Facts      facts.Provider
-	Executor   executor.Executor
-	PolicyPath string
-	PolicyYAML []byte
+	Engine      *policy.Engine
+	Watches     *watchpkg.Engine
+	Facts       facts.Provider
+	Executor    executor.Executor
+	PolicyPath  string
+	PolicyYAML  []byte
+	WatchesPath string
+	WatchesYAML []byte
 	// DistinctApprovers demands a different person for each route of a round.
 	DistinctApprovers bool
 	// bundle has everything that only bundles can say: access, timeout, maximum age of
@@ -109,6 +113,7 @@ type Config struct {
 	// request that triggered it. Default 30s.
 	ExecutionTimeout time.Duration
 	FactMaxAge       time.Duration
+	DemoMode         bool
 	ShadowMode       bool
 	// AskFirst asks the downstream about the idempotency key of every action before it is
 	// sent, and sends it only after the answer NOT_APPLIED. It is meant for the time after a
@@ -158,6 +163,7 @@ type Service struct {
 	executionTimeout   time.Duration
 	executionWindow    time.Duration
 	factMaxAge         time.Duration
+	demoMode           bool
 	shadowMode         bool
 	askFirst           bool
 	queued             bool
@@ -186,6 +192,11 @@ type Service struct {
 
 	statsMu      sync.Mutex
 	evalByTenant map[string]*tenantEvalStats
+
+	watchMu       sync.RWMutex
+	tenantWatches map[tenantToolKey]cachedTenantWatch
+	replayMu      sync.Mutex
+	watchReplays  map[string]cachedWatchReplay
 }
 
 type tenantEvalStats struct {
@@ -239,6 +250,7 @@ func New(cfg Config) (*Service, error) {
 		executionTimeout:   positiveOr(cfg.ExecutionTimeout, defaultExecutionTimeout),
 		executionWindow:    positiveOr(cfg.ExecutionWindow, ports.DefaultExecutionWindow),
 		factMaxAge:         cfg.FactMaxAge,
+		demoMode:           cfg.DemoMode,
 		shadowMode:         cfg.ShadowMode,
 		askFirst:           cfg.AskFirst,
 		queued:             cfg.Queued,
@@ -260,6 +272,8 @@ func New(cfg Config) (*Service, error) {
 		validating:         make(chan struct{}, 1),
 		replayBudget:       release.ReplayBudget,
 		evalByTenant:       make(map[string]*tenantEvalStats),
+		tenantWatches:      make(map[tenantToolKey]cachedTenantWatch),
+		watchReplays:       make(map[string]cachedWatchReplay),
 	}
 	if s.syncWait == 0 {
 		s.syncWait = defaultSyncWait
@@ -292,6 +306,14 @@ func (s *Service) RegisterAction(reg ActionRegistration) error {
 	}
 	if err := s.ValidateNotifyChannels(reg.Engine.NotifyChannels()); err != nil {
 		return fmt.Errorf("tool %q: %w", def.Tool.Name, err)
+	}
+	if reg.Watches != nil {
+		if reg.Watches.Definition().Tool != def.Tool {
+			return fmt.Errorf("tool %q: watches definition %v does not match %v", def.Tool.Name, reg.Watches.Definition().Tool, def.Tool)
+		}
+		if err := s.validateFileWatchChannels(reg.Watches); err != nil {
+			return fmt.Errorf("tool %q watches: %w", def.Tool.Name, err)
+		}
 	}
 	name := def.Tool.Name
 	if _, asks := reg.Executor.(executor.Querier); s.askFirst && reg.Executor != nil && !asks {
@@ -376,12 +398,13 @@ func (s *Service) recordEval(tenantID string, decision policy.Decision, dur time
 // mode reset so stats stay synchronized with cleared intent state.
 func (s *Service) ResetEvalStats(tenantID string) {
 	s.statsMu.Lock()
-	defer s.statsMu.Unlock()
 	if tenantID == "" {
 		s.evalByTenant = make(map[string]*tenantEvalStats)
-		return
+	} else {
+		delete(s.evalByTenant, tenantID)
 	}
-	delete(s.evalByTenant, tenantID)
+	s.statsMu.Unlock()
+	s.resetWatchCache(tenantID)
 }
 
 // EvalStats returns tenant-isolated evaluation metrics so tenant A can never

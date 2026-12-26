@@ -519,6 +519,45 @@ $('#case-link').addEventListener('click', () => {
 /* Language Switching (EN / 中文 / 日本語 / 한국어) */
 const langSelect = $('#lang-select');
 
+function renderWatches() {
+  const host = $('#watch-examples');
+  if (!host || !Array.isArray(previews.watches)) return;
+  const copy = I18N[currentLang].watches;
+  host.replaceChildren(...previews.watches.map((item) => {
+    const card = document.createElement('article');
+    card.className = 'watch-card';
+    const ex = copy.examples[item.key] || { title: item.watchName, desc: '' };
+
+    const head = document.createElement('div');
+    head.className = 'watch-card-head';
+    const toolEl = document.createElement('code');
+    toolEl.textContent = `${item.tool} · ${item.target}`;
+    const decEl = document.createElement('span');
+    decEl.className = `pill tone-${item.decision.toLowerCase()}`;
+    decEl.textContent = item.decision;
+    head.append(toolEl, decEl);
+
+    const title = document.createElement('h3');
+    title.textContent = ex.title;
+
+    const desc = document.createElement('p');
+    desc.textContent = ex.desc;
+
+    const meta = document.createElement('div');
+    meta.className = 'watch-card-meta';
+    const sev = document.createElement('span');
+    sev.className = 'watch-pill';
+    sev.textContent = `${item.severity.toUpperCase()} · ${item.watchId}`;
+    const delivery = document.createElement('span');
+    delivery.className = 'watch-pill';
+    delivery.textContent = item.channels.length ? `${item.delivery} · #${item.channels.join(', #')}` : item.delivery;
+    meta.append(sev, delivery);
+
+    card.append(head, title, desc, meta);
+    return card;
+  }));
+}
+
 function applyLang(lang) {
   currentLang = I18N[lang] ? lang : 'en';
   const dict = I18N[currentLang];
@@ -542,6 +581,7 @@ function applyLang(lang) {
   renderTrace($('[data-example][aria-pressed="true"]'));
   renderClient($('[data-client][aria-pressed="true"]'));
   renderCase($('[data-case][aria-pressed="true"]'));
+  renderWatches();
   renderSql();
   renderCi();
   renderFinance();

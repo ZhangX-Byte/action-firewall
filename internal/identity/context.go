@@ -169,6 +169,9 @@ type ApproverIdentity struct {
 	// PolicyAdmin may publish policies, which are valid for all tenants. Neither a route
 	// nor CanManage implies it.
 	PolicyAdmin bool `json:"policy_admin,omitempty"`
+	// WatchAdmin may view, validate, replay and publish tenant-scoped Watch rules.
+	// Neither PolicyAdmin, CanManage nor AllowedRoutes implies it.
+	WatchAdmin bool `json:"watch_admin,omitempty"`
 	// Issuer is who vouched for the person at sign-in, empty for a static token. It gives
 	// no right.
 	Issuer string `json:"issuer,omitempty"`
@@ -258,7 +261,7 @@ func (s *StaticApproverTokens) Approvers(tenantID string) ([]ApproverIdentity, b
 		}
 		p := &out[at]
 		p.AllowedRoutes = append(p.AllowedRoutes, id.AllowedRoutes...)
-		p.CanManage, p.PolicyAdmin = p.CanManage || id.CanManage, p.PolicyAdmin || id.PolicyAdmin
+		p.CanManage, p.PolicyAdmin, p.WatchAdmin = p.CanManage || id.CanManage, p.PolicyAdmin || id.PolicyAdmin, p.WatchAdmin || id.WatchAdmin
 	}
 	for i := range out {
 		slices.Sort(out[i].AllowedRoutes)

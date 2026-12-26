@@ -7,7 +7,7 @@ it are in [ADR 0001, section 10](adr/0001-upgrade-to-v1.md#10-action-bundles-v05
 
 - [Example](#example)
 - [Loading](#loading)
-- [bundle.yaml](#bundleyaml), [definition.yaml](#definitionyaml), [policy.yaml](#policyyaml)
+- [bundle.yaml](#bundleyaml), [definition.yaml](#definitionyaml), [policy.yaml](#policyyaml), [watches.yaml](#watchesyaml)
 - [Access](#access)
 - [The fact endpoint: facts/v2](#the-fact-endpoint-factsv2)
 - [The execution endpoint: exec/v2](#the-execution-endpoint-execv2)
@@ -372,6 +372,65 @@ own approval on every route is not shown.
 ```json
 {"case":"over the daily amount","envelope":{"contract_version":"0.1","request_id":"r1","action_id":"a1","trusted_context":{"tenant_id":"shop","actor":{"type":"user","id":"mia"},"agent":{"type":"agent","id":"support-agent"},"nonce":"n1","expires_at":"2030-01-01T00:00:00Z"},"untrusted_action":{"tool":{"name":"send_voucher","version":"1"},"target":{"type":"customer","id":"cust_1"},"arguments":{"amount":80,"reason":"late_delivery"}}},"facts":{"customer_active":true,"reason_confirmed":true},"counters":{},"usage":{"actor_day_amount":950},"idempotency_key_seen":false}
 ```
+
+## watches.yaml
+
+Add an optional `watches.yaml` next to `bundle.yaml`. Keep `bundle.yaml` unchanged.
+The gateway checks each new submission for matches, independently of the decision in
+`policy.yaml`. For example, this rule alerts support leads when a voucher of at least 200
+mentions an urgent request or a chargeback in the submitted summary. The existing voucher
+policy still decides whether the request needs approval. The gateway cannot read IDE chats
+or prompts that the client did not submit.
+
+```yaml
+apiVersion: actionfirewall/v1
+kind: WatchSet
+tool:
+  name: send_voucher
+  version: "1"
+watches:
+  - id: urgent-goodwill-keyword
+    name: Urgent Goodwill Mention
+    severity: warning          # info | warning | high | critical
+    mandatory: false           # true on disk locks rule across tenant online releases
+    fields:
+      - action.intent_summary
+    match_mode: contains       # contains | word | exact
+    keyword_operator: any      # any | all
+    keywords:
+      - urgent
+      - chargeback
+    condition: 'action.arguments["amount"] >= 200'
+    notify:
+      - channel: support-leads
+        include_summary: false
+```
+
+Configure `support-leads` in `ACTION_FIREWALL_NOTIFY_CHANNELS` on the API and worker.
+For a console-only alert, remove `notify`. Rules with severity `info` always require an
+empty channel list. A file can contain up to 64 KiB, 64 rules and 512 keywords, with at
+most 64 keywords per rule and 128 bytes per keyword.
+
+**Privacy.** A Watch alert omits the summary unless the channel explicitly sets
+`"allow_summary": true` and every matching Watch on that channel sets
+`include_summary: true`. Only the redacted summary can leave the gateway. Set
+`"allow_summary": false` explicitly to also disable summaries for existing decision
+notifications, which retain their v1.2 default when the setting is absent.
+
+**Publishing.** Give a tenant administrator `watch_admin` and list the tenant in the
+channel's `tenants` to let them publish rules for that channel. In **Policies → Watch
+Rules**, replay the draft and acknowledge the findings. A signed report is valid across
+replicas for 30 minutes. Replay again if the draft, active policy or Watch baseline changes,
+including after a file revert. Watch releases leave pending approvals intact.
+
+**Recovery.** Operators with database access can restore the file rules with
+`action-firewall watch use-file -tenant shop send_voucher -reason "restore deployed rules"`.
+The activation and audit event commit together. To backfill missing alerts, run
+`action-firewall watch reconcile -tenant shop -limit 200` with the same database, secrets,
+channel settings and mode as the service. The command scans the latest evaluated events
+(default 200, maximum 1000) and queues eligible deliveries for workers. It cannot authorize a
+new destination for a past submission. Retain delivery records so clearing old outbox rows
+does not cause completed notifications to be queued again.
 
 ## Access
 

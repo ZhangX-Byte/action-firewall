@@ -214,3 +214,24 @@ new chain is removed.
   name an empty one. Other reasons: the directory is not mounted, full or not writable.
 - `verification`: see [ActionFirewallAuditNotVerified](#actionfirewallauditnotverified).
 - `retention`: old rows are not removed. That does no harm for days, but the tables grow.
+
+## ActionFirewallWatchEvalErrors
+
+One or more Watch rules failed while evaluating initial submissions (for example `evaluation_error`,
+`rule_cost_exceeded`, `total_cost_exceeded`, `timeout`, `panic` or `invalid_arguments`). Business
+decisions and approvals are unaffected, because Watch rules never alter business verdicts.
+
+1. Search the audit log for `action.evaluated` events with `details.watch_errors` to identify the
+   failing `watch_id` and reason code.
+2. Run Dual-Track Replay Diff in `/policies` (Watch Rules) to fix or simplify the Watch condition,
+   or revert to the deployed bundle file with `action-firewall watch use-file`.
+
+## ActionFirewallWatchMaterializeBacklog
+
+Pending `watch_materialize` seeds in `action_firewall_watch_materialize_open` are accumulating.
+Business actions continue committing normally; Watch alerts are deferred until workers recover.
+
+1. Check worker health and database connectivity to the `action_alerts` and `alert_deliveries` tables.
+2. Confirm `010_watch_alerts_mysql.sql` has been applied and workers run `v1.3.0` or newer.
+3. Once storage recovers, workers drain seeds automatically with bounded backoff; run
+   `action-firewall watch reconcile -tenant <tenant_id>` if historical audit compensation is needed.

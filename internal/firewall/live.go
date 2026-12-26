@@ -404,6 +404,7 @@ func (s *Service) LoadPolicies(ctx context.Context) error {
 	if err := s.refreshPolicies(ctx); err != nil {
 		return err
 	}
+	s.refreshWatches(ctx)
 	return unusable(s.tools.all()) // if a release was activated meanwhile
 }
 
@@ -444,6 +445,7 @@ func (s *Service) refreshPolicies(ctx context.Context) error {
 			errs = append(errs, s.watchCurrent(ctx, &t.watch, head, live.Engine.Version()))
 		}
 	}
+	s.refreshWatches(ctx)
 	return errors.Join(append(errs, s.refreshShadows(ctx))...)
 }
 

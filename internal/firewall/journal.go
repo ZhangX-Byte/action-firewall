@@ -15,6 +15,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	watchpkg "github.com/ZhangX-Byte/action-firewall/internal/watch"
 )
 
 const noteTimeout = 5 * time.Second
@@ -32,10 +33,11 @@ type journal struct {
 
 // effect is what follows from one change of an action.
 type effect struct {
-	after    staging.Intent
-	events   []audit.Event
-	messages []message
-	attempt  *ports.AttemptChange
+	after       staging.Intent
+	events      []audit.Event
+	messages    []message
+	attempt     *ports.AttemptChange
+	watchErrors []watchpkg.EvalError
 }
 
 func (s *Service) journal(now time.Time) *journal {
@@ -65,7 +67,7 @@ func (j *journal) effects(build func(after staging.Intent) effect) ports.Effects
 				if err != nil {
 					return ports.Effects{}, err
 				}
-				out.Outbox = append(out.Outbox, ports.OutboxMessage{Kind: m.kind, Payload: payload})
+				out.Outbox = append(out.Outbox, ports.OutboxMessage{ID: m.id, Kind: m.kind, Payload: payload})
 			}
 		}
 		j.rows[rowKey(after)] = fx

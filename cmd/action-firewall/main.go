@@ -16,6 +16,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 	"github.com/ZhangX-Byte/action-firewall/internal/policy"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/watch"
 )
 
 type exitError struct {
@@ -46,7 +47,7 @@ var (
 	buildDate = "unknown"
 )
 
-const usage = `Usage: action-firewall demo|serve|mcp|bundle check|conformance|migrate|audit verify|policy use-file|secrets rekey-slots|eval|bench|replay|version [flags]
+const usage = `Usage: action-firewall demo|serve|mcp|bundle check|conformance|migrate|audit verify|policy use-file|watch|secrets rekey-slots|eval|bench|replay|version [flags]
   demo     Run the zero-dependency in-memory trial mode (no Docker/MySQL required, not for production).
   mcp      Connect an MCP client to a running gateway. See "action-firewall mcp --help".
   serve    Run the Action Firewall daemon backed by MySQL 8.4 (/healthz, /readyz, /mcp, /v1, /v2, /api/v1). With -role api or
@@ -66,6 +67,10 @@ const usage = `Usage: action-firewall demo|serve|mcp|bundle check|conformance|mi
   policy use-file TOOL -reason TEXT [-by NAME]
            Let a tool use its policy file again instead of the release that was activated in the console, also if serve does not
            start because the release does not fit to the deployed files. Running processes follow within seconds.
+  watch use-file -tenant TENANT TOOL -reason TEXT [-by NAME]
+           Revert a tenant's active online Watch release back to its deployed watches.yaml file.
+  watch reconcile -tenant TENANT [-limit N]
+           Idempotently backfill missing action_alerts from sealed action.evaluated audit watch_hits.
   secrets rekey-slots
            The last step before ACTION_FIREWALL_IDEMPOTENCY_SECRET_PREVIOUS is removed: make every action that blocks a repeated
            submission findable with the current secret. It needs the settings of serve, may run next to it and be repeated.
@@ -99,6 +104,8 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		return runAudit(args[1:], out)
 	case "policy":
 		return runPolicy(args[1:], out)
+	case "watch":
+		return runWatch(args[1:], out)
 	case "secrets":
 		return runSecrets(args[1:], out)
 	case "bundle":
@@ -112,8 +119,10 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	defPath := flags.String("definition", "examples/refund-demo/action-definition.yaml", "action definition YAML")
 	policyPath := flags.String("policy", "policies/refund.yaml", "policy YAML file")
+	watchesPath := flags.String("watches", "", "optional watches YAML file")
 	bundleDir := flags.String("bundle", "", "directory of one action bundle, which replaces -definition and -policy; needs -input")
 	comparePath := flags.String("compare", "", "candidate policy YAML file for replay diff")
+	compareWatchesPath := flags.String("compare-watches", "", "candidate watches YAML file for dual-track watch replay diff")
 	inputPath := flags.String("input", "examples/refund-demo/cases.jsonl", "offline JSONL fixtures (- for stdin)")
 	outputPath := flags.String("output", "", "write JSON output to file instead of stdout")
 	caseName := flags.String("case", "", "evaluate only this fixture")
@@ -136,16 +145,38 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		return wrapCIErr(errors.New("unexpected arguments or -n outside 1..1000000"))
 	}
 
+	var bundleWatches *watch.Engine
 	load := func() (*policy.Engine, time.Duration, error) { return compileFiles(*defPath, *policyPath) }
 	if given := givenFlags(flags); given["bundle"] {
 		if err := checkBundleFlags(given, *bundleDir); err != nil {
 			return wrapCIErr(err)
 		}
-		load = func() (*policy.Engine, time.Duration, error) { return compileBundle(*bundleDir) }
+		load = func() (*policy.Engine, time.Duration, error) {
+			eng, wt, dur, err := compileBundleWithWatches(*bundleDir)
+			bundleWatches = wt
+			return eng, dur, err
+		}
 	}
 	engine, compileTime, err := load()
 	if err != nil {
 		return wrapCIErr(err)
+	}
+
+	watchOpts := watch.Options{
+		Limits:         engine.Limits(),
+		Inspector:      engine.Inspector(),
+		AllowMandatory: true,
+	}
+	watchEngine := bundleWatches
+	if strings.TrimSpace(*watchesPath) != "" {
+		wBytes, err := readBounded(*watchesPath, watch.MaxWatchBytes)
+		if err != nil {
+			return wrapCIErr(err)
+		}
+		watchEngine, err = watch.CompileWith(wBytes, engine.Definition(), watchOpts)
+		if err != nil {
+			return wrapCIErr(fmt.Errorf("watches rejected: %w", err))
+		}
 	}
 
 	var candidate *policy.Engine
@@ -157,6 +188,24 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		candidate, err = engine.Draft(candBytes)
 		if err != nil {
 			return fmt.Errorf("candidate policy rejected: %w", err)
+		}
+	}
+
+	var candWatchBytes []byte
+	var candWatch *watch.Engine
+	if cmd == "replay" && strings.TrimSpace(*compareWatchesPath) != "" {
+		var err error
+		candWatchBytes, err = readBounded(*compareWatchesPath, watch.MaxWatchBytes)
+		if err != nil {
+			return err
+		}
+		candOpts := watchOpts
+		if watchEngine != nil {
+			candOpts.BaseMandatory = watchEngine.MandatoryRules()
+		}
+		candWatch, err = watch.CompileWith(candWatchBytes, engine.Definition(), candOpts)
+		if err != nil {
+			return fmt.Errorf("candidate watches rejected: %w", err)
 		}
 	}
 
@@ -188,10 +237,28 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		maxCode := ciExitAllow
 		for _, f := range fixtures {
 			res := engine.Evaluate(ctx, f.EvaluationInput)
+			var watchOut *watch.Result
+			if watchEngine != nil {
+				seen := false
+				if f.EvaluationInput.IdempotencyKeySeen != nil {
+					seen = *f.EvaluationInput.IdempotencyKeySeen
+				}
+				wr := watchEngine.Evaluate(ctx, watch.EvaluationInput{
+					Envelope:           f.EvaluationInput.Envelope,
+					Facts:              f.EvaluationInput.Facts,
+					FactsAvailable:     f.EvaluationInput.Facts != nil,
+					Counters:           f.EvaluationInput.Counters,
+					IdempotencyKeySeen: seen,
+					Usage:              f.EvaluationInput.Usage,
+					Inspection:         res.Inspection,
+				})
+				watchOut = &wr
+			}
 			if err := enc.Encode(struct {
 				Name string `json:"case"`
 				policy.Result
-			}{f.Name, res}); err != nil {
+				Watch *watch.Result `json:"watch,omitempty"`
+			}{f.Name, res, watchOut}); err != nil {
 				return wrapCIErr(err)
 			}
 			if code := decisionCIExitCode(res.Decision); code > maxCode {
@@ -212,6 +279,33 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 		}
 		return benchmark(ctx, enc, engine, compileTime, samples, *n)
 	default:
+		if candWatch != nil || (watchEngine != nil && *comparePath == "") {
+			if watchEngine == nil {
+				var err error
+				watchEngine, err = watch.EmptyEngine(engine.Definition(), watchOpts)
+				if err != nil {
+					return err
+				}
+			}
+			if candWatch == nil {
+				candWatch = watchEngine
+			}
+			samples := make([]watch.ReplaySample, len(fixtures))
+			for i, f := range fixtures {
+				samples[i] = watch.ReplaySample{Name: f.Name, Policy: f.EvaluationInput}
+			}
+			rep, err := watch.Replay(ctx, watch.ReplayInput{
+				PolicyEngine:  engine,
+				BaseWatch:     watchEngine,
+				CandWatch:     candWatch,
+				CandidateYAML: candWatchBytes,
+				Samples:       samples,
+			})
+			if err != nil {
+				return err
+			}
+			return enc.Encode(rep)
+		}
 		return enc.Encode(policy.Replay(ctx, engine, candidate, fixtures))
 	}
 }
@@ -226,8 +320,8 @@ func checkBundleFlags(given map[string]bool, dir string) error {
 	switch {
 	case strings.TrimSpace(dir) == "":
 		return errors.New("-bundle needs a directory")
-	case given["definition"] || given["policy"]:
-		return errors.New("-definition and -policy cannot be used with -bundle, which has its own files")
+	case given["definition"] || given["policy"] || given["watches"]:
+		return errors.New("-definition and -policy (or -watches) cannot be used with -bundle, which has its own files")
 	case !given["input"]:
 		return errors.New("-bundle needs -input: the default cases are for another tool")
 	}
@@ -258,14 +352,14 @@ func compileFiles(defPath, policyPath string) (*policy.Engine, time.Duration, er
 
 // compileBundle takes the limits and the inspection from the bundle, too. Nothing is
 // asked, sent or signed, so the variables of its token and its secret do not matter.
-func compileBundle(dir string) (*policy.Engine, time.Duration, error) {
+func compileBundleWithWatches(dir string) (*policy.Engine, *watch.Engine, time.Duration, error) {
 	b, err := bundle.LoadDir(dir, bundle.Options{Inspectors: inspectors(), CheckSecret: func(string) error { return nil }})
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, 0, err
 	}
 	start := time.Now()
 	engine, err := b.Engine.Draft(b.PolicyYAML) // once more, to measure only this
-	return engine, time.Since(start), err
+	return engine, b.Watches, time.Since(start), err
 }
 
 func hasCIExitFlag(args []string) bool {

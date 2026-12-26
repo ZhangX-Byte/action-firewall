@@ -10,6 +10,7 @@ import { Art, ToolTile } from '../components/art';
 import { BundleSettings } from '../components/Checks';
 import { PolicySource } from '../components/PolicySource';
 import { Releases } from '../components/Releases';
+import { WatchStudio } from '../components/WatchBuilder';
 import { useWords } from '../i18n/words';
 import { Note, PageHead, StatusBadge, Tabs } from '../components/ui';
 import type { ActivePolicy, ReplayReport } from '../types';
@@ -20,9 +21,10 @@ export function Policies() {
   const { ui, tool: toolWord, reason, route } = useWords();
   const P = t.policies;
   const [policies, setPolicies] = useState<ActivePolicy[]>([]);
-  // ?tool=&release= is the link that an author sends to an approver.
+  // ?tool=&release=&track= is the link that an author sends to an approver or Watch admin.
   const [searchParams, setSearchParams] = useSearchParams();
   const releaseId = searchParams.get('release') || '';
+  const [track, setTrack] = useState<'decisions' | 'watches'>(searchParams.get('track') === 'watches' ? 'watches' : 'decisions');
   const [selectedTool, setSelectedTool] = useState('');
   const [draftYAML, setDraftYAML] = useState('');
   const [fixtureName, setFixtureName] = useState('refund_order');
@@ -59,7 +61,18 @@ export function Policies() {
     setDraftYAML((draft) => (draft === text(policies) ? text(after) ?? draft : draft));
   };
 
-  const openRelease = (id: string, tool = selectedTool) => setSearchParams(id ? { tool, release: id } : { tool }, { replace: true });
+  const openRelease = (id: string, tool = selectedTool, nextTrack = track) => {
+    const params: Record<string, string> = {};
+    if (tool) params.tool = tool;
+    if (id && nextTrack === 'decisions') params.release = id;
+    if (nextTrack === 'watches') params.track = 'watches';
+    setSearchParams(params, { replace: true });
+  };
+
+  const onSelectTrack = (nextTrack: 'decisions' | 'watches') => {
+    setTrack(nextTrack);
+    openRelease(nextTrack === 'decisions' ? releaseId : '', selectedTool, nextTrack);
+  };
 
   const writeRelease = (yaml?: string) => {
     if (yaml !== undefined) setDraftYAML(yaml);
@@ -99,7 +112,7 @@ export function Policies() {
     setValidation(null);
     setReport(null);
     setTextTaken(false);
-    if (admin) openRelease('', tool);
+    if (admin || track === 'watches') openRelease('', tool, track);
   };
 
   const onValidate = async () => {
@@ -162,14 +175,22 @@ export function Policies() {
       <PageHead title={t.console.policies}>
         {selectedTool && <Link className="btn-quiet" to={'/actions/' + encodeURIComponent(selectedTool)}>{t.console.actions} ↗</Link>}
         {policies.length > 1 && <Tabs label={ui.chooseTool} value={selectedTool} onChange={onSelectTool}
-          items={policies.map((p) => ({ key: p.tool, title: p.tool, badge: p.rule_count, label: <><ToolTile tool={p.tool} className="-my-1 h-7 w-7" />{toolWord(p.tool)}</> }))} />}
-        <Tabs label={P.title} value={view} onChange={setView} items={[
+          items={policies.map((p) => ({ key: p.tool, title: p.tool, badge: track === 'watches' ? p.watch_count : p.rule_count, label: <><ToolTile tool={p.tool} className="-my-1 h-7 w-7" />{toolWord(p.tool)}</> }))} />}
+        <Tabs label={t.watches.watchTrack} value={track} onChange={onSelectTrack} items={[
+          { key: 'decisions', label: t.watches.decisionTrack, badge: activePolicy?.rule_count },
+          { key: 'watches', label: t.watches.watchTrack, badge: activePolicy?.watch_count },
+        ]} />
+        {track === 'decisions' && <Tabs label={P.title} value={view} onChange={setView} items={[
           { key: 'rules', label: P.activeRulesTitle },
           { key: 'edit', label: ui.editTitle },
           ...(admin ? [{ key: 'release' as const, label: t.releases.title }] : []),
-        ]} />
+        ]} />}
       </PageHead>
 
+      {track === 'watches' ? (
+        <WatchStudio tool={selectedTool} isBundle={isBundle} />
+      ) : (
+      <>
       <div hidden={view !== 'rules'} className="space-y-3">
         {rules.length > 0 && (
           <section className="card overflow-x-auto" aria-label={P.activeRulesTitle}>
@@ -304,6 +325,8 @@ export function Policies() {
           </section>
         </div>
       </section>
+      </>
+      )}
     </div>
   );
 }

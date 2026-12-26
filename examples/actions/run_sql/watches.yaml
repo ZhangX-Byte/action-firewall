@@ -1,0 +1,19 @@
+apiVersion: actionfirewall/v1
+kind: WatchSet
+tool:
+  name: run_sql
+  version: "1"
+watches:
+  # Platform-mandatory watch: raises a Critical console alert on any DELETE statement
+  # without ever altering the business decision or policy_version.
+  - id: watch-delete-statement
+    name: SQL DELETE statement submitted
+    severity: critical
+    mandatory: true
+    condition: 'inspect.statement == "DELETE"'
+
+  # Console-only Info watch on bulk or unindexed writes (> 50 estimated rows).
+  - id: watch-bulk-write-estimate
+    name: Bulk SQL write estimate (> 50 rows)
+    severity: info
+    condition: 'facts["row_estimate_available"] == true && facts["estimated_rows"] > 50'

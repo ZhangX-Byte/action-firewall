@@ -44,6 +44,7 @@ All names begin with `action_firewall_`. Counters of this process:
 | `transactions_repeated_total` | | Transactions that ran again after a deadlock or a lost race |
 | `shadow_evaluations_total` | `tool`, `result` | Answers of a release in shadow, `same` or `different` |
 | `job_failures_total` | `task` | Failed rounds of `anchors`, `verification` and `retention` |
+| `watch_eval_errors_total` | `tool`, `reason` | Non-blocking Watch evaluation errors during initial submissions (`evaluation_error`, `rule_cost_exceeded`, `total_cost_exceeded`, `timeout`, `panic`, `invalid_arguments`) |
 
 Gauges, read from the database:
 
@@ -53,6 +54,7 @@ Gauges, read from the database:
 | `oldest_action_age_seconds` | `state` | How long the oldest of them has been waiting. Where 10000 or more wait, only that many were looked at |
 | `outbox_messages` | `status` | Messages that are `open` or `dead` |
 | `outbox_oldest_open_age_seconds` | | Age of the oldest message that still has to be delivered |
+| `watch_materialize_open` | | Watch materialization seeds waiting to be materialized into `action_alerts`. 10000 means that many or more |
 | `audit_anchored_until_timestamp_seconds` | | End of the last hour with an [anchor](audit-anchors.md) |
 | `audit_verified_timestamp_seconds`, `audit_breaks`, `audit_verification_complete` | | When the audit log was verified last, what was found, and whether everything could be checked |
 | `policy_active_seq`, `policy_loaded_seq` | `tool` | The last activation of rules, and the one that this process uses. They should be equal |

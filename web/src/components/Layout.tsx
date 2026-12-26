@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Blocks, ChevronDown, FileClock, House, Inbox, LogOut, PanelLeft, SlidersHorizontal, UserCheck } from 'lucide-react';
+import { Bell, Blocks, ChevronDown, FileClock, House, Inbox, LogOut, PanelLeft, SlidersHorizontal, UserCheck } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { LangToggle, useI18n } from '../i18n';
 import { api } from '../api';
@@ -20,6 +20,7 @@ export function Layout() {
   const [menu, setMenu] = useState(false);
   const [revision, setRevision] = useState(0);
   const [badge, setBadge] = useState<number>();
+  const [alertBadge, setAlertBadge] = useState<number>();
   const account = useRef<HTMLDivElement>(null);
   const serial = useRef(0);
   const refreshBadge = useCallback(() => {
@@ -27,6 +28,9 @@ export function Layout() {
     api.queueCounts(token).then(result => {
       if (seq === serial.current) setBadge(result.actionable_by_me);
     }, () => { if (seq === serial.current) setBadge(undefined); });
+    api.alertCounts(token).then(counts => {
+      if (seq === serial.current) setAlertBadge(counts.unread_high_critical > 0 ? counts.unread_high_critical : undefined);
+    }, () => { if (seq === serial.current) setAlertBadge(undefined); });
   }, [token]);
   useEffect(() => {
     refreshBadge();
@@ -45,7 +49,7 @@ export function Layout() {
   const { approver, demo_mode: demo } = meta;
   const identity = demo ? roleLabel(approver.approver_id, approver.approver_id) : approver.approver_id;
   const sections = [
-    { title: c.workspace, links: [['/overview', t.nav.overview, House], ['/inbox', c.inbox, Inbox]] },
+    { title: c.workspace, links: [['/overview', t.nav.overview, House], ['/inbox', c.inbox, Inbox], ['/alerts', c.alerts, Bell]] },
     { title: c.manage, links: [['/actions', c.actions, Blocks], ['/policies', c.policies, SlidersHorizontal], ['/delegations', c.delegations, UserCheck]] },
     { title: c.audit, links: [['/audit', c.records, FileClock]] },
   ] as const;
@@ -81,6 +85,7 @@ export function Layout() {
         {links.map(([path, label, Icon]) => <NavLink title={label} aria-label={label} to={path} key={path} onClick={() => setMobile(false)}>
           <Icon strokeWidth={1.7} size={17}/><span>{label}</span>
           {path === '/inbox' && badge !== undefined && <b>{badge}</b>}
+          {path === '/alerts' && alertBadge !== undefined && <b>{alertBadge}</b>}
         </NavLink>)}
       </section>)}
       <small className="mt-auto px-3 py-2 font-mono">v{meta.version}</small>

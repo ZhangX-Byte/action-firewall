@@ -283,3 +283,22 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, task: anchors}
             exp_annotations: {summary: "The job anchors of the workers fails again and again", runbook: "docs/operations/runbook.md#actionfirewalljobsfail"}
+
+  - name: watch errors and materialization backlog
+    interval: 1m
+    input_series:
+      - {series: 'action_firewall_watch_eval_errors_total{instance="gw-1", tool="run_sql", reason="rule_cost_exceeded"}', values: "0+2x10"}
+      - {series: 'action_firewall_watch_materialize_open{instance="gw-1"}', values: "600x10"}
+    alert_rule_test:
+      - {alertname: ActionFirewallWatchEvalErrors, eval_time: 2m, exp_alerts: []}
+      - alertname: ActionFirewallWatchEvalErrors
+        eval_time: 3m
+        exp_alerts:
+          - exp_labels: {severity: warning, tool: run_sql, reason: rule_cost_exceeded}
+            exp_annotations: {summary: "Watch rules for run_sql reported 6 rule_cost_exceeded errors", runbook: "docs/operations/runbook.md#actionfirewallwatchevalerrors"}
+      - {alertname: ActionFirewallWatchMaterializeBacklog, eval_time: 4m, exp_alerts: []}
+      - alertname: ActionFirewallWatchMaterializeBacklog
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations: {summary: "600 Watch alert materialization seeds are waiting", runbook: "docs/operations/runbook.md#actionfirewallwatchmaterializebacklog"}

@@ -39,6 +39,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 	"github.com/ZhangX-Byte/action-firewall/internal/storage/mysql"
+	"github.com/ZhangX-Byte/action-firewall/internal/watch"
 	"github.com/ZhangX-Byte/action-firewall/internal/webui"
 	"github.com/ZhangX-Byte/action-firewall/internal/worker"
 )
@@ -49,6 +50,7 @@ type serverConfig struct {
 	AutoMigrate      bool
 	MigrationsDir    string
 	PolicyPath       string
+	WatchesPath      string
 	DefinitionPath   string
 	Bundles          []bundle.Bundle // replace the two files
 	AuditPath        string
@@ -146,12 +148,19 @@ func runServe(args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	shadowNotify := strings.EqualFold(os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY"), "true") || os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY") == "1"
+	if demoMode && len(notifyChannels) > 0 {
+		for id, defCfg := range demoChannelConfigs() {
+			if _, exists := notifyChannels[id]; !exists {
+				notifyChannels[id] = defCfg
+			}
+		}
+	}
+	shadowNotify := shadowNotificationsEnabled()
 	times, err := loadTiming()
 	if err != nil {
 		return err
 	}
-	fromBundles := bundleSettings{Timing: times, Demo: demoMode, FactToken: factToken, Channels: channelNames(notifyChannels, demoMode)}
+	fromBundles := bundleSettings{Timing: times, Demo: demoMode, FactToken: factToken, Channels: channelNames(notifyChannels, demoMode), ChannelConfigs: notifyChannels}
 	var bundles []bundle.Bundle
 	if actionsDir != "" {
 		if bundles, err = loadBundles(actionsDir, fromBundles); err != nil {
@@ -180,6 +189,7 @@ func runServe(args []string, out io.Writer) error {
 		AutoMigrate:      autoMigrate,
 		MigrationsDir:    *migrationsDir,
 		PolicyPath:       *files.policy,
+		WatchesPath:      strings.TrimSpace(*files.watches),
 		DefinitionPath:   *files.definition,
 		Bundles:          bundles,
 		AuditPath:        *auditPath,
@@ -267,7 +277,7 @@ func runServe(args []string, out io.Writer) error {
 			ShadowNotify: cfg.ShadowNotify,
 		})
 	} else if cfg.DemoMode {
-		notifyDispatcher, err = notify.NewPreviewDispatcher(demoChannels)
+		notifyDispatcher, err = notify.NewPreviewDispatcherWithConfig(demoChannelConfigs())
 		if err != nil {
 			return fmt.Errorf("configure demo preview notify channels: %w", err)
 		}
@@ -312,6 +322,7 @@ func runServe(args []string, out io.Writer) error {
 		ExecutionWindow:  cfg.Timing.ExecutionWindow,
 		ExecutionTimeout: cfg.Timing.ExecutionTimeout,
 		FactMaxAge:       2 * time.Minute,
+		DemoMode:         cfg.DemoMode,
 		ShadowMode:       cfg.ShadowMode,
 		AskFirst:         cfg.AskFirst,
 		ApprovalWebhook:  cfg.ApprovalWebhook,
@@ -327,7 +338,7 @@ func runServe(args []string, out io.Writer) error {
 	if len(cfg.Bundles) > 0 {
 		err = registerBundles(svc, cfg.Bundles, fromBundles)
 	} else {
-		err = registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.FactEndpoint, cfg.FactToken, cfg.Downstream, cfg.DemoMode)
+		err = registerPolicy(svc, cfg.DefinitionPath, cfg.PolicyPath, cfg.WatchesPath, cfg.FactEndpoint, cfg.FactToken, cfg.Downstream, cfg.DemoMode)
 	}
 	if err != nil {
 		return err
@@ -495,6 +506,11 @@ func newConsole(cfg serverConfig, svc *firewall.Service, ready func(context.Cont
 	return apiServer.Handler(), nil
 }
 
+func shadowNotificationsEnabled() bool {
+	v := os.Getenv("ACTION_FIREWALL_SHADOW_NOTIFY")
+	return strings.EqualFold(v, "true") || v == "1"
+}
+
 func parseNotifyChannels(raw string) (map[string]notify.ChannelConfig, error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -510,7 +526,7 @@ func parseNotifyChannels(raw string) (map[string]notify.ChannelConfig, error) {
 	return out, nil
 }
 
-func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factToken string, downstream executor.Executor, demo bool) error {
+func registerPolicy(svc *firewall.Service, defPath, polPath, watchesPath, factEndpoint, factToken string, downstream executor.Executor, demo bool) error {
 	defBytes, err := readBounded(defPath, 64<<10)
 	if err != nil {
 		return err
@@ -532,6 +548,27 @@ func registerPolicy(svc *firewall.Service, defPath, polPath, factEndpoint, factT
 		PolicyPath: filepath.Clean(polPath),
 		PolicyYAML: polBytes,
 		Executor:   downstream,
+	}
+	if watchesPath != "" {
+		watchBytes, err := readBounded(watchesPath, watch.MaxWatchBytes)
+		if err != nil {
+			return err
+		}
+		watchEng, err := watch.Compile(watchBytes, def)
+		if err != nil {
+			return fmt.Errorf("watches %s: %w", watchesPath, err)
+		}
+		reg.Watches = watchEng
+		reg.WatchesPath = filepath.Clean(watchesPath)
+		reg.WatchesYAML = watchBytes
+	} else if demo && def.Tool.Name == "refund_order" {
+		watchEng, err := watch.Compile([]byte(demoRefundWatchesYAML), def)
+		if err != nil {
+			return err
+		}
+		reg.Watches = watchEng
+		reg.WatchesPath = "builtin:demo-refund-watches"
+		reg.WatchesYAML = []byte(demoRefundWatchesYAML)
 	}
 	if factEndpoint != "" {
 		reg.Facts = facts.HTTPProvider{
@@ -632,6 +669,126 @@ policies:
     reason_code: SETTLEMENT_READY
 `
 
+const demoRefundWatchesYAML = `apiVersion: actionfirewall/v1
+kind: WatchSet
+tool:
+  name: refund_order
+  version: "1"
+watches:
+  - id: watch-high-value-refund
+    name: High-value refund (>= 1000 CNY)
+    severity: high
+    condition: 'action.arguments["amount"] >= 1000'
+    notify:
+      - channel: finance-alerts
+        include_summary: true
+  - id: watch-escalation-keywords
+    name: Chargeback or legal escalation keywords
+    severity: warning
+    fields:
+      - action.intent_summary
+    match_mode: contains
+    keyword_operator: any
+    keywords:
+      - chargeback
+      - lawyer
+      - regulator
+      - fraud
+      - vip
+    notify:
+      - channel: security-alerts
+        include_summary: false
+`
+
+const demoSettlementWatchesYAML = `apiVersion: actionfirewall/v1
+kind: WatchSet
+tool:
+  name: settle_payee_balance
+  version: "1"
+watches:
+  - id: watch-large-settlement
+    name: Cross-system settlement >= 400 CNY
+    severity: high
+    condition: 'action.arguments["total_minor"] >= 40000'
+    notify:
+      - channel: finance-alerts
+        include_summary: true
+`
+
+const demoSQLWatchesYAML = `apiVersion: actionfirewall/v1
+kind: WatchSet
+tool:
+  name: execute_sql
+  version: "1"
+watches:
+  - id: watch-destructive-sql
+    name: Destructive or privilege SQL keyword
+    severity: critical
+    mandatory: true
+    fields:
+      - action.arguments.sql
+    match_mode: word
+    keyword_operator: any
+    keywords:
+      - delete
+      - drop
+      - truncate
+      - grant
+      - revoke
+    notify:
+      - channel: security-alerts
+        include_summary: false
+  - id: watch-prod-db-write
+    name: Production database write
+    severity: high
+    condition: 'facts["environment"] == "prod" && sql_op(action.arguments["sql"]) != "SELECT"'
+    notify:
+      - channel: team-db-alerts
+        include_summary: true
+  - id: watch-batch-archive
+    name: Batch archive SQL activity
+    severity: info
+    fields:
+      - action.arguments.sql
+      - action.intent_summary
+    match_mode: contains
+    keyword_operator: any
+    keywords:
+      - archived
+      - reconciled
+`
+
+const demoCIMergeWatchesYAML = `apiVersion: actionfirewall/v1
+kind: WatchSet
+tool:
+  name: merge_pull_request
+  version: "1"
+watches:
+  - id: watch-sensitive-ai-pr
+    name: AI-authored PR touching sensitive path
+    severity: high
+    condition: 'facts["ai_authored"] == true && facts["touches_sensitive_path"] == true'
+    notify:
+      - channel: team-ci-alerts
+        include_summary: false
+  - id: watch-hotfix-pr
+    name: Urgent or migration PR merge
+    severity: warning
+    fields:
+      - action.intent_summary
+      - action.target.id
+    match_mode: contains
+    keyword_operator: any
+    keywords:
+      - hotfix
+      - emergency
+      - migrations
+      - pr_409
+    notify:
+      - channel: team-ci-alerts
+        include_summary: false
+`
+
 func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken string, downstream executor.Executor) error {
 	def, err := envelope.LoadActionDefinition([]byte(demoSettlementDefYAML), staging.IsKnownCounter)
 	if err != nil {
@@ -641,10 +798,17 @@ func registerDemoSettlement(svc *firewall.Service, factEndpoint, factToken strin
 	if err != nil {
 		return err
 	}
+	watchEng, err := watch.Compile([]byte(demoSettlementWatchesYAML), def)
+	if err != nil {
+		return err
+	}
 	return svc.RegisterAction(firewall.ActionRegistration{
-		Engine:     engine,
-		PolicyPath: "builtin:demo-settlement",
-		PolicyYAML: []byte(demoSettlementPolicyYAML),
+		Engine:      engine,
+		Watches:     watchEng,
+		PolicyPath:  "builtin:demo-settlement",
+		PolicyYAML:  []byte(demoSettlementPolicyYAML),
+		WatchesPath: "builtin:demo-settlement-watches",
+		WatchesYAML: []byte(demoSettlementWatchesYAML),
 		Facts: demoFacts{facts.HTTPProvider{
 			Endpoint: factEndpoint,
 			Token:    factToken,
@@ -728,10 +892,17 @@ func registerDemoSQL(svc *firewall.Service, factEndpoint, factToken string, down
 	if err != nil {
 		return err
 	}
+	watchEng, err := watch.Compile([]byte(demoSQLWatchesYAML), def)
+	if err != nil {
+		return err
+	}
 	return svc.RegisterAction(firewall.ActionRegistration{
-		Engine:     engine,
-		PolicyPath: "embedded:blueprints/team-sql-write.yaml",
-		PolicyYAML: polBytes,
+		Engine:      engine,
+		Watches:     watchEng,
+		PolicyPath:  "embedded:blueprints/team-sql-write.yaml",
+		PolicyYAML:  polBytes,
+		WatchesPath: "builtin:demo-sql-watches",
+		WatchesYAML: []byte(demoSQLWatchesYAML),
 		Facts: demoFacts{facts.HTTPProvider{
 			Endpoint: factEndpoint,
 			Token:    factToken,
@@ -754,10 +925,17 @@ func registerDemoCIMerge(svc *firewall.Service, factEndpoint, factToken string, 
 	if err != nil {
 		return err
 	}
+	watchEng, err := watch.Compile([]byte(demoCIMergeWatchesYAML), def)
+	if err != nil {
+		return err
+	}
 	return svc.RegisterAction(firewall.ActionRegistration{
-		Engine:     engine,
-		PolicyPath: "embedded:blueprints/ci-merge-gate.yaml",
-		PolicyYAML: polBytes,
+		Engine:      engine,
+		Watches:     watchEng,
+		PolicyPath:  "embedded:blueprints/ci-merge-gate.yaml",
+		PolicyYAML:  polBytes,
+		WatchesPath: "builtin:demo-ci-watches",
+		WatchesYAML: []byte(demoCIMergeWatchesYAML),
 		Facts: demoFacts{facts.HTTPProvider{
 			Endpoint: factEndpoint,
 			Token:    factToken,
@@ -858,7 +1036,7 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 		},
 		demoTokEngApproverBob: {
 			ApproverID: "user_bob", TenantID: demobackend.WorkspaceEngineering,
-			AllowedRoutes: []string{"tech_lead", "code_owner", "security"}, CanManage: true,
+			AllowedRoutes: []string{"tech_lead", "code_owner", "security"}, CanManage: true, WatchAdmin: true,
 		},
 		demoTokEngAuditor: {
 			ApproverID: "eng_auditor", TenantID: demobackend.WorkspaceEngineering,
@@ -875,7 +1053,7 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 		},
 		demoTokComAdmin: {
 			ApproverID: "platform_admin", TenantID: demobackend.WorkspaceCommerce,
-			AllowedRoutes: []string{"*"}, CanManage: true,
+			AllowedRoutes: []string{"*"}, CanManage: true, WatchAdmin: true,
 		},
 		demoTokComAuditor: {
 			ApproverID: "com_auditor", TenantID: demobackend.WorkspaceCommerce,
@@ -893,8 +1071,8 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 		{
 			ID: "user_bob", Label: "Bob (Tech Lead / +1)", Kind: "approver",
 			TenantID: demobackend.WorkspaceEngineering, Workspace: demobackend.WorkspaceEngineering,
-			AllowedRoutes: []string{"tech_lead", "code_owner", "security"}, Token: demoTokEngApproverBob,
-			Description: "Teammate +1 approver for SQL writes and CI PR merges",
+			AllowedRoutes: []string{"tech_lead", "code_owner", "security"}, CanManage: true, WatchAdmin: true, Token: demoTokEngApproverBob,
+			Description: "Teammate +1 approver & Watch Admin for SQL writes and CI PR merges",
 		},
 		{
 			ID: "eng_auditor", Label: "Auditor (Read-only)", Kind: "approver",
@@ -918,8 +1096,8 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 		{
 			ID: "platform_admin", Label: "Platform Admin", Kind: "approver",
 			TenantID: demobackend.WorkspaceCommerce, Workspace: demobackend.WorkspaceCommerce,
-			AllowedRoutes: []string{"*"}, Token: demoTokComAdmin,
-			Description: "Full commerce admin (all routes, UNKNOWN reconciliation, quarantine review)",
+			AllowedRoutes: []string{"*"}, CanManage: true, WatchAdmin: true, Token: demoTokComAdmin,
+			Description: "Full commerce admin & Watch Admin (all routes, UNKNOWN reconciliation, quarantine review)",
 		},
 		{
 			ID: "com_auditor", Label: "Auditor (Read-only)", Kind: "approver",

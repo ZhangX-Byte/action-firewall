@@ -165,6 +165,7 @@ type Store interface {
 	ApprovalOperations
 	Anchors
 	Retention
+	WatchStore
 }
 
 // Ref binds a change to the row it was decided on.

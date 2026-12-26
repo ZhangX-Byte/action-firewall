@@ -51,6 +51,7 @@ x-gateway-environment: &gateway-environment
   # examples need http://demo-backend:8090.
   ACTION_FIREWALL_ACTIONS_DIR: ${ACTION_FIREWALL_ACTIONS_DIR:+/app/actions}
   ACTION_FIREWALL_POLICY_PATH: ${ACTION_FIREWALL_POLICY_PATH:-policies/refund.yaml}
+  ACTION_FIREWALL_WATCHES_PATH: ${ACTION_FIREWALL_WATCHES_PATH:-}
   ACTION_FIREWALL_DEFINITION_PATH: ${ACTION_FIREWALL_DEFINITION_PATH:-examples/refund-demo/action-definition.yaml}
 
 x-gateway: &gateway

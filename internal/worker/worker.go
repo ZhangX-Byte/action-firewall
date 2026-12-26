@@ -132,6 +132,7 @@ func (w *Worker) Run(ctx context.Context) {
 	// learning that an action waits for them, because it expires meanwhile.
 	deliver := map[string]func(context.Context, ports.OutboxEvent) error{
 		firewall.MessageApproval: e.Deliver, firewall.MessageResult: e.Deliver, firewall.MessageChannel: e.Deliver,
+		firewall.MessageWatchMaterialize: e.Deliver, firewall.MessageWatchChannel: e.Deliver,
 	}
 	maps.Copy(deliver, w.cfg.Deliver)
 	var wakes []chan struct{}

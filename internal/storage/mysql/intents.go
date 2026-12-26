@@ -220,6 +220,10 @@ func (s *Store) ListIntents(ctx context.Context, f ports.ListIntentsFilter) ([]s
 		where = append(where, "actor_id = ?")
 		args = append(args, f.ActorID)
 	}
+	if f.Since != nil {
+		where = append(where, "created_at >= ?")
+		args = append(args, f.Since.UTC().Truncate(time.Microsecond))
+	}
 	clause := strings.Join(where, " AND ")
 	var total int64
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM action_intents WHERE `+clause, args...).Scan(&total); err != nil {
