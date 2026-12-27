@@ -10,6 +10,23 @@ migrations, unstructured disputes, cross-system reconciliations—where you
 already rely on AI to glue things together, and cannot afford to let AI grade
 its own homework before touching real money or production state.
 
+## License
+
+The current development line starting with **v1.6.0** is distributed under the
+[Action Firewall Community License](LICENSE), with paid commercial licenses
+available for uses outside its community grant. An individual may run a private
+local instance for their own development and testing, including paid work and
+MCP or CLI tools. A shared gateway for a commercial team, an operational
+company CI/CD pipeline, live business processing, internal approvals or
+production alerting requires a separate commercial license. See
+[COMMERCIAL.md](COMMERCIAL.md) for the use matrix and licensing request steps.
+
+**v1.5.0 and earlier releases remain under the Apache License 2.0**. Their
+existing Apache rights continue to apply to the material released under those
+terms. [NOTICE](NOTICE) describes the licensing boundary and third-party
+notices. This repository's license files are informational and do not replace a
+separate signed commercial agreement.
+
 ## Quickstart
 
 **[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)**. Choose an identity to open the Inbox. The demo company starts with ten requests across two business scenarios. Switch accounts in the top bar to see which approvals each person can give.

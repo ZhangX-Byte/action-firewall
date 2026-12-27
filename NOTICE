@@ -1,0 +1,22 @@
+Action Firewall
+Copyright 2026 ZhangX-Byte and contributors
+
+This distribution builds on Action Firewall v1.5.0, commit
+9b486944ec3dfa843201b112c00174564a18b8e2, released under Apache License 2.0.
+The complete original license and copyright notice are in LICENSE-APACHE.
+This includes the basis for contributions merged in pull request #1 by
+hwc2357300448 (hewencai). The history of that work is available at
+https://github.com/ZhangX-Byte/action-firewall/pull/1
+
+The v1.6.0 development line changes the project licensing, documentation,
+website and packaging. The new terms in LICENSE do not relicense the
+underlying Apache material or supersede third-party permissions.
+
+The official distributions include separate dependency license notices.
+The MySQL driver is available in source form under MPL 2.0 at
+https://github.com/go-sql-driver/mysql/tree/v1.11.0
+See go.mod for the version used by this checkout.
+
+The source tree also includes separate notices for console fonts
+(web/src/assets/fonts/OFL.txt), site fonts (docs/fonts/OFL.txt) and
+client icons (docs/clients/LICENSE).
