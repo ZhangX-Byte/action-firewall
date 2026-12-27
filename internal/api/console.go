@@ -118,8 +118,12 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 		}
 		watchVer, pubWatches := s.opts.Service.PublicWatchSummaries(a.TenantID, d.Tool.Name)
 		routes := []string{}
+		var plans [][]policy.ApprovalStep
 		if pol.Unavailable == nil {
 			for _, rule := range reg.Engine.RuleSummaries() {
+				if len(rule.Steps) > 0 {
+					plans = append(plans, rule.Steps)
+				}
 				if rule.Route != "" && !slices.Contains(routes, rule.Route) {
 					routes = append(routes, rule.Route)
 				}
@@ -127,19 +131,23 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 			slices.Sort(routes)
 		}
 		item := map[string]any{
-			"tool":            d.Tool.Name,
-			"tool_version":    d.Tool.Version,
-			"target_type":     d.TargetType,
-			"description":     redact.Text(d.Description),
-			"loaded":          pol.Unavailable == nil,
-			"origin":          origin,
-			"policy_source":   policySource(pol.ReleaseID),
-			"rule_count":      0,
-			"approval_routes": routes,
-			"watch_version":   watchVer,
-			"watch_count":     len(pubWatches),
-			"executor_status": map[string]any{"configured": reg.Executor != nil, "protocol": execProto, "supports_query": supportsQuery},
-			"facts_status":    map[string]any{"configured": reg.Facts != nil, "protocol": factsProto},
+			"tool":             d.Tool.Name,
+			"tool_version":     d.Tool.Version,
+			"target_type":      d.TargetType,
+			"description":      redact.Text(d.Description),
+			"loaded":           pol.Unavailable == nil,
+			"origin":           origin,
+			"policy_source":    policySource(pol.ReleaseID),
+			"rule_count":       0,
+			"approval_routes":  routes,
+			"member_approvals": reg.WorkspaceScoped() || s.opts.DemoMode,
+			"watch_version":    watchVer,
+			"watch_count":      len(pubWatches),
+			"executor_status":  map[string]any{"configured": reg.Executor != nil, "protocol": execProto, "supports_query": supportsQuery},
+			"facts_status":     map[string]any{"configured": reg.Facts != nil, "protocol": factsProto},
+		}
+		if len(plans) > 0 {
+			item["approval_steps"] = plans
 		}
 		if reg.LocalGate() {
 			item["origin"] = "local_gate"
@@ -179,6 +187,9 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 		if pol.Unavailable == nil {
 			for _, rule := range reg.Engine.RuleSummaries() {
 				entry := map[string]any{"id": rule.ID, "decision": rule.Decision, "reason_code": rule.Reason, "approval_route": rule.Route, "disallow_self_approval": rule.DisallowSelfApproval}
+				if len(rule.Steps) > 0 {
+					entry["approval_steps"] = rule.Steps
+				}
 				if len(rule.Notify) > 0 {
 					entry["notify"] = append([]string(nil), rule.Notify...)
 				}

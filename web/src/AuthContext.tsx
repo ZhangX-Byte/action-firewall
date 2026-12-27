@@ -74,7 +74,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         if (id !== sequence.current) return;
         setDemo(boot?.demo_mode === true ? boot : undefined);
-        if (!info) return;
+        if (!info) {
+          if (boot?.demo_mode !== true || back) return;
+          const workspace = boot.default_tenant || boot.workspaces?.[0]?.id;
+          const admin = boot.roles?.find(role => role.id === 'platform_admin' && role.workspace === workspace);
+          key = (await api.demoSession(admin?.id || boot.default_role, workspace)).token;
+          if (id !== sequence.current) return;
+          info = await api.meta(key);
+          if (!info.demo_mode) return;
+        }
         // Old demo sessions belong to separate tenants. Ask for a fresh
         // selection instead of silently carrying privileges to the company.
         if (info.demo_workspace && boot?.workspaces && !boot.workspaces.some(ws => ws.id === info?.demo_workspace)) {
@@ -142,6 +150,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       {children}
     </AuthContext.Provider>
   );
+}
+
+// Only the synthetic demo directory defines translated display names. An
+// identically named production account must keep its authenticated ID.
+export function useDisplayPerson() {
+  const demo = useContext(AuthContext)?.meta?.demo_mode === true;
+  const { roleLabel } = useI18n();
+  return (id: string) => demo ? roleLabel(id, id) : id;
 }
 
 export function useAuth(): AuthContextValue {

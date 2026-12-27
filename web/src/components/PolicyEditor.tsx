@@ -1,5 +1,7 @@
 import { AlertTriangle, ArrowDown, ArrowUp, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
+import { firstStep, MemberApprovals, type useMemberDirectory } from './MemberApprovals';
+import { useCatalog } from '../i18n/catalog';
 import { fill } from '../i18n';
 import { useGovernance } from '../i18n/governance';
 import {
@@ -22,6 +24,7 @@ const DECISIONS: Decision[] = ['allow', 'approve', 'quarantine', 'deny'];
 
 interface PolicyEditorProps {
   rules: EditablePolicyRule[];
+  directory: ReturnType<typeof useMemberDirectory>;
   actionInfo?: ActionInfo;
   activePolicy?: ActivePolicy;
   disabled?: boolean;
@@ -61,12 +64,14 @@ export function createPolicyRule(
 ) {
   let n = rules.length + 1;
   while (rules.some((r) => r.id === `custom-rule-${n}`)) n++;
+  const members = !!(activePolicy?.member_approvals ?? actionInfo?.member_approvals);
   const next: EditablePolicyRule = {
     id: `custom-rule-${n}`,
-    decision: actionInfo?.approval_routes?.length ? 'approve' : 'deny',
+    decision: members || actionInfo?.approval_routes?.length ? 'approve' : 'deny',
     reason_code: `CUSTOM_RULE_${n}`,
-    approval_route: actionInfo?.approval_routes?.[0] || '',
-    disallow_self_approval: false,
+    approval_route: members ? '' : actionInfo?.approval_routes?.[0] || '',
+    approval_steps: members ? [firstStep()] : undefined,
+    disallow_self_approval: members,
     notify: [],
     mode: 'visual',
     combinator: 'AND',
@@ -85,8 +90,11 @@ export function focusRule(index: number) {
   });
 }
 
-export function PolicyEditor({ rules, actionInfo, activePolicy, disabled, onChange }: PolicyEditorProps) {
+export function PolicyEditor({ rules, directory, actionInfo, activePolicy, disabled, onChange }: PolicyEditorProps) {
   const G = useGovernance().policies;
+  const c = useCatalog();
+  const members = !!(activePolicy?.member_approvals ?? actionInfo?.member_approvals);
+  const forbidSelf = (activePolicy?.approval?.allow_self_approval ?? actionInfo?.allow_self_approval) === false;
   const [parseWarningIdx, setParseWarningIdx] = useState<number | null>(null);
 
   const argProps = actionInfo?.arguments?.properties || {};
@@ -102,6 +110,7 @@ export function PolicyEditor({ rules, actionInfo, activePolicy, disabled, onChan
         const merged = { ...r, ...patch };
         if (merged.decision !== 'approve') {
           merged.approval_route = '';
+          merged.approval_steps = undefined;
           merged.disallow_self_approval = false;
         }
         return merged;
@@ -289,8 +298,9 @@ export function PolicyEditor({ rules, actionInfo, activePolicy, disabled, onChan
                     const dec = e.target.value as Decision;
                     patchRule(idx, {
                       decision: dec,
-                      approval_route:
-                        dec === 'approve' ? rule.approval_route || actionInfo?.approval_routes?.[0] || '' : '',
+                      approval_route: dec === 'approve' && !members ? actionInfo?.approval_routes?.[0] || '' : '',
+                      approval_steps: dec === 'approve' && members ? [firstStep()] : undefined,
+                      disallow_self_approval: dec === 'approve',
                     });
                   }}
                   className="input"
@@ -324,11 +334,18 @@ export function PolicyEditor({ rules, actionInfo, activePolicy, disabled, onChan
             </div>
 
             {rule.decision === 'approve' && (
-              <div className="grid items-end gap-3 rounded-[5px] border border-border bg-[#fafafa] p-3 sm:grid-cols-2">
-                <div>
-                  <label className="label">{G.approvalRouteLabel}</label>
+              <fieldset disabled={disabled} className="min-w-0 space-y-3 rounded-[5px] border border-border bg-[#fafafa] p-3">
+                {members ? <div className="review-toggle" role="group" aria-label={c('approvers')}>
+                  <button type="button" aria-pressed={!!rule.approval_steps}
+                    onClick={() => !rule.approval_steps && patchRule(idx, { approval_steps: [firstStep()], disallow_self_approval: true })}>{c('byMember')}</button>
+                  <button type="button" aria-pressed={!rule.approval_steps}
+                    onClick={() => rule.approval_steps && patchRule(idx, { approval_steps: undefined })}>{c('byRoute')}</button>
+                </div> : <p className="text-xs text-slate-500">{c('sharedPolicy')}</p>}
+                {rule.approval_steps ? <MemberApprovals source={directory} steps={rule.approval_steps}
+                  onChange={steps => patchRule(idx, { approval_steps: steps })}/> : <div>
+                  <label className="label" htmlFor={`route-${idx}`}>{G.approvalRouteLabel}</label>
                   <input
-                    value={rule.approval_route}
+                    id={`route-${idx}`} value={rule.approval_route}
                     onChange={(e) =>
                       patchRule(idx, { approval_route: e.target.value.replace(/[^a-zA-Z0-9_-]/g, '') })
                     }
@@ -343,17 +360,17 @@ export function PolicyEditor({ rules, actionInfo, activePolicy, disabled, onChan
                       ))}
                     </datalist>
                   )}
-                </div>
+                </div>}
                 <label className="inline-flex min-h-[2.125rem] cursor-pointer items-center gap-2 text-xs font-medium text-slate-800">
                   <input
                     type="checkbox"
-                    checked={rule.disallow_self_approval}
+                    disabled={forbidSelf} checked={forbidSelf || rule.disallow_self_approval}
                     onChange={(e) => patchRule(idx, { disallow_self_approval: e.target.checked })}
                     className="h-4 w-4 accent-accent-600"
                   />
                   {G.disallowSelfLabel}
                 </label>
-              </div>
+              </fieldset>
             )}
 
             {/* Condition section */}

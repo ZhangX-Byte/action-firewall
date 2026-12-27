@@ -162,7 +162,15 @@ func (s *Server) canReleaseTool(a identity.ApproverIdentity, tool string) bool {
 	if s.opts.Service.OwnGate(a.TenantID, tool) {
 		return a.PolicyAdmin || s.demoGateReviewer(a)
 	}
-	return a.PolicyAdmin && !firewall.GateToolName(tool)
+	if !a.PolicyAdmin || firewall.GateToolName(tool) {
+		return false
+	}
+	// A release for a workspace-specific tool can contain a list of its members.
+	if reg, ok := s.opts.Service.Registration(tool); ok && reg.WorkspaceScoped() {
+		b, _ := reg.Bundle()
+		return b.Access.PermitsTenant(a.TenantID)
+	}
+	return true
 }
 func (s *Server) createAction(w http.ResponseWriter, r *http.Request, a identity.ApproverIdentity) {
 	if !s.canCreateGate(a) {

@@ -139,17 +139,20 @@ func (e *Engine) evaluate(parent context.Context, in EvaluationInput, grants []A
 			decision, reason = Allow, "QUARANTINE_WAIVED"
 		}
 		if r.Decision == Approve {
-			if grantContains(grants, r.Route) {
-				decision, reason = Allow, "APPROVAL_SATISFIED"
-			} else {
-				if !slices.Contains(res.ApprovalRoutes, r.Route) {
-					res.ApprovalRoutes = append(res.ApprovalRoutes, r.Route)
+			decision, reason = Allow, "APPROVAL_SATISFIED"
+			for _, route := range r.routes {
+				if grantContains(grants, route) {
+					continue
+				}
+				decision, reason = Approve, r.Reason
+				if !slices.Contains(res.ApprovalRoutes, route) {
+					res.ApprovalRoutes = append(res.ApprovalRoutes, route)
 				}
 				if r.disallowSelfApproval {
 					if res.SelfApprovalDisallowed == nil {
 						res.SelfApprovalDisallowed = make(map[string]bool)
 					}
-					res.SelfApprovalDisallowed[r.Route] = true
+					res.SelfApprovalDisallowed[route] = true
 				}
 			}
 		}

@@ -521,7 +521,9 @@ type Reviewer interface {
 	// Until then it stays PENDING_APPROVAL with version + 1.
 	//
 	// Checked in this order: state, then hash, policy version and Round
-	// (ErrGrantMismatch), then Ref.Version, then RouteID (ErrInvalidRoute). If
+	// (ErrGrantMismatch), then Ref.Version, then RouteID (ErrInvalidRoute).
+	// A named approval requires the exact member in the current step, with
+	// all previous steps granted in this round (ErrMemberApproval). If
 	// approval_rules or the input demand distinct approvers, another grant of the round that
 	// shares a person with this one (ApprovalGrant.SharesPerson) is ErrSameApprover. Rules that are stored but
 	// unreadable are staging.ErrUnreadableRules; no rules means none. A used token

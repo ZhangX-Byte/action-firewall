@@ -206,3 +206,19 @@ test('all 4 governance locales (en, zh, ja, ko) define non-empty strings across 
     walk(GOVERNANCE[lang], lang);
   }
 });
+
+test('named approvals preserve ordered any/all steps and independent notifications', () => {
+  const steps = [{ mode: 'any' as const, members: ['bob', 'alice'] }, { mode: 'all' as const, members: ['finance', 'security'] }];
+  const rule = ruleSummaryToEditable({
+    id: 'review', decision: 'approve', reason_code: 'REVIEW', condition: 'true',
+    approval_steps: steps, notify: ['alerts'], disallow_self_approval: true,
+  });
+  const serialize = () => serializePolicyYAML({ toolName: 'deploy', toolVersion: '1', rules: [rule] });
+  assert.ok(serialize().includes('approval_steps: ' + JSON.stringify(steps)));
+  assert.ok(serialize().includes('notify: [alerts]'));
+  assert.ok(serialize().includes('disallow_self_approval: true'));
+  assert.ok(!serialize().includes('approval_route:'));
+  rule.decision = 'deny';
+  assert.ok(!serialize().includes('approval_steps:'));
+  assert.ok(serialize().includes('notify: [alerts]'));
+});

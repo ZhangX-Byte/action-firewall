@@ -48,7 +48,7 @@ func checkDelegation(ctx context.Context, s step, by string, f ports.ActingFor, 
 	switch {
 	case err != nil:
 		return err
-	case d.Delegator != f.Person || d.Delegate != by || !slices.Contains(s.before.RequiredRoutes, d.RouteID) || route != "" && route != d.RouteID:
+	case staging.MemberRoute(d.RouteID), d.Delegator != f.Person || d.Delegate != by || !slices.Contains(s.before.RequiredRoutes, d.RouteID) || route != "" && route != d.RouteID:
 		return ports.ErrDelegationInvalid
 	case !d.ActiveAt(s.now):
 		return ports.ErrDelegationEnded
@@ -72,6 +72,9 @@ func (a Actions) ReassignRoute(ctx context.Context, in ports.ReassignInput) (sta
 	}
 	if err := people("To", in.To, "By", in.By); err != nil {
 		return staging.Intent{}, err
+	}
+	if staging.MemberRoute(in.RouteID) {
+		return staging.Intent{}, ports.ErrMemberApproval
 	}
 	if !columns.ValidASCII(in.RouteID, 64) {
 		return staging.Intent{}, invalid("malformed route id")
@@ -125,7 +128,7 @@ func (a Actions) CreateDelegation(ctx context.Context, in ports.CreateDelegation
 	if err := people("Delegator", in.Delegator, "Delegate", in.Delegate); err != nil {
 		return staging.Delegation{}, err
 	}
-	if !columns.ValidUTF8ID(in.TenantID) || !columns.ValidASCIIID(ports.DelegationAudit(in.DelegationID)) || !columns.ValidASCII(in.RouteID, 64) {
+	if !columns.ValidUTF8ID(in.TenantID) || !columns.ValidASCIIID(ports.DelegationAudit(in.DelegationID)) || staging.MemberRoute(in.RouteID) || !columns.ValidASCII(in.RouteID, 64) {
 		return staging.Delegation{}, invalid("malformed tenant, delegation id or route id")
 	}
 	d := staging.Delegation{TenantID: in.TenantID, ID: in.DelegationID, RouteID: in.RouteID, Delegator: in.Delegator, Delegate: in.Delegate,

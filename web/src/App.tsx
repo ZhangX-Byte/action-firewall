@@ -14,6 +14,7 @@ const Scenarios = lazy(() => import('./pages/Scenarios').then(module => ({ defau
 const Actions = lazy(() => import('./pages/Actions').then(module => ({ default: module.Actions })));
 const Alerts = lazy(() => import('./pages/Alerts').then(module => ({ default: module.Alerts })));
 const Audit = lazy(() => import('./pages/Audit').then(module => ({ default: module.Audit })));
+const Members = lazy(() => import('./pages/Members').then(module => ({ default: module.Members })));
 const Delegations = lazy(() => import('./pages/Delegations').then(module => ({ default: module.Delegations })));
 const Inbox = lazy(() => import('./pages/Inbox').then(module => ({ default: module.Inbox })));
 const Overview = lazy(() => import('./pages/Overview').then(module => ({ default: module.Overview })));
@@ -120,13 +121,14 @@ function AppRoutes() {
   return (
     <Routes key={JSON.stringify([meta.approver.tenant_id,meta.approver.approver_id,meta.approver.issuer])}>
       <Route element={<Layout />}>
-        <Route index element={<Navigate to="/inbox" replace />} />
+        <Route index element={<Navigate to={meta.demo_mode ? "/overview" : "/inbox"} replace />} />
         <Route path="/overview" element={<Overview />} />
         <Route path="/scenarios" element={<Scenarios />} />
         <Route path="/actions" element={<Actions />} />
         <Route path="/actions/:tool" element={<Actions />} />
         <Route path="/inbox" element={<Inbox />} />
         <Route path="/alerts" element={<Alerts />} />
+        <Route path="/members" element={<Members />} />
         <Route path="/delegations" element={<Delegations />} />
         <Route path="/policies" element={<Policies />} />
         <Route path="/audit" element={<Audit />} />

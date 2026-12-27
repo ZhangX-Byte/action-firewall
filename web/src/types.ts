@@ -27,6 +27,20 @@ export interface ApproverIdentity {
   issuer?: string;
 }
 
+export interface WorkspaceMember {
+  id: string;
+  can_approve: boolean;
+  can_manage: boolean;
+  policy_admin: boolean;
+  watch_admin: boolean;
+  rules: { tool: string; rule: string; reason_code: string; step?: number }[];
+}
+
+export interface ApprovalStep {
+  mode: 'any' | 'all';
+  members: string[];
+}
+
 export interface DemoWorkspace {
   id: string;
   label: string;
@@ -119,6 +133,8 @@ export interface IntegrationStatus {
 }
 
 export interface ActionSummary {
+  member_approvals?: boolean;
+  approval_steps?: ApprovalStep[][];
   tool: string; tool_version: string; description?: string; target_type: string;
   loaded: boolean; rule_count: number; policy_version?: string;
   watch_version?: string; watch_count?: number;
@@ -223,6 +239,10 @@ export interface Attempt {
 
 // How one route stands and what the signed-in person can do about it.
 export interface RouteView {
+  step?: number;
+  members?: string[];
+  waiting_previous?: boolean;
+  rule_id?: string;
   route_id: string;
   status: 'open' | 'granted';
   granted_by?: string;
@@ -297,6 +317,8 @@ export interface Inspection {
 }
 
 export interface IntentDetailResponse {
+  demo_reviewers?: string[];
+  member_steps?: Record<string, Pick<RouteView, 'members' | 'step'>>;
   notification_previews?: StepNotificationGroup[];
   watch_notification_previews?: WatchNotificationPreviewGroup[];
   alerts?: ActionAlert[];
@@ -322,6 +344,7 @@ export interface TimelineResponse {
 export type ResolveOutcome = 'SUCCEEDED' | 'FAILED' | 'NOT_APPLIED';
 
 export interface RuleSummary {
+  approval_steps?: ApprovalStep[];
   id: string;
   decision: Decision;
   reason_code: string;
@@ -353,6 +376,7 @@ export interface InspectSettings {
 }
 
 export interface ActivePolicy extends PolicyMeta {
+  member_approvals?: boolean;
   display_name?: string;
   rules: RuleSummary[];
   yaml: string;

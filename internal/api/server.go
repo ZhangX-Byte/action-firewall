@@ -34,7 +34,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
-const Version = "1.3.0"
+const Version = "1.4.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -688,6 +688,20 @@ func (s *Server) handleGetIntent(w http.ResponseWriter, r *http.Request, approve
 		"reassignments":   history,
 		"manual_actions":  manualActions(approver, who, it, routes, s.opts.Service.OpenReviews(it, grants, attempts, approver.ApproverID)),
 	}
+	if s.opts.DemoMode && s.opts.Demo != nil {
+		detail["demo_reviewers"] = s.demoReviewers(approver, it, grants, assigned, attempts)
+	}
+	if len(routes) == 0 && slices.ContainsFunc(it.RequiredRoutes, staging.MemberRoute) {
+		if rules, err := staging.ParseApprovalRules(it.ApprovalRules); err == nil {
+			labels := map[string]staging.MemberSlot{}
+			for route, rule := range rules.Routes {
+				if rule.Member != nil {
+					labels[route] = *rule.Member
+				}
+			}
+			detail["member_steps"] = labels
+		}
+	}
 	if alertErr != nil {
 		// Alert history is supplemental. Its store cannot block disposition.
 		detail["alerts_unavailable"] = true
@@ -719,7 +733,7 @@ func manualActions(approver identity.ApproverIdentity, who firewall.Reviewer, it
 		may  bool
 	}{
 		{"approve", slices.ContainsFunc(routes, mayApproveRoute)},
-		{"reject", open.Reject && (canReject(approver, it) || mayRejectWith(who, it))},
+		{"reject", open.Reject && (canReject(approver, it, routes) || mayRejectWith(who, it))},
 		{"release_quarantine", open.Release && canReviewQuarantine(approver)},
 		{"close_quarantine", open.Close && canReviewQuarantine(approver)},
 		{"resolve_unknown", open.Resolve && canResolveUnknown(approver)},
@@ -732,7 +746,10 @@ func manualActions(approver identity.ApproverIdentity, who firewall.Reviewer, it
 	return out
 }
 
-func canReject(approver identity.ApproverIdentity, it staging.Intent) bool {
+func canReject(approver identity.ApproverIdentity, it staging.Intent, routes []firewall.RouteReview) bool {
+	if slices.ContainsFunc(it.RequiredRoutes, staging.MemberRoute) {
+		return slices.ContainsFunc(routes, func(r firewall.RouteReview) bool { return r.Own })
+	}
 	return approver.CanManage || approver.CanApproveRoute("*") || slices.ContainsFunc(it.RequiredRoutes, approver.CanApproveRoute)
 }
 
@@ -759,7 +776,26 @@ func (s *Server) handleApprove(w http.ResponseWriter, r *http.Request, approver 
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "route_id is required"})
 		return
 	}
-	if body.DelegationID == "" && !approver.CanApproveRoute(body.RouteID) {
+	if staging.MemberRoute(body.RouteID) {
+		if body.DelegationID != "" || !canBeNamed(approver) {
+			writeStoreError(w, r, ports.ErrMemberApproval)
+			return
+		}
+		it, err := s.opts.Service.Store().GetIntent(r.Context(), approver.TenantID, actionID)
+		if err != nil {
+			writeStoreError(w, r, err)
+			return
+		}
+		reviews, err := s.reviewRights(r, approver, it)
+		if err != nil {
+			writeStoreError(w, r, err)
+			return
+		}
+		if !slices.ContainsFunc(reviews, func(review firewall.RouteReview) bool { return review.RouteID == body.RouteID && review.Own }) {
+			writeStoreError(w, r, ports.ErrMemberApproval)
+			return
+		}
+	} else if body.DelegationID == "" && !approver.CanApproveRoute(body.RouteID) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error":    "forbidden",
 			"detail":   fmt.Sprintf("approver %q is not authorized for route %q", approver.ApproverID, body.RouteID),
@@ -843,14 +879,22 @@ func (s *Server) handleReject(w http.ResponseWriter, r *http.Request, approver i
 		writeStoreError(w, r, err)
 		return
 	}
-	if body.DelegationID == "" && !canReject(approver, current) {
+	var reviews []firewall.RouteReview
+	if slices.ContainsFunc(current.RequiredRoutes, staging.MemberRoute) {
+		reviews, err = s.reviewRights(r, approver, current)
+		if err != nil {
+			writeStoreError(w, r, err)
+			return
+		}
+	}
+	if body.DelegationID == "" && !canReject(approver, current, reviews) {
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"error":  "forbidden",
 			"detail": "approver is not authorized to reject this intent's required routes",
 		})
 		return
 	}
-	it, err := s.opts.Service.RejectFor(r.Context(), approver.TenantID, actionID, approver.ApproverID, lent, redact.Text(strings.TrimSpace(body.Reason)))
+	it, err := s.opts.Service.RejectAt(r.Context(), approver.TenantID, actionID, approver.ApproverID, lent, redact.Text(strings.TrimSpace(body.Reason)), &current.Version)
 	if err != nil {
 		writeStoreError(w, r, err)
 		return
@@ -994,14 +1038,15 @@ func (s *Server) handleActivePolicies(w http.ResponseWriter, _ *http.Request, ap
 			}
 		}
 		item := map[string]any{
-			"tool":           d.Tool.Name,
-			"tool_version":   d.Tool.Version,
-			"target_type":    d.TargetType,
-			"policy_path":    reg.PolicyPath,
-			"policy_version": reg.Engine.Version(),
-			"rule_count":     reg.Engine.Count(),
-			"rules":          reg.Engine.RuleSummaries(),
-			"yaml":           yamlStr,
+			"tool":             d.Tool.Name,
+			"tool_version":     d.Tool.Version,
+			"target_type":      d.TargetType,
+			"policy_path":      reg.PolicyPath,
+			"policy_version":   reg.Engine.Version(),
+			"rule_count":       reg.Engine.Count(),
+			"rules":            reg.Engine.RuleSummaries(),
+			"member_approvals": reg.WorkspaceScoped() || s.opts.DemoMode,
+			"yaml":             yamlStr,
 		}
 		if name, _ := reg.GateLabel(); name != "" {
 			item["display_name"] = name
@@ -1034,6 +1079,9 @@ func (s *Server) handleValidatePolicy(w http.ResponseWriter, r *http.Request, ap
 			"error":  "policy_invalid",
 			"detail": sanitizeDiagnostic(err),
 		})
+		return
+	}
+	if !s.validateMembers(w, approver, reg, engine, s.opts.DemoMode) {
 		return
 	}
 	if err := s.opts.Service.ValidateNotifyChannels(engine.NotifyChannels()); err != nil {
@@ -1273,6 +1321,8 @@ func writeStoreError(w http.ResponseWriter, r *http.Request, err error) {
 		writeJSON(w, http.StatusForbidden, map[string]any{"error": "delegation_invalid"})
 	case errors.Is(err, ports.ErrDelegationEnded):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "delegation_ended"})
+	case errors.Is(err, ports.ErrMemberApproval):
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "member_approval_forbidden"})
 	case errors.Is(err, ports.ErrReassigned):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "route_reassigned"})
 	case errors.Is(err, firewall.ErrPolicyChanged):

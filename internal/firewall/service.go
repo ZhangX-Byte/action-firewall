@@ -298,6 +298,9 @@ func (s *Service) RegisterAction(reg ActionRegistration) error {
 	if reg.Engine == nil {
 		return errors.New("action registration requires a compiled policy engine")
 	}
+	if reg.Engine.HasMemberSteps() && !reg.WorkspaceScoped() {
+		return errors.New("member approvals require a single workspace")
+	}
 	def := reg.Engine.Definition()
 	if err := def.Check(staging.IsKnownCounter); err != nil {
 		return err

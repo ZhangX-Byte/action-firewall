@@ -1,4 +1,4 @@
-import type { Decision, ReplayReport, RuleSummary } from './types';
+import type { ApprovalStep, Decision, ReplayReport, RuleSummary } from './types';
 
 export type FieldNamespace = 'arguments' | 'facts' | 'counters' | 'usage' | 'identity';
 export type VisualOperator = '==' | '!=' | '>' | '>=' | '<' | '<=' | 'in';
@@ -21,6 +21,7 @@ export interface EditablePolicyRule {
   decision: Decision;
   reason_code: string;
   approval_route: string;
+  approval_steps?: ApprovalStep[];
   disallow_self_approval: boolean;
   notify: string[];
   mode: RuleEditMode;
@@ -391,6 +392,7 @@ export function ruleSummaryToEditable(rule: RuleSummary): EditablePolicyRule {
     decision: rule.decision,
     reason_code: rule.reason_code,
     approval_route: rule.approval_route || '',
+    approval_steps: rule.approval_steps?.map(s => ({ mode: s.mode, members: [...s.members] })),
     disallow_self_approval: !!rule.disallow_self_approval,
     notify: [...(rule.notify || [])],
   };
@@ -475,7 +477,9 @@ export function serializePolicyYAML(doc: PolicyDraftDocument): string {
     lines.push(`    decision: ${r.decision}`);
     lines.push(`    reason_code: ${yamlScalar(r.reason_code.trim())}`);
     if (r.decision === 'approve') {
-      if (r.approval_route.trim()) {
+      if (r.approval_steps) {
+        lines.push(`    approval_steps: ${JSON.stringify(r.approval_steps)}`);
+      } else if (r.approval_route.trim()) {
         lines.push(`    approval_route: ${yamlScalar(r.approval_route.trim())}`);
       }
       if (r.disallow_self_approval) {

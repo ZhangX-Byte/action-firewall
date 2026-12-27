@@ -736,10 +736,10 @@ export const ja: Messages = {
     allSeverities: 'すべての重要度',
     allDelivery: 'すべての配信状態',
     severity: {
-      critical: '緊急 (Critical)',
-      high: '高 (High)',
-      warning: '警告 (Warning)',
-      info: '情報 (Info)',
+      critical: '緊急',
+      high: '高',
+      warning: '警告',
+      info: '情報',
     },
     delivery: {
       NONE: 'コンソール記録のみ',

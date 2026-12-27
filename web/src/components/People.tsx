@@ -1,7 +1,7 @@
 import { CheckCircle2, ChevronDown, Clock, Info, UserRound } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api';
-import { useAuth } from '../AuthContext';
+import { useAuth, useDisplayPerson } from '../AuthContext';
 import type { Mark } from '../approvals';
 import { fill } from '../i18n';
 import { useGovernance } from '../i18n/governance';
@@ -72,6 +72,7 @@ export function PersonField({ id, known, exclude, value, onChange }: {
   id: string; known?: KnownApprovers; exclude: (string | undefined)[]; value: string; onChange: (name: string) => void;
 }) {
   const P = usePeople().picker;
+  const display = useDisplayPerson();
   const names = (known?.approvers || []).filter((name) => !exclude.some((other) => samePerson(name, other)));
   if (known && !known.complete) {
     return (
@@ -87,7 +88,7 @@ export function PersonField({ id, known, exclude, value, onChange }: {
   return (
     <select id={id} disabled={!known} value={value} onChange={(e) => onChange(e.target.value)} className="input">
       <option value="">{P.choose}</option>
-      {names.map((name) => <option key={name} value={name}>{name}</option>)}
+      {names.map((name) => <option key={name} value={name}>{display(name)}</option>)}
     </select>
   );
 }
@@ -211,13 +212,15 @@ export function Marks({ marks }: { marks: Mark[] }) {
 export function RouteState({ route, handed }: { route: RouteView; handed?: Reassignment }) {
   const { ui } = useWords();
   const I = usePeople().inbox;
-  const person = route.granted_on_behalf_of ? fill(I.grantedFor, { person: route.granted_by || '', other: route.granted_on_behalf_of }) : route.granted_by || '';
+  const display = useDisplayPerson();
+  const by = display(route.granted_by || '');
+  const person = route.granted_on_behalf_of ? fill(I.grantedFor, { person: by, other: display(route.granted_on_behalf_of) }) : by;
   return (
     <span className={`min-w-0 text-right ${route.status === 'granted' ? 'text-emerald-800' : 'text-slate-500'}`}>
-      {route.status === 'granted' ? fill(ui.approvedBy, { person }) : route.assigned_to ? fill(I.waitsForPerson, { person: route.assigned_to }) : ui.waitsFor}
+      {route.status === 'granted' ? fill(ui.approvedBy, { person }) : route.assigned_to ? fill(I.waitsForPerson, { person: display(route.assigned_to) }) : ui.waitsFor}
       {handed && (
         <span className="mt-0.5 block text-xs text-slate-500">
-          {fill(I.history, { by: handed.assigned_by, to: handed.assigned_to })}{handed.reason && ` · ${fill(I.reason, { reason: handed.reason })}`}
+          {fill(I.history, { by: display(handed.assigned_by), to: display(handed.assigned_to) })}{handed.reason && ` · ${fill(I.reason, { reason: handed.reason })}`}
         </span>
       )}
     </span>

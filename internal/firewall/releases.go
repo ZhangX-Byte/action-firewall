@@ -81,8 +81,12 @@ func (s *Service) CreateRelease(ctx context.Context, tool, text string, by Polic
 	if err != nil && !errors.Is(err, ErrPolicyUnavailable) { // a new release may be the way out
 		return release.Release{}, err
 	}
-	if _, err := s.draft(reg, text); err != nil {
+	engine, err := s.draft(reg, text)
+	if err != nil {
 		return release.Release{}, &PolicyTextError{err}
+	}
+	if engine.HasMemberSteps() && !reg.bundle.Access.PermitsTenant(by.TenantID) {
+		return release.Release{}, &PolicyTextError{errors.New("invalid approval workspace")}
 	}
 	id, err := identity.RandomID("rel_")
 	if err != nil {

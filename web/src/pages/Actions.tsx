@@ -1,6 +1,7 @@
 import { ArrowLeft, ArrowUpRight, CheckCircle2, ChevronRight, Database, FileCode2, FileText, Lock, Search, Server, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
+import { useMemberLabels } from '../components/MemberApprovals';
 import { useCatalog } from '../i18n/catalog';
 import { NewAction, useCatalogError } from '../components/GateForm';
 import { api } from '../api';
@@ -72,6 +73,7 @@ function Catalog() {
   const c = t.console;
   const G = useGovernance().actions;
   const { tool, route } = useWords();
+  const { plan } = useMemberLabels();
   const { token } = useAuth();
   const [items, setItems] = useState<ActionSummary[]>();
   const [q, setQ] = useState('');
@@ -105,31 +107,31 @@ function Catalog() {
           <h1 className="page-title">{c.actions}</h1>
           <p className="text-sm text-slate-600">{cat('catalog')}</p>
         </div>
-        <div className="flex flex-wrap gap-2">
-        <label className="finder w-full sm:w-72">
-          <Search size={15} />
-          <input
-            type="search"
-            aria-label={c.find}
-            placeholder={c.find}
-            value={q}
-            onChange={(e) => setQ(e.target.value)}
-          />
-        </label>
-        <NewAction onCreated={id => navigate('/actions/'+id)} />
+        <div className="flex w-full flex-wrap gap-2 sm:w-auto">
+          <label className="finder min-w-0 flex-1 sm:w-72 sm:flex-auto">
+            <Search size={15} />
+            <input
+              type="search"
+              aria-label={c.find}
+              placeholder={c.find}
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </label>
+          <NewAction onCreated={id => navigate('/actions/'+id)} />
         </div>
       </div>
 
       {error ? (
         <Note kind="err">{error}</Note>
       ) : (
-        <section className="card overflow-x-auto" aria-label={c.actions}>
+        <section className="record-list" aria-label={c.actions}>
           {!rows ? (
             <p className="empty">…</p>
           ) : rows.length === 0 ? (
             <p className="empty">{c.noData}</p>
           ) : (
-            <table className="w-full min-w-[56rem] text-left">
+            <table className="action-table w-full text-left" aria-label={c.actions}>
               <thead className="table-head">
                 <tr>
                   <th>{G.colAction}</th>
@@ -141,40 +143,40 @@ function Catalog() {
                   <th className="w-10" aria-label={c.summary} />
                 </tr>
               </thead>
-              <tbody className="table-body">
+              <tbody>
                 {rows.map((a) => {
-                  const routes = a.approval_routes || [];
+                  const routes = [...(a.approval_routes || []).map(route), ...(a.approval_steps || []).map(plan)];
                   const detailHref = '/actions/' + encodeURIComponent(a.tool);
+                  const name = a.origin === 'local_gate' && a.description ? a.description : tool(a.tool);
                   return (
                     <tr key={a.tool} className="hover:bg-[#fafafa]">
-                      <td>
+                      <td className="action-name">
                         <Link to={detailHref} className="group flex items-start gap-2.5">
                           <ToolTile tool={a.tool} className="mt-0.5 h-8 w-8" />
                           <div className="min-w-0">
                             <span className="block font-semibold text-slate-900 group-hover:underline">
-                              {a.origin === 'local_gate' ? a.description : tool(a.tool)}
+                              {name}
                             </span>
-                            <span className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-xs text-slate-500">
-                              <span>{a.tool}@v{a.tool_version}</span>
-                              <span>·</span>
-                              <span>{a.target_type}</span>
+                            <span className="mt-0.5 block font-mono text-xs text-slate-500">
+                              {a.tool}@v{a.tool_version}
+                              <span className="action-target"> · {a.target_type}</span>
                             </span>
-                            {a.description && (
-                              <span className="mt-0.5 block max-w-md truncate text-xs text-slate-600">
+                            {a.description && a.description !== name && (
+                              <span className="action-description mt-0.5 block text-xs text-slate-600">
                                 {a.description}
                               </span>
                             )}
                           </div>
                         </Link>
                       </td>
-                      <td>
+                      <td className="action-origin">
+                        <span className="compact-label">{G.colSource}</span>
                         <OriginBadge origin={a.origin} policySource={a.policy_source} />
                       </td>
-                      <td>
+                      <td className="action-rules">
                         <div className="space-y-1 text-xs">
-                          <div className="flex flex-wrap items-center gap-2 font-medium text-slate-800">
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-medium text-slate-800">
                             <span>{fill(G.ruleCountLabel, { n: a.rule_count })}</span>
-                            <span className="text-slate-400">·</span>
                             <span>{fill(G.watchCountLabel, { n: a.watch_count ?? 0 })}</span>
                           </div>
                           {a.policy_version && (
@@ -184,7 +186,8 @@ function Catalog() {
                           )}
                         </div>
                       </td>
-                      <td>
+                      <td className="action-routes">
+                        <span className="compact-label">{G.colApprovals}</span>
                         {routes.length > 0 ? (
                           <div className="flex flex-wrap gap-1.5">
                             {routes.map((r) => (
@@ -193,7 +196,7 @@ function Catalog() {
                                 title={r}
                                 className="inline-flex rounded-[4px] border border-border bg-[#fafafa] px-2 py-0.5 text-xs font-medium text-slate-700"
                               >
-                                {route(r)}
+                                {r}
                               </span>
                             ))}
                           </div>
@@ -201,19 +204,19 @@ function Catalog() {
                           <span className="text-xs text-slate-400">{G.noApprovalRoutes}</span>
                         )}
                       </td>
-                      <td>
+                      <td className="action-integrations">
                         <div className="flex flex-wrap gap-1.5">
                           <IntegrationChip label={G.executorLabel} status={a.executor_status} />
                           <IntegrationChip label={G.factsLabel} status={a.facts_status} />
                         </div>
                       </td>
-                      <td>
+                      <td className="action-status">
                         <Loaded ok={a.loaded} />
                       </td>
-                      <td className="text-right">
+                      <td className="action-open text-right">
                         <Link
                           to={detailHref}
-                          aria-label={tool(a.tool)}
+                          aria-label={name}
                           className="inline-flex h-7 w-7 items-center justify-center rounded-[5px] text-slate-500 hover:bg-slate-100 hover:text-slate-900"
                         >
                           <ChevronRight size={15} />
@@ -310,6 +313,7 @@ function Definition({ name }: { name: string }) {
   const { t } = useI18n();
   const G = useGovernance().actions;
   const { ui, tool, route, reason, targetType } = useWords();
+  const { plan } = useMemberLabels();
   const c = t.console;
   const tabs = ['summary', 'params', 'facts', 'rules', 'settings', 'history'] as const;
   const [tab, setTab] = useState<(typeof tabs)[number]>('summary');
@@ -344,7 +348,7 @@ function Definition({ name }: { name: string }) {
   const queueHref = '/inbox?view=all&tool_name=' + encodeURIComponent(name);
   const watchCount = data.watch_count ?? data.public_watches?.length ?? 0;
   const properties = Object.entries(data.arguments.properties || {});
-  const routes = data.approval_routes || [];
+  const routes = [...(data.approval_routes || []).map(route), ...(data.approval_steps || []).map(plan)];
 
   return (
     <div className="space-y-4">
@@ -492,7 +496,7 @@ function Definition({ name }: { name: string }) {
                   <dd className="flex flex-wrap gap-1.5">
                     {routes.length > 0 ? routes.map((r) => (
                       <span key={r} title={r} className="rounded-[4px] border border-border bg-[#fafafa] px-2 py-0.5 text-xs font-medium text-slate-800">
-                        {route(r)}
+                        {r}
                       </span>
                     )) : <span className="text-xs text-slate-400">{G.noApprovalRoutes}</span>}
                   </dd>
@@ -619,7 +623,7 @@ function Definition({ name }: { name: string }) {
                         </td>
                         <td><StatusBadge value={r.decision} /></td>
                         <td className="text-xs text-slate-800">
-                          {r.approval_route ? route(r.approval_route) : '—'}
+                          {r.approval_steps ? plan(r.approval_steps) : r.approval_route ? route(r.approval_route) : '—'}
                           {r.disallow_self_approval && (
                             <span className="ml-2 text-slate-500">{t.policies.noSelfApproval}</span>
                           )}
@@ -695,11 +699,11 @@ function Definition({ name }: { name: string }) {
                 </div>
               )}
               {data.rules
-                .filter((r) => r.approval_route)
+                .filter((r) => r.approval_route || r.approval_steps)
                 .map((r) => (
                   <div key={r.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
                     <dt className="space-x-2">
-                      <span className="font-medium text-slate-900">{route(r.approval_route!)}</span>
+                      <span className="font-medium text-slate-900">{r.approval_steps ? plan(r.approval_steps) : route(r.approval_route!)}</span>
                       <code className="font-mono text-xs text-slate-500">{r.id}</code>
                     </dt>
                     <dd className="text-xs text-slate-600">

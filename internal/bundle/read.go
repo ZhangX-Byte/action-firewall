@@ -99,6 +99,9 @@ func (r *reader) bundle() *Bundle {
 		compilable = compilable && limited && inspected
 	}
 	b.PolicyYAML, b.Engine = r.policy(doc.Policy, def, options, compilable)
+	if b.Engine != nil && b.Engine.HasMemberSteps() && !b.Access.SingleTenant() {
+		r.failf("access.tenants", "member approvals require one explicit tenant")
+	}
 	b.WatchesPath, b.WatchesYAML, b.Watches = r.watches(def, options, compilable)
 	return b
 }

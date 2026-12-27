@@ -1,11 +1,11 @@
 import { ArrowUpRight, CheckCheck, ChevronDown, ChevronRight, Search } from 'lucide-react';
 import { useCatalog } from '../i18n/catalog';
-import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import { ToolTile } from '../components/art';
-import { formatTime, Note, PageHead, Tabs } from '../components/ui';
+import { formatTime, Note, Tabs } from '../components/ui';
 import { AlertDeliveryBadge, WatchSeverityBadge } from '../components/WatchBuilder';
 import { fill, useI18n } from '../i18n';
 import { explainError } from '../i18n/explain';
@@ -14,6 +14,7 @@ import type { ActionAlert, AlertCounts, AlertNotifyStatus, WatchSeverity } from 
 import { usePolling } from '../usePolling';
 
 const PAGE_SIZE = 40;
+const EVENTS = ['submitted', 'review', 'recheck', 'execution', 'resolution'] as const;
 const SEVERITY_TABS: Array<WatchSeverity | 'all'> = ['all', 'critical', 'high', 'warning', 'info'];
 const DELIVERY_FILTERS: Array<AlertNotifyStatus | ''> = [
   '',
@@ -386,11 +387,24 @@ export function Alerts() {
   };
 
   const unreadVisible = items.some((a) => !a.read);
+  const severityOptions = SEVERITY_TABS.map(key => {
+    const unread = key !== 'all' && counts?.unread_by_severity?.[key];
+    const count = key === 'all' ? counts?.total : counts?.by_severity?.[key] ?? 0;
+    return {
+      key, label: key === 'all' ? W.allSeverities : W.severity[key],
+      badge: unread ? `${unread} / ${count}` : count,
+      urgent: (key === 'critical' || key === 'high') && !!unread,
+    };
+  });
+  const chooseSeverity = (next: WatchSeverity | 'all') => {
+    setOffset(0);
+    setSeverity(next);
+  };
 
   return (
-    <div className="space-y-4">
-      <PageHead title={W.alertsTitle}>
-        <p className="text-sm text-slate-600">{cat('lifecycle')}</p>
+    <div className="alerts-page space-y-4">
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="page-title">{W.alertsTitle}</h1>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -414,73 +428,63 @@ export function Alerts() {
             {W.markVisibleRead}
           </button>
         </div>
-      </PageHead>
+        <p className="w-full text-xs text-slate-600">{cat('lifecycle')}</p>
+      </header>
 
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <Tabs
-          label={W.severityLabel}
+      <div className="alert-filters">
+        <Tabs label={W.severityLabel} value={severity} onChange={chooseSeverity} items={severityOptions} />
+        <select
+          aria-label={W.severityLabel}
           value={severity}
-          onChange={(next) => {
+          onChange={e => chooseSeverity(e.target.value as WatchSeverity | 'all')}
+          className="input severity-select"
+        >
+          {severityOptions.map(({ key, label, badge }) => (
+            <option key={key} value={key}>{label}{badge !== undefined && ` (${badge})`}</option>
+          ))}
+        </select>
+        <select
+          aria-label={W.colDelivery}
+          value={deliveryStatus}
+          onChange={(e) => {
             setOffset(0);
-            setSeverity(next);
+            setDeliveryStatus(e.target.value as AlertNotifyStatus | '');
           }}
-          items={SEVERITY_TABS.map((key) => ({
-            key,
-            label: key === 'all' ? W.allSeverities : W.severity[key],
-            badge:
-              key === 'all'
-                ? counts?.total
-                : counts?.unread_by_severity?.[key]
-                  ? `${counts.unread_by_severity[key]} / ${counts.by_severity?.[key] || 0}`
-                  : counts?.by_severity?.[key] || 0,
-            urgent: (key === 'critical' || key === 'high') && (counts?.unread_by_severity?.[key] || 0) > 0,
-          }))}
-        />
+          className="input"
+        >
+          {DELIVERY_FILTERS.map((st) => (
+            <option key={st || 'ALL'} value={st}>
+              {st ? W.delivery[st] : W.allDelivery}
+            </option>
+          ))}
+        </select>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <select
-            aria-label={W.colDelivery}
-            value={deliveryStatus}
+        <label className="finder min-w-0">
+          <Search size={15} />
+          <input
+            type="search"
+            aria-label={W.searchPlaceholder}
+            placeholder={W.searchPlaceholder}
+            value={queryInput}
             onChange={(e) => {
-              setOffset(0);
-              setDeliveryStatus(e.target.value as AlertNotifyStatus | '');
+              setQueryInput(e.target.value);
+              if (actionFilter && e.target.value === '') {
+                setSearchParams({}, { replace: true });
+              }
             }}
-            className="input !mt-0 !w-auto"
-          >
-            {DELIVERY_FILTERS.map((st) => (
-              <option key={st || 'ALL'} value={st}>
-                {st ? W.delivery[st] : W.allDelivery}
-              </option>
-            ))}
-          </select>
-
-          <label className="finder">
-            <Search size={15} />
-            <input
-              type="search"
-              aria-label={W.searchPlaceholder}
-              placeholder={W.searchPlaceholder}
-              value={queryInput}
-              onChange={(e) => {
-                setQueryInput(e.target.value);
-                if (actionFilter && e.target.value === '') {
-                  setSearchParams({}, { replace: true });
-                }
-              }}
-            />
-          </label>
-        </div>
+          />
+        </label>
       </div>
 
       {error && <Note kind="err">{error}</Note>}
 
-      <section className="card overflow-x-auto" aria-label={W.alertsTitle}>
+      <section className="record-list" aria-label={W.alertsTitle}>
         {loading && items.length === 0 ? (
           <p className="empty">…</p>
         ) : items.length === 0 ? (
           <p className="p-8 text-center text-sm text-slate-500">{W.noAlerts}</p>
         ) : (
-          <table className="w-full min-w-[54rem] text-left">
+          <table className="alert-table w-full text-left" aria-label={W.alertsTitle}>
             <thead className="table-head">
               <tr>
                 <th>{W.colWatch}</th>
@@ -491,136 +495,112 @@ export function Alerts() {
                 <th className="text-right"> </th>
               </tr>
             </thead>
-            <tbody className="table-body">
-              {items.map((alert) => {
-                const hasDeliveries = (alert.deliveries?.length || 0) > 0;
-                const isOpen = !!expanded[alert.alert_id];
-                return (
-                  <Fragment key={alert.alert_id}>
-                    <tr className={!alert.read ? 'bg-[#fafafa]' : ''}>
-                      <td>
-                        <div className="flex items-start gap-2">
-                          {hasDeliveries ? (
-                            <button
-                              type="button"
-                              aria-label={W.channelDeliveries}
-                              onClick={() =>
-                                setExpanded((prev) => ({ ...prev, [alert.alert_id]: !prev[alert.alert_id] }))
-                              }
-                              className="mt-0.5 text-slate-400 hover:text-slate-800"
-                            >
-                              {isOpen ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                            </button>
-                          ) : (
-                            <span className="w-4 shrink-0" />
-                          )}
-                          <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                              {!alert.read && (
-                                <span
-                                  title={W.unreadBadge}
-                                  className="h-2 w-2 shrink-0 rounded-full bg-accent-600"
-                                  aria-hidden="true"
-                                />
-                              )}
-                              <WatchSeverityBadge severity={alert.severity} />
-                              <span className="font-semibold text-slate-900">{alert.watch_name}</span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500">
-                              <span>{alert.watch_id}</span>
-                              {alert.matched_fields?.map((f) => (
-                                <span
-                                  key={f}
-                                  className="rounded-[3px] border border-border bg-white px-1.5 py-0.2 text-slate-600"
-                                >
-                                  {f}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
+            {items.map((alert) => {
+              const hasDeliveries = (alert.deliveries?.length || 0) > 0;
+              const isOpen = !!expanded[alert.alert_id];
+              const event = EVENTS.find(stage => stage === alert.stage);
+              return (
+                <tbody key={alert.alert_id} className="table-body">
+                  <tr className="alert-summary" data-unread={!alert.read}>
+                    <td className="alert-rule">
+                      <button
+                        type="button"
+                        aria-expanded={isOpen}
+                        onClick={() => setExpanded(prev => ({ ...prev, [alert.alert_id]: !isOpen }))}
+                        className="flex min-h-8 w-full items-center gap-2 text-left"
+                      >
+                        {!alert.read && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-600">
+                          <span className="sr-only">{W.unreadBadge}</span>
+                        </span>}
+                        <WatchSeverityBadge severity={alert.severity} />
+                        <span className="flex-1 font-semibold">{alert.watch_name}</span>
+                        {isOpen ? <ChevronDown size={16} className="shrink-0" /> : <ChevronRight size={16} className="shrink-0" />}
+                      </button>
+                    </td>
+
+                    <td className="alert-target">
+                      <div className="flex items-center gap-2">
+                        <ToolTile tool={alert.tool_name} className="h-6 w-6 shrink-0" />
+                        <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
+                          <b className="font-medium">{toolWord(alert.tool_name)}</b>
+                          <code title={alert.target_type}>{alert.target_id}</code>
+                          <span className="text-slate-500">{alert.actor_id}</span>
                         </div>
-                      </td>
+                      </div>
+                    </td>
 
-                      <td>
-                        <div className="flex items-center gap-2">
-                          <ToolTile tool={alert.tool_name} className="h-6 w-6 shrink-0" />
-                          <div>
-                            <div className="text-xs font-semibold text-slate-900">{toolWord(alert.tool_name)}</div>
-                            <div className="font-mono text-xs text-slate-600">
-                              {alert.target_type}/{alert.target_id} · {alert.actor_id}
-                            </div>
-                          </div>
-                        </div>
-                      </td>
+                    <td className="alert-event text-xs">{event ? cat(event) : alert.stage}</td>
+                    <td className="alert-delivery">
+                      <AlertDeliveryBadge status={alert.notify_status} />
+                    </td>
 
-                      <td className="font-mono text-xs">{(['submitted','review','recheck','execution','resolution'] as const).map(stage=>stage===alert.stage ? cat(stage) : null)}</td>
-                      <td>
-                        <AlertDeliveryBadge status={alert.notify_status} />
-                      </td>
+                    <td className="alert-time whitespace-nowrap text-xs tabular-nums text-slate-500">
+                      <time dateTime={alert.created_at}>{formatTime(alert.created_at)}</time>
+                    </td>
 
-                      <td className="whitespace-nowrap font-mono text-xs text-slate-500">
-                        {formatTime(alert.created_at)}
-                      </td>
-
-                      <td className="whitespace-nowrap text-right">
-                        <div className="inline-flex items-center gap-2">
-                          {!alert.read && (
-                            <button
-                              type="button"
-                              onClick={() => void onMarkOneRead(alert.alert_id)}
-                              className="btn-quiet !px-2 !py-1 text-xs"
-                            >
-                              {W.markRead}
-                            </button>
-                          )}
+                    <td className="alert-operations text-right">
+                      <div className="flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
+                        {!alert.read && (
                           <button
                             type="button"
-                            onClick={() => onInspectAlert(alert)}
-                            className="btn-link text-xs"
+                            onClick={() => void onMarkOneRead(alert.alert_id)}
+                            className="btn-quiet !px-2 !py-1 text-xs"
                           >
-                            {W.inspectAction} <ArrowUpRight className="inline h-3.5 w-3.5" />
+                            {W.markRead}
                           </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onInspectAlert(alert)}
+                          className="btn-link whitespace-nowrap text-xs"
+                        >
+                          {W.inspectAction} <ArrowUpRight className="inline h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+
+                  {isOpen && (
+                    <tr className="bg-[#fafafa]">
+                      <td colSpan={6} className="px-10 py-2.5">
+                        <div className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-slate-600">
+                          <span>{W.colWatch} · <code>{alert.watch_id}</code></span>
+                          <span>{W.colTarget} · <code>{alert.target_type}/{alert.target_id}</code></span>
+                          {!!alert.matched_fields?.length && <span>{W.matchedFields} · <code>{alert.matched_fields.join(', ')}</code></span>}
                         </div>
+                        {hasDeliveries && <div className="mt-3 space-y-1.5 text-xs">
+                          <div className="font-semibold text-slate-700">{W.channelDeliveries}</div>
+                          <div className="flex flex-wrap gap-2">
+                            {alert.deliveries!.map((d) => (
+                              <div
+                                key={d.channel_id}
+                                className="inline-flex flex-wrap items-center gap-2 rounded-[4px] border border-border bg-white px-3 py-1.5"
+                              >
+                                <span className="font-mono font-semibold text-slate-900">#{d.channel_id}</span>
+                                <AlertDeliveryBadge status={d.status} />
+                                <span className="font-mono text-[11px] text-slate-500">
+                                  {d.include_summary ? W.summaryIncluded : W.summaryOmitted}
+                                </span>
+                                {d.attempts > 0 && (
+                                  <span className="font-mono text-[11px] text-slate-500">
+                                    {fill(W.attemptsCount, { count: d.attempts })}
+                                  </span>
+                                )}
+                                {d.last_error && (
+                                  <span className="font-mono text-[11px] text-[#dc2626]" title={d.last_error}>
+                                    {W.deliveryErrors[d.last_error] || d.last_error}
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>}
                       </td>
                     </tr>
-
-                    {isOpen && hasDeliveries && (
-                      <tr className="bg-[#fafafa]">
-                        <td colSpan={6} className="px-10 py-2.5">
-                          <div className="space-y-1.5 text-xs">
-                            <div className="font-semibold text-slate-700">{W.channelDeliveries}</div>
-                            <div className="flex flex-wrap gap-2">
-                              {alert.deliveries!.map((d) => (
-                                <div
-                                  key={d.channel_id}
-                                  className="inline-flex flex-wrap items-center gap-2 rounded-[4px] border border-border bg-white px-3 py-1.5"
-                                >
-                                  <span className="font-mono font-semibold text-slate-900">#{d.channel_id}</span>
-                                  <AlertDeliveryBadge status={d.status} />
-                                  <span className="font-mono text-[11px] text-slate-500">
-                                    {d.include_summary ? W.summaryIncluded : W.summaryOmitted}
-                                  </span>
-                                  {d.attempts > 0 && (
-                                    <span className="font-mono text-[11px] text-slate-500">
-                                      {fill(W.attemptsCount, { count: d.attempts })}
-                                    </span>
-                                  )}
-                                  {d.last_error && (
-                                    <span className="font-mono text-[11px] text-[#dc2626]" title={d.last_error}>
-                                      {W.deliveryErrors[d.last_error] || d.last_error}
-                                    </span>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        </td>
-                      </tr>
-                    )}
-                  </Fragment>
-                );
-              })}
-            </tbody>
+                  )}
+                </tbody>
+              );
+            })}
           </table>
         )}
 

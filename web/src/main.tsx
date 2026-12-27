@@ -44,7 +44,7 @@ function splash(t: ReturnType<typeof startupMessages>, percent: number, error?: 
 
 async function openDemo() {
   document.title = 'Live Demo · Action Firewall';
-  if (!location.hash || location.hash.startsWith('#/playground')) history.replaceState(null, '', location.hash.replace('#/playground', '#/inbox') || '#/inbox');
+  if (!location.hash || location.hash.startsWith('#/playground')) history.replaceState(null, '', location.hash.replace('#/playground', '#/inbox') || '#/overview');
   const messages = startupMessages();
   splash(messages, 0);
   try {

@@ -102,7 +102,7 @@ func (s *Service) OpenReviews(it staging.Intent, grants []staging.ApprovalGrant,
 			return Reviews{}
 		}
 		var open []string
-		for _, r := range s.RouteReviews(it, grants, nil, Reviewer{ID: person, Holds: func(string) bool { return true }}) {
+		for _, r := range s.RouteReviews(it, grants, nil, Reviewer{ID: person, MemberEligible: true, Holds: func(string) bool { return true }}) {
 			if r.Own {
 				open = append(open, r.RouteID)
 			}

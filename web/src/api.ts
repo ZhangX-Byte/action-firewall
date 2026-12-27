@@ -10,7 +10,7 @@ import type {
   IntentDetailResponse,
   IntentState,
   IntentSummary,
-  KnownApprovers,
+  KnownApprovers, WorkspaceMember,
   MetaResponse,
   PolicyActivation,
   PolicyRelease,
@@ -177,6 +177,8 @@ export const api = {
     request<{ delegation: DelegationView; verified: boolean }>('/api/v1/delegations', token, { method: 'POST', body: JSON.stringify(body) }),
   endDelegation: (token: string, id: string) =>
     request<{ delegation: DelegationView }>(`/api/v1/delegations/${encodeURIComponent(id)}/end`, token, { method: 'POST', body: '{}' }),
+  members: (token: string, signal?: AbortSignal) =>
+    request<{ members: WorkspaceMember[]; complete: boolean }>('/api/v1/members', token, { signal }),
   approvers: (token: string, routeId?: string) =>
     request<KnownApprovers>(`/api/v1/approvers${routeId ? `?route_id=${encodeURIComponent(routeId)}` : ''}`, token),
   releaseQuarantine: (token: string, shown: IntentSummary, body: { mode: 'recheck' | 'reject'; reason: string }) =>

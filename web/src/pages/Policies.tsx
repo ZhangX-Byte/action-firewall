@@ -7,6 +7,7 @@ import { useAuth } from '../AuthContext';
 import { Art, ToolTile } from '../components/art';
 import { BundleSettings } from '../components/Checks';
 import { useCatalog } from '../i18n/catalog';
+import { useMemberDirectory, useMemberLabels } from '../components/MemberApprovals';
 import { PolicyEditor, createPolicyRule, focusRule } from '../components/PolicyEditor';
 import { PolicySource } from '../components/PolicySource';
 import { Releases } from '../components/Releases';
@@ -29,6 +30,7 @@ export function Policies() {
   const { token, meta } = useAuth();
   const { t } = useI18n();
   const { ui, tool: toolWord, reason, route } = useWords();
+  const { plan, name: memberName } = useMemberLabels();
   const P = t.policies;
   const G = useGovernance().policies;
 
@@ -40,6 +42,7 @@ export function Policies() {
   const [searchParams, setSearchParams] = useSearchParams();
   const releaseId = searchParams.get('release') || '';
   const track = searchParams.get('track') === 'watches' ? 'watches' : 'decisions';
+  const directory = useMemberDirectory(track === 'decisions');
   const requestedTool = searchParams.get('tool');
   const [selectedTool, setSelectedTool] = useState('');
 
@@ -62,6 +65,11 @@ export function Policies() {
   const [editableRules, setEditableRules] = useState<EditablePolicyRule[]>([]);
   const [draftYAML, setDraftYAML] = useState('');
   const [yamlDirty, setYamlDirty] = useState(false);
+
+  const missingReviewer = editorMode === 'visual' ? editableRules.findIndex(rule =>
+    rule.decision === 'approve' && (rule.approval_steps
+      ? rule.approval_steps.some(step => !step.members.length)
+      : !rule.approval_route.trim())) : -1;
 
   const [fixtureName, setFixtureName] = useState('refund_order');
   const [uploadedJSONL, setUploadedJSONL] = useState('');
@@ -121,6 +129,7 @@ export function Policies() {
     const prevText = policies.find((p) => p.tool === selectedTool)?.yaml;
     const nextPolicy = after.find((p) => p.tool === selectedTool);
     setPolicies(after);
+    directory.retry();
     if (nextPolicy && draftYAML === prevText) {
       syncDraftFromPolicy(nextPolicy);
     }
@@ -188,6 +197,16 @@ export function Policies() {
     setEditorMode('visual');
   }, [busy, policies, requestedTool, selectedTool, syncDraftFromPolicy]);
 
+  const requestedRule = searchParams.get('rule');
+  useEffect(() => {
+    if (requestedRule && selectedTool === requestedTool && track === 'decisions') {
+      setView('rules');
+      setSelectedRuleId(requestedRule);
+      const frame = requestAnimationFrame(() => document.getElementById('selected-rule')?.scrollIntoView({ block: 'nearest' }));
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [requestedRule, selectedTool, requestedTool, track]);
+
   const onSelectTool = (tool: string) => {
     if (!busy && tool !== selectedTool) openRelease('', tool, track);
   };
@@ -196,6 +215,18 @@ export function Policies() {
   const isBundle = !!activePolicy?.access;
   const rules = activePolicy?.rules || [];
   const selectedRule: RuleSummary | undefined = rules.find((r) => r.id === selectedRuleId);
+
+  const participants = (rule: RuleSummary) => {
+    if (rule.approval_steps) return plan(rule.approval_steps);
+    if (!rule.approval_route) return G.noApproverNeeded;
+    const people = directory.data?.members.filter(person =>
+      person.rules.some(entry => entry.tool === selectedTool && entry.rule === rule.id));
+    const label = route(rule.approval_route);
+    if (!people?.length) return label;
+    return <>{label}<span className="mt-1 block font-normal text-slate-600 [overflow-wrap:anywhere]">
+      {people.map(person => memberName(person.id)).join(' · ')}{directory.data?.complete ? '' : ' …'}
+    </span></>;
+  };
 
   const onVisualRulesChange = (next: EditablePolicyRule[]) => {
     setEditableRules(next);
@@ -562,7 +593,7 @@ export function Policies() {
                               <div>
                                 <p className="text-slate-500">{G.detailApprover}</p>
                                 <p className="mt-0.5 font-medium text-slate-900">
-                                  {r.approval_route ? route(r.approval_route) : G.noApproverNeeded}
+                                  {participants(r)}
                                 </p>
                               </div>
                               <div>
@@ -580,7 +611,7 @@ export function Policies() {
 
                   {/* Selected Rule Detail: Normal view vs Advanced view */}
                   {selectedRule && activePolicy && (
-                    <section className="card overflow-hidden">
+                    <section id="selected-rule" className="card overflow-hidden">
                       <div className="card-head">
                         <div className="flex flex-wrap items-center gap-2">
                           <h3 className="card-title">{reason(selectedRule.reason_code)}</h3>
@@ -628,7 +659,7 @@ export function Policies() {
                           <div className="space-y-1">
                             <dt className="text-xs font-medium text-slate-500">{G.detailApprover}</dt>
                             <dd className="text-slate-900">
-                              {selectedRule.approval_route ? route(selectedRule.approval_route) : G.noApproverNeeded}
+                              {participants(selectedRule)}
                             </dd>
                           </div>
                           <div className="space-y-1">
@@ -636,7 +667,7 @@ export function Policies() {
                             <dd className="text-slate-900">
                               {selectedRule.decision !== 'approve'
                                 ? '—'
-                                : selectedRule.disallow_self_approval
+                                : selectedRule.disallow_self_approval || activePolicy.approval?.allow_self_approval === false
                                   ? G.detailSelfDisallowed
                                   : G.detailSelfAllowed}
                             </dd>
@@ -732,7 +763,7 @@ export function Policies() {
               {/* 3. VISUAL & YAML DRAFT + REAL REPLAY DIFF */}
               {view === 'edit' && (
                 <section aria-label={ui.editTitle} className="space-y-3">
-                  {!admin && <Note kind="info">{G.draftAdminHint}</Note>}
+                  {!admin && !meta?.demo_mode && <Note kind="info">{G.draftAdminHint}</Note>}
                   {validation && <Note kind={validation.valid ? 'ok' : 'err'}>{validation.message}</Note>}
 
                   <div className="grid grid-cols-1 gap-3 2xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
@@ -765,13 +796,13 @@ export function Policies() {
                           </div>
                         </div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <button type="button" disabled={busy || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">
+                          <button type="button" disabled={busy || missingReviewer >= 0 || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">
                             {P.validateBtn}
                           </button>
                           {admin && (
                             <button
                               type="button"
-                              disabled={busy || !draftYAML.trim()}
+                              disabled={busy || missingReviewer >= 0 || !draftYAML.trim()}
                               aria-describedby="save-release-hint"
                               onClick={() => void saveRelease()}
                               className="btn-primary"
@@ -782,6 +813,11 @@ export function Policies() {
                         </div>
                       </div>
 
+                      {missingReviewer >= 0 && <div className="border-b border-border px-4 py-2">
+                        <button type="button" className="btn-link" onClick={() => focusRule(missingReviewer)}>
+                          {fill(cat('missingReviewer'), { n: missingReviewer + 1 })}
+                        </button>
+                      </div>}
                       {admin && (
                         <p className="border-b border-border bg-white px-4 py-2 text-xs text-slate-600">
                           {textTaken && <strong className="font-medium text-slate-900">{t.releases.textTaken} </strong>}
@@ -793,6 +829,7 @@ export function Policies() {
                       {editorMode === 'visual' ? (
                         <div className="max-h-[44rem] overflow-y-auto bg-[#fafafa] p-3">
                           <PolicyEditor
+                            directory={directory}
                             rules={editableRules}
                             actionInfo={actionInfo}
                             activePolicy={activePolicy}
@@ -842,7 +879,7 @@ export function Policies() {
                           </label>
                           <button
                             type="button"
-                            disabled={busy || !draftYAML.trim() || (isBundle && !uploadedJSONL)}
+                            disabled={busy || missingReviewer >= 0 || !draftYAML.trim() || (isBundle && !uploadedJSONL)}
                             onClick={() => void onReplay()}
                             className="btn-primary"
                           >

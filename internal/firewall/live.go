@@ -335,6 +335,9 @@ func (s *Service) draft(reg ActionRegistration, text string) (*policy.Engine, er
 	if err != nil {
 		return nil, err
 	}
+	if engine.HasMemberSteps() && !reg.WorkspaceScoped() {
+		return nil, errors.New("member approvals require a single workspace")
+	}
 	return engine, s.ValidateNotifyChannels(engine.NotifyChannels())
 }
 

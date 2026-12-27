@@ -61,7 +61,7 @@ func (r *compiledRule) fields() map[string]string {
 		return strings.Join(slices.Compact(list), ", ")
 	}
 	out := map[string]string{"decision": string(r.Decision), "condition": strings.TrimSpace(r.Condition), "require": sorted(r.Require),
-		"reason_code": r.Reason, "approval_route": r.Route, "notify": sorted(r.notify)}
+		"reason_code": r.Reason, "approval_route": r.reviewers(), "notify": sorted(r.notify)}
 	if r.Decision == Approve {
 		out["disallow_self_approval"] = strconv.FormatBool(r.disallowSelfApproval)
 	}
@@ -116,7 +116,7 @@ func ruleChange(before, after *compiledRule) release.RuleChange {
 		}
 		if before.Decision == Approve && after.Decision == Approve {
 			if changed["approval_route"] {
-				say("It asks route %s instead of %s.", after.Route, before.Route)
+				say("It asks route %s instead of %s.", after.reviewers(), before.reviewers())
 			}
 			switch {
 			case !changed["disallow_self_approval"]:
@@ -163,7 +163,7 @@ func (r *compiledRule) does(link string) string {
 	case Allow:
 		return "allows"
 	case Approve:
-		return "asks for an approval on route " + r.Route + link
+		return "asks for an approval on route " + r.reviewers() + link
 	case Quarantine:
 		return "quarantines"
 	}
@@ -175,7 +175,7 @@ func (r *compiledRule) did() string {
 	case Allow:
 		return "allowed"
 	case Approve:
-		return "asked for an approval on route " + r.Route
+		return "asked for an approval on route " + r.reviewers()
 	case Quarantine:
 		return "quarantined"
 	}

@@ -736,10 +736,10 @@ export const zh: Messages = {
     allSeverities: '全部级别',
     allDelivery: '全部投递状态',
     severity: {
-      critical: '严重 (Critical)',
-      high: '高危 (High)',
-      warning: '警告 (Warning)',
-      info: '记录 (Info)',
+      critical: '严重',
+      high: '高危',
+      warning: '警告',
+      info: '记录',
     },
     delivery: {
       NONE: '仅控制台记录',

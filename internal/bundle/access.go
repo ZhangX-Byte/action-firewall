@@ -16,6 +16,11 @@ type Access struct {
 	Callers []string `yaml:"callers"`
 }
 
+// SingleTenant identifies policies that can safely refer to people by local ID.
+func (a Access) SingleTenant() bool {
+	return len(a.Tenants) == 1 && a.Tenants[0] != Everyone && envelope.ValidIdentifier(a.Tenants[0])
+}
+
 // Permits decides for one caller of a tenant: the agent id if there is an agent,
 // otherwise the actor id. Whoever has no name is refused.
 func (a Access) Permits(tenant, caller string) bool {

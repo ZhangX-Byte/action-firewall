@@ -32,7 +32,8 @@ type ApprovalRules struct {
 }
 
 type RouteRule struct {
-	DisallowSelfApproval bool `json:"disallow_self_approval"`
+	Member               *MemberSlot `json:"member,omitempty"`
+	DisallowSelfApproval bool        `json:"disallow_self_approval"`
 }
 
 // UnmarshalJSON reads a missing or null restriction as set.

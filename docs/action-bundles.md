@@ -334,7 +334,8 @@ such as a comment among them, a repeated request is a new action and runs again.
 | `….condition` | CEL | The rule applies if it is true. Exactly one of `condition` and `require` |
 | `….require` | list of facts | The rule applies unless all of them are `true`. Without a `decision` it denies |
 | `….decision` | | `deny`, `quarantine`, `approve` or `allow` |
-| `….approval_route` | | Who may approve. Required for `approve`, refused elsewhere |
+| `….approval_route` | route ID | Ask the holders of an existing route |
+| `….approval_steps` | list | Ask [specific workspace members](approvals.md#workspace-members) in order. An `approve` rule must use exactly one of `approval_route` and `approval_steps`. Other decisions take neither |
 | `….disallow_self_approval` | bool | For one approve rule |
 | `….notify` | list | Channels of `ACTION_FIREWALL_NOTIFY_CHANNELS` |
 

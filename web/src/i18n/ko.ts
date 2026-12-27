@@ -736,10 +736,10 @@ export const ko: Messages = {
     allSeverities: '모든 심각도',
     allDelivery: '모든 발송 상태',
     severity: {
-      critical: '치명적 (Critical)',
-      high: '높음 (High)',
-      warning: '경고 (Warning)',
-      info: '정보 (Info)',
+      critical: '치명적',
+      high: '높음',
+      warning: '경고',
+      info: '정보',
     },
     delivery: {
       NONE: '콘솔 전용 기록',

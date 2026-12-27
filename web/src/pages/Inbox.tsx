@@ -8,6 +8,8 @@ import { AlertDeliveryBadge, WatchSeverityBadge } from '../components/WatchBuild
 import { useAuth } from '../AuthContext';
 import { credentialLiveUntil, currentGrants, isFinal, isRunning, movesByItself, nextRefresh } from '../execution';
 import { fill, useI18n } from '../i18n';
+import { useMemberLabels } from '../components/MemberApprovals';
+import { useCatalog } from '../i18n/catalog';
 import { usePeople } from '../i18n/people';
 import { useWords } from '../i18n/words';
 import { explainError, explainFailure } from '../i18n/explain';
@@ -41,9 +43,11 @@ const focusOnMount = (el: HTMLElement | null) => el?.focus();
 const holder = (allowed?: string[] | null) => (route: string) => !!allowed && (allowed.includes('*') || allowed.includes(route));
 
 export function Inbox() {
-  const { token, meta, loading: changingRole } = useAuth();
+  const { token, meta, loading: changingRole, switchDemoRole } = useAuth();
+  const cat = useCatalog();
+  const members = useMemberLabels();
   const { t } = useI18n();
-  const { ui, state: stateWord, tool: toolWord, reason: reasonWord, route: routeWord, targetType, amount, ago } = useWords();
+  const { ui, state: stateWord, tool: toolWord, reason: reasonWord, route: legacyRoute, targetType, amount, ago } = useWords();
   const B = t.inbox;
   const people = usePeople();
   const I = people.inbox;
@@ -337,10 +341,17 @@ export function Inbox() {
   const earlierGrants = (detail?.approval_grants || []).filter((g) => !grants.includes(g));
   const grantedSet = new Set(grants.map((g) => g.route_id));
   const allowedRoutes = meta?.approver.allowed_routes || [];
-  const canApproveRoute = (r: string) => allowedRoutes.includes('*') || allowedRoutes.includes(r);
+  const hasRoute = holder(allowedRoutes);
+  const canApproveRoute = (r: string) => r.startsWith('m.')
+    ? !!detail?.routes?.find(v => v.route_id === r)?.own_right
+    : hasRoute(r);
   const myId = meta?.approver.approver_id;
   const isSelfActor = Boolean(intent && (samePerson(myId, intent.actor_id) || samePerson(myId, intent.subject_id)));
   const routes = detail && intent ? routesOf(detail, canApproveRoute) : [];
+  const routeWord = (id: string) => {
+    const record = routes.find(v => v.route_id === id) || detail?.member_steps?.[id];
+    return record?.members ? members.slot(record) : id.startsWith('m.') ? cat('byMember') : legacyRoute(id);
+  };
   const ways = waysOf(routes);
   const way = ways.find((w) => w.key === wayKey);
   const wayLabel = (w: Way) => fill(w.delegation ? I.onBehalf : I.ownRight, { route: routeWord(w.route), person: w.delegation?.delegator || '' });
@@ -348,7 +359,7 @@ export function Inbox() {
 
   const remaining = (intent?.required_routes || []).filter(r => !grantedSet.has(r));
   const elsewhere = ways.length ? [] : routes.filter((r) => r.status === 'open' && r.assigned_to && !samePerson(r.assigned_to, myId) && canApproveRoute(r.route_id));
-  const selfApprovalBlocked = !!detail && intent?.state === 'PENDING_APPROVAL' && !ways.length && isSelfActor && remaining.some(canApproveRoute);
+  const selfApprovalBlocked = !!detail && intent?.state === 'PENDING_APPROVAL' && !ways.length && isSelfActor && remaining.some(r => routeDisallowsSelf(r) && (canApproveRoute(r) || routes.some(v => v.route_id === r && v.members?.includes(myId || ''))));
   const managing = !!meta?.approver.can_manage || canApproveRoute('*');
   const pending = intent?.state === 'PENDING_APPROVAL';
   const review = intent?.state === 'QUARANTINED';
@@ -359,6 +370,8 @@ export function Inbox() {
   const missing = pending && !ways.length && (!remaining.some(canApproveRoute) || elsewhere.length > 0) ? elsewhere[0]?.route_id || remaining[0]
     : review && !managing && !canApproveRoute('quarantine') ? 'quarantine'
     : intent?.state === 'UNKNOWN' && !managing ? '*' : undefined;
+  const suggestions = meta?.demo_mode && intent && (pending ? !ways.length || canApproveRoute('*') : !!missing)
+    ? (detail?.demo_reviewers || []).filter(id => meta.demo_roles?.some(role => role.id === id)) : [];
   const may = (action: ManualAction) => detail?.manual_actions?.includes(action) === true;
   const ownAction = isSelfActor && !missing && ((review && !may('release_quarantine')) || (intent?.state === 'UNKNOWN' && !may('resolve_unknown')));
   const sameApprover = pending && !ways.length && !selfApprovalBlocked && remaining.some(canApproveRoute)
@@ -397,14 +410,31 @@ export function Inbox() {
             {listed !== tab ? <p className="empty">{loading ? t.overview.loadingIntents : B.loadListErr}</p> :
               items.length===0 ? <div className="empty">{search ? c.noMatch : c.empty}
                 {tab !== 'all' && <button className="btn-link mt-3" onClick={() => switchTab('all')}>{c.all} ({counts?.all}) →</button>}
-              </div> : items.map(it => (
-              <button key={it.action_id} type="button" disabled={busy || changingRole} aria-current={it.action_id===selectedId}
-                title={it.action_id} onClick={() => choose(it.action_id)} className="request-item">
-                <span><ToolTile tool={it.tool_name} className="h-7 w-7"/><b>{toolWord(it.tool_name)} {amount(it.action?.arguments)}</b><time>{ago(it.created_at)}</time></span>
-                <span><code>{it.action?.target.id || it.action_id}</code><LiveState state={it.state}/></span>
-                <span><small>{it.actor_id}</small><small>{it.required_routes?.map(routeWord).join(' + ')}</small></span>
-                <Marks marks={marksOf(it,myId)}/>
-              </button>))}
+              </div> : items.map(it => {
+                const sum = amount(it.action?.arguments);
+                const target = it.action?.target?.id || it.action_id;
+                return (
+                  <button key={it.action_id} type="button" disabled={busy || changingRole} aria-current={it.action_id===selectedId}
+                    title={it.action_id} onClick={() => choose(it.action_id)} className="request-item">
+                    <span>
+                      <ToolTile tool={it.tool_name} className="h-7 w-7"/>
+                      <span className="request-title">
+                        <b>{toolWord(it.tool_name)}{sum && <span className="tabular-nums"> · {sum}</span>}</b>{' '}
+                        <code>{target}</code>
+                      </span>
+                      <time dateTime={it.created_at} title={formatTime(it.created_at)}>{ago(it.created_at)}</time>
+                    </span>
+                    <span className="request-meta">
+                      <small>{it.actor_id}{!!it.required_routes?.length && <> · {it.required_routes.map(id => {
+                        const record = it.routes?.find(v => v.route_id === id);
+                        return record?.members ? members.slot(record) : id.startsWith('m.') ? cat('byMember') : legacyRoute(id);
+                      }).join(' + ')}</>}</small>
+                      <LiveState state={it.state}/>
+                    </span>
+                    <Marks marks={marksOf(it,myId)}/>
+                  </button>
+                );
+              })}
           </div>
           {totalRows > PAGE_SIZE && <div className="pager">
             <button className="icon-button" title={c.previous} disabled={busy || offset===0} onClick={() => {choose('');setOffset(offset-PAGE_SIZE);}}><ChevronLeft size={15}/></button>
@@ -503,7 +533,7 @@ export function Inbox() {
                               <span className="font-semibold text-slate-900">{routeWord(route)}</span>
                               {routeDisallowsSelf(route) && <span className="ml-2 text-xs text-slate-500">{B.noSelfApproval}</span>}
                             </span>
-                            <RouteState route={view} handed={handed} />
+                            {view.waiting_previous ? <span className="text-slate-500">{cat('waitStep')}</span> : <RouteState route={view} handed={handed} />}
                           </li>
                         );
                       })}
@@ -539,7 +569,15 @@ export function Inbox() {
                   </div>
                 </div>
               )}
-              {missing && <p className="text-slate-600">{pending ? B.awaitingPrefix+' '+remaining.map(routeWord).join(' + ') : review ? B.quarantineRoleNote : B.unknownRoleNote}</p>}
+              {missing && <p className="text-slate-600">{pending ? B.awaitingPrefix+' '+remaining.filter(id => !routes.find(v => v.route_id === id)?.waiting_previous).map(routeWord).join(' + ') : review ? B.quarantineRoleNote : B.unknownRoleNote}</p>}
+              {!!suggestions.length && <div className="flex flex-wrap gap-2">
+                {suggestions.map(id => <button key={id} type="button" className="btn-quiet" disabled={actionDisabled}
+                  onClick={() => {
+                    if (selected.current !== intent.action_id || actionDisabled) return;
+                    setSearchParams({ view: pending ? 'actionable_by_me' : tab, action_id: intent.action_id }, { replace: true });
+                    void switchDemoRole(id, meta?.demo_workspace);
+                  }}>{fill(cat('previewAs'), { name: members.name(id) })}</button>)}
+              </div>}
               {ownAction && <Note kind="warn">{t.errors.SELF_REVIEW_FORBIDDEN}</Note>}
               {intent.state === 'PENDING_APPROVAL' && (
                 <>

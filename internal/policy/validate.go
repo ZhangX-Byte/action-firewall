@@ -234,7 +234,9 @@ func (e *Engine) answer(res Result) release.Answer {
 			if a.Routes == nil {
 				a.Routes = map[string]bool{}
 			}
-			a.Routes[r.Route] = a.Routes[r.Route] || r.disallowSelfApproval
+			for _, route := range r.routes {
+				a.Routes[route] = a.Routes[route] || r.disallowSelfApproval
+			}
 		}
 	}
 	return a

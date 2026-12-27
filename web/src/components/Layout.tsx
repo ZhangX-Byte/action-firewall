@@ -1,6 +1,6 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Layers, Bell, ChevronDown, FileClock, House, Inbox, LogOut, PanelLeft, UserCheck } from 'lucide-react';
+import { Layers, Bell, ChevronDown, FileClock, House, Inbox, LogOut, PanelLeft, Users, UserCheck } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { LangToggle, useI18n } from '../i18n';
 import { useCatalog } from '../i18n/catalog';
@@ -55,7 +55,7 @@ export function Layout() {
   const sections = [
     { title: c.workspace, links: [['/overview', t.nav.overview, House], ['/inbox', c.inbox, Inbox], ['/alerts', c.alerts, Bell]] },
     { title: catalog('business'), links: [['/scenarios', catalog('scenarios'), Layers]] },
-    { title: catalog('team'), links: [['/delegations', c.delegations, UserCheck]] },
+    { title: catalog('team'), links: [['/members', catalog('members'), Users], ['/delegations', c.delegations, UserCheck]] },
     { title: c.audit, links: [['/audit', c.records, FileClock]] },
   ] as const;
 

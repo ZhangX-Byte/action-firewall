@@ -148,15 +148,18 @@ func (s *Service) escalateTool(ctx context.Context, reg ActionRegistration, now 
 
 // Reviewer is the person who looks at a waiting action.
 type Reviewer struct {
-	ID    string
-	Holds func(routeID string) bool // the own right to approve, not a lent one
-	Admin bool                      // a policy admin
+	MemberEligible bool
+	ID             string
+	Holds          func(routeID string) bool // the own right to approve, not a lent one
+	Admin          bool                      // a policy admin
 	// Lent are delegations to this person by people who still hold the route.
 	Lent []staging.Delegation
 }
 
 // RouteReview is one required route in the current round, as the engine would answer now.
 type RouteReview struct {
+	Member     *staging.MemberSlot
+	Waiting    bool
 	RouteID    string
 	Grant      *staging.ApprovalGrant // nil: open
 	AssignedTo string
@@ -193,8 +196,14 @@ func (s *Service) RouteReviews(it staging.Intent, grants []staging.ApprovalGrant
 	out := make([]RouteReview, 0, len(it.RequiredRoutes))
 	for _, route := range it.RequiredRoutes {
 		r := RouteReview{RouteID: route, AssignedTo: it.AssigneeOf(route, assigned)}
+		if staging.MemberRoute(route) {
+			r.Member = rules.Routes[route].Member
+			r.Waiting = !rules.MemberReady(route, current)
+		}
 		if i := slices.IndexFunc(current, func(g staging.ApprovalGrant) bool { return g.RouteID == route }); i >= 0 {
 			r.Grant = &current[i]
+		} else if staging.MemberRoute(route) {
+			r.Own = readable && who.MemberEligible && !r.Waiting && slices.Contains(r.Member.Members, who.ID) && may(route, r.AssignedTo, "")
 		} else if readable {
 			r.Own = who.Holds(route) && may(route, r.AssignedTo, "")
 			for _, d := range who.Lent {

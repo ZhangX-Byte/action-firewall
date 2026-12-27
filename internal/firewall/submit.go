@@ -401,7 +401,7 @@ func rulesFor(reg ActionRegistration, eval policy.Result, waived []string) *stag
 	rules := &staging.ApprovalRules{Routes: map[string]staging.RouteRule{}, DistinctApprovers: reg.DistinctApprovers,
 		QuarantineRuleIDs: quarantineRuleIDs(eval, waived)}
 	for _, route := range eval.ApprovalRoutes {
-		rules.Routes[route] = staging.RouteRule{DisallowSelfApproval: eval.SelfApprovalDisallowed[route]}
+		rules.Routes[route] = staging.RouteRule{Member: reg.Engine.MemberSlot(route), DisallowSelfApproval: eval.SelfApprovalDisallowed[route]}
 	}
 	return rules
 }

@@ -229,8 +229,17 @@ func (s *Service) Reject(ctx context.Context, tenantID, actionID, rejectedBy, re
 
 // RejectFor is Reject by somebody who uses the right of another person.
 func (s *Service) RejectFor(ctx context.Context, tenantID, actionID, rejectedBy string, lent ports.ActingFor, reason string) (staging.Intent, error) {
+	return s.RejectAt(ctx, tenantID, actionID, rejectedBy, lent, reason, nil)
+}
+
+// RejectAt binds an authorization decision to the revision it examined.
+// A concurrent grant may move the action to a different set of reviewers.
+func (s *Service) RejectAt(ctx context.Context, tenantID, actionID, rejectedBy string, lent ports.ActingFor, reason string, version *uint64) (staging.Intent, error) {
 	now := s.clock()
 	return s.decide(ctx, tenantID, actionID, func(current staging.Intent) (staging.Intent, error) {
+		if version != nil && current.Version != *version {
+			return current, ports.ErrConflict
+		}
 		j := s.journal(now)
 		after, err := s.store.DenyApproval(ctx, ports.DenyInput{Ref: ports.RefOf(current), DeniedBy: rejectedBy, For: lent, Reason: redact.Text(reason),
 			Now: now, Effects: j.effects(s.closed("approval.denied", rejectedBy, now, func(staging.Intent) map[string]any { return onBehalf(nil, lent) }))})

@@ -181,6 +181,11 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request, app
 		writeJSON(w, 403, map[string]string{"error": "policy_admin_required"})
 		return
 	}
+	if reg, ok := s.pickRegistration(approver.TenantID, body.Tool); ok {
+		if candidate, err := reg.Engine.Draft([]byte(body.YAML)); err == nil && !s.validateMembers(w, approver, reg, candidate, false) {
+			return
+		}
+	}
 	rel, err := s.opts.Service.CreateRelease(r.Context(), body.Tool, body.YAML, policyAdmin(approver))
 	if err != nil {
 		writeReleaseError(w, r, err)

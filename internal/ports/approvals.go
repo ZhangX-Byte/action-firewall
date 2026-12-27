@@ -13,7 +13,8 @@ import (
 
 var (
 	// ErrSelfApproval means that the requester of an action would take part in its approval.
-	ErrSelfApproval = errors.New("a requester cannot take part in the approval of the own action")
+	ErrSelfApproval   = errors.New("a requester cannot take part in the approval of the own action")
+	ErrMemberApproval = errors.New("not an eligible member for the current approval step")
 	// ErrReassigned means that somebody else decides this route in this round.
 	ErrReassigned = errors.New("the route is assigned to another person")
 	// ErrDelegationInvalid means that a delegation does not exist, or not for this

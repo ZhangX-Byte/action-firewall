@@ -84,6 +84,14 @@ func checkGrant(it staging.Intent, all []staging.ApprovalGrant, grant staging.Ap
 		return err
 	}
 	current := it.CurrentGrants(all)
+	if staging.MemberRoute(grant.RouteID) {
+		if grant.OnBehalfOf != "" || !rules.MemberReady(grant.RouteID, current) || !slices.Contains(rules.Routes[grant.RouteID].Member.Members, grant.ApprovedBy) {
+			return ports.ErrMemberApproval
+		}
+		if rules.SelfApprovalForbidden(grant.RouteID) && it.Involves(grant.ApprovedBy) {
+			return ports.ErrSelfApproval
+		}
+	}
 	if (distinct || rules.DistinctApprovers) && slices.ContainsFunc(current, func(g staging.ApprovalGrant) bool {
 		return g.RouteID != grant.RouteID && g.SharesPerson(grant)
 	}) {

@@ -47,7 +47,7 @@ export function routesOf(detail: IntentDetailResponse, holds: (route: string) =>
   const grants = currentGrants(detail);
   return detail.intent.required_routes.map((route) => {
     const grant = grants.find((g) => g.route_id === route);
-    const mine = !grant && may && holds(route);
+    const mine = !route.startsWith('m.') && !grant && may && holds(route);
     return { route_id: route, status: grant ? 'granted' : 'open', granted_by: grant?.approved_by, may_approve: mine, own_right: mine, may_reassign: false, delegations: [] };
   });
 }

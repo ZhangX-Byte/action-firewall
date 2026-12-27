@@ -29,6 +29,7 @@ const (
 
 func (s *Server) mountOperations() {
 	s.mux.Handle("GET /api/v1/inbox", s.requireApprover(s.handleInbox))
+	s.mux.Handle("GET /api/v1/members", s.requireApprover(s.handleMembers))
 	s.mux.Handle("GET /api/v1/approvers", s.requireApprover(s.handleApprovers))
 	s.mux.Handle("POST /api/v1/intents/{action_id}/reassign", s.requireApprover(s.handleReassign))
 	s.mux.Handle("GET /api/v1/delegations", s.requireApprover(s.handleListDelegations))
@@ -63,6 +64,10 @@ func (s *Server) stillHolds(tenantID, person, routeID string) bool {
 // What a person may do with the routes of an action
 
 type routeView struct {
+	Step              int        `json:"step,omitempty"`
+	RuleID            string     `json:"rule_id,omitempty"`
+	Members           []string   `json:"members,omitempty"`
+	Waiting           bool       `json:"waiting_previous,omitempty"`
 	RouteID           string     `json:"route_id"`
 	Status            string     `json:"status"` // open or granted
 	GrantedBy         string     `json:"granted_by,omitempty"`
@@ -85,7 +90,7 @@ func (s *Server) reviewer(ctx context.Context, approver identity.ApproverIdentit
 	lent, err := s.opts.Service.Store().ListDelegations(ctx, ports.DelegationFilter{TenantID: approver.TenantID, Delegate: approver.ApproverID,
 		ActiveAt: s.opts.Service.Now(), Limit: ports.MaxBatch})
 	lent = slices.DeleteFunc(lent, func(d staging.Delegation) bool { return !s.stillHolds(d.TenantID, d.Delegator, d.RouteID) })
-	return firewall.Reviewer{ID: approver.ApproverID, Holds: approver.CanApproveRoute, Admin: approver.PolicyAdmin, Lent: lent}, err
+	return firewall.Reviewer{ID: approver.ApproverID, MemberEligible: canBeNamed(approver), Holds: approver.CanApproveRoute, Admin: approver.PolicyAdmin, Lent: lent}, err
 }
 
 func routeViews(open []firewall.RouteReview) []routeView {
@@ -93,6 +98,9 @@ func routeViews(open []firewall.RouteReview) []routeView {
 	for _, r := range open {
 		v := routeView{RouteID: r.RouteID, Status: "open", AssignedTo: r.AssignedTo, OwnRight: r.Own, MayApprove: r.Own || len(r.Lent) > 0,
 			Delegations: []lentView{}, MayReassign: r.Reassign}
+		if r.Member != nil {
+			v.Step, v.RuleID, v.Members, v.Waiting = r.Member.Step, r.Member.RuleID, r.Member.Members, r.Waiting
+		}
 		if r.Grant != nil {
 			v.Status, v.GrantedBy, v.GrantedOnBehalfOf = "granted", r.Grant.ApprovedBy, r.Grant.OnBehalfOf
 		}
@@ -107,7 +115,7 @@ func routeViews(open []firewall.RouteReview) []routeView {
 // mayRejectWith tells whether a person can reject with a delegation.
 func mayRejectWith(who firewall.Reviewer, it staging.Intent) bool {
 	return !it.Involves(who.ID) && slices.ContainsFunc(who.Lent, func(d staging.Delegation) bool {
-		return slices.Contains(it.RequiredRoutes, d.RouteID) && !it.Involves(d.Delegator)
+		return !staging.MemberRoute(d.RouteID) && slices.Contains(it.RequiredRoutes, d.RouteID) && !it.Involves(d.Delegator)
 	})
 }
 
@@ -189,7 +197,7 @@ func (s *Server) handleReassign(w http.ResponseWriter, r *http.Request, approver
 		badRequest(w, "route_id and assign_to are required")
 		return
 	}
-	if !approver.PolicyAdmin && !approver.CanApproveRoute(body.RouteID) {
+	if staging.MemberRoute(body.RouteID) || !approver.PolicyAdmin && !approver.CanApproveRoute(body.RouteID) {
 		forbiddenRoute(w, body.RouteID)
 		return
 	}
@@ -298,7 +306,7 @@ func (s *Server) handleCreateDelegation(w http.ResponseWriter, r *http.Request, 
 	switch {
 	case body.RouteID == "*": // everything is no route, and would lend more than approvals
 		badRequest(w, "invalid_approval_route")
-	case !approver.CanApproveRoute(body.RouteID), !s.stillHolds(approver.TenantID, approver.ApproverID, body.RouteID):
+	case staging.MemberRoute(body.RouteID), !approver.CanApproveRoute(body.RouteID), !s.stillHolds(approver.TenantID, approver.ApproverID, body.RouteID):
 		// The second check is that of the use. Without it nobody could use this one.
 		forbiddenRoute(w, body.RouteID)
 	case utf8.RuneCountInString(body.Reason) > maxNote:

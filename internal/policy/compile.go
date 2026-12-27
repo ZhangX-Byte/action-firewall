@@ -28,6 +28,7 @@ var validName = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 type compiledRule struct {
 	Rule
+	routes               []string
 	disallowSelfApproval bool
 	notify               []string
 	ast                  *cel.Ast // for RuleChanges
@@ -42,6 +43,7 @@ type Engine struct {
 	limits         []staging.Limit
 	inspector      inspect.Inspector
 	inspected      inspect.Config
+	slots          map[string]staging.MemberSlot
 	rules          []compiledRule
 	notifyChannels []string
 }
@@ -92,6 +94,7 @@ func (e *Engine) RuleSummaries() []RuleSummary {
 			Decision:             r.Decision,
 			Reason:               r.Reason,
 			Route:                r.Route,
+			Steps:                cloneSteps(r.Steps),
 			DisallowSelfApproval: r.disallowSelfApproval,
 			Notify:               append([]string(nil), r.notify...),
 			Condition:            r.Condition,
@@ -159,8 +162,12 @@ func CompileWith(data []byte, def envelope.ActionDefinition, opts Options) (*Eng
 			r.Decision = Deny
 		}
 		if !validName.MatchString(r.ID) || seen[r.ID] || !validName.MatchString(r.Reason) || priority[r.Decision] == 0 ||
-			(r.Decision == Approve) != (r.Route != "") || (r.Route != "" && !validName.MatchString(r.Route)) {
+			!r.validReviewTarget() {
 			return nil, fmt.Errorf("invalid or duplicate policy at index %d", i)
+		}
+		routes, err := e.compileSteps(r)
+		if err != nil {
+			return nil, fmt.Errorf("rule %s: %w", r.ID, err)
 		}
 		if r.DisallowSelfApproval != nil && r.Decision != Approve {
 			return nil, fmt.Errorf("rule %s: disallow_self_approval is only valid on approve rules", r.ID)
@@ -206,6 +213,7 @@ func CompileWith(data []byte, def envelope.ActionDefinition, opts Options) (*Eng
 		}
 		rules = append(rules, compiledRule{
 			Rule:                 r,
+			routes:               routes,
 			disallowSelfApproval: disallowSelf,
 			notify:               ruleNotify,
 			ast:                  ast,
@@ -219,7 +227,7 @@ func CompileWith(data []byte, def envelope.ActionDefinition, opts Options) (*Eng
 	if e.version, err = versionV2(doc, e); err != nil {
 		return nil, err
 	}
-	if len(e.limits) == 0 && e.inspector == nil {
+	if len(e.limits) == 0 && e.inspector == nil && !e.HasMemberSteps() {
 		if e.v1, err = versionV1(data, def); err != nil {
 			return nil, err
 		}

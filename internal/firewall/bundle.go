@@ -68,6 +68,12 @@ func (s *Service) RegisterBundle(b bundle.Bundle, provider facts.Provider, exec 
 	return s.RegisterAction(reg)
 }
 
+// WorkspaceScoped reports whether policy authors can bind individual identities
+// without also changing the permissions of another tenant.
+func (r ActionRegistration) WorkspaceScoped() bool {
+	return r.bundle != nil && r.bundle.Access.SingleTenant()
+}
+
 // Bundle returns what the tool was registered with; ok is false if it has no bundle.
 func (r ActionRegistration) Bundle() (b bundle.Bundle, ok bool) {
 	if r.bundle == nil {

@@ -5,6 +5,7 @@ somebody else knows better. The decisions behind it are in
 [ADR 0001, section 11](adr/0001-upgrade-to-v1.md#approval-operations).
 
 - [In short](#in-short)
+- [Workspace members](#workspace-members)
 - [Hand over one approval](#hand-over-one-approval)
 - [Let somebody stand in for you](#let-somebody-stand-in-for-you)
 - [Reminders](#reminders)
@@ -24,6 +25,43 @@ own action this way, and with `distinct_approvers` one person still cannot decid
 
 Every process has to run v0.6 or later before anybody uses these, see the
 [release notes](releases/v0.6.0.md).
+
+## Workspace members
+
+Open **Team → Workspace members** to see who can review requests. Expand a
+member’s rule count to open the active rules that name them or use a route
+they hold. This count excludes temporary delegations. The directory comes
+from the workspace’s configured identities. When an identity provider cannot
+list its users, the console shows the known accounts and accepts an exact
+account ID in the rule editor.
+
+For a local gate or a bundle with one explicit tenant, choose **Approve**
+and select members directly. Add a second step only if the order matters.
+For example, either Bob or Carol must approve before both Dave and Max sign off.
+
+```yaml
+- id: deploy_review
+  condition: 'true'
+  decision: approve
+  reason_code: DEPLOY_REVIEW
+  disallow_self_approval: true
+  approval_steps:
+    - mode: any
+      members: [bob, carol]
+    - mode: all
+      members: [dave, max]
+```
+
+Each person can appear once per rule, with up to 64 people per rule and 64
+named approvals per policy. All matching approval rules still apply. The
+requester cannot participate when self-approval is disabled. Include another
+eligible person in an `any` step if one of its members may submit the request.
+
+A named reviewer must sign in to the same tenant with the exact ID and an
+account that has approval rights. Management rights alone do not qualify.
+A wildcard route does not override the selection. Named steps cannot be
+handed over or delegated. Use `approval_route` for shared tools or when
+reviewers need to arrange cover. Notifications remain independent of this choice.
 
 ## Hand over one approval
 

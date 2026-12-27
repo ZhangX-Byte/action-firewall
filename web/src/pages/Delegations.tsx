@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { RefreshCw } from 'lucide-react';
 import { api } from '../api';
 import { DELEGATION_DAYS, localInput, splitDelegations } from '../approvals';
-import { useAuth } from '../AuthContext';
+import { useAuth, useDisplayPerson } from '../AuthContext';
 import { PersonField, useApprovers } from '../components/People';
 import { formatTime, Note, PageHead, Section } from '../components/ui';
 import { fill, useI18n } from '../i18n';
@@ -18,6 +18,7 @@ const DAY = 24 * 3600_000;
 export function DelegationCard({ item, busy, onEnd }: { item: DelegationView; busy: boolean; onEnd: (id: string) => void }) {
   const { t } = useI18n();
   const { route } = useWords();
+  const display = useDisplayPerson();
   const D = usePeople().delegations;
   const [confirming, setConfirming] = useState(false);
   const until = item.active ? fill(D.ends, { time: formatTime(item.ends_at) })
@@ -26,7 +27,7 @@ export function DelegationCard({ item, busy, onEnd }: { item: DelegationView; bu
     <li className="space-y-2 px-4 py-4">
       <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
         <div className="min-w-0 [overflow-wrap:anywhere]">
-          <p className="text-[15px] font-semibold text-slate-900">{fill(D.pair, { delegate: item.delegate, delegator: item.delegator })}</p>
+          <p className="text-[15px] font-semibold text-slate-900">{fill(D.pair, { delegate: display(item.delegate), delegator: display(item.delegator) })}</p>
           <p className="mt-0.5 text-xs text-slate-600" title={item.route_id}>{route(item.route_id)} · {fill(D.from, { time: formatTime(item.created_at) })} · {until}</p>
           {item.reason && <p className="mt-0.5 text-slate-600">{item.reason}</p>}
         </div>
@@ -35,7 +36,7 @@ export function DelegationCard({ item, busy, onEnd }: { item: DelegationView; bu
           {item.active ? D.active : D.over}
         </span>
       </div>
-      {item.active && !item.usable && <Note kind="warn">{fill(D.unusable, { person: item.delegator })}</Note>}
+      {item.active && !item.usable && <Note kind="warn">{fill(D.unusable, { person: display(item.delegator) })}</Note>}
       <div className="flex flex-wrap items-center gap-2">
         {item.may_end && !confirming && <button type="button" disabled={busy} className="btn-quiet" onClick={() => setConfirming(true)}>{D.end}</button>}
         {item.may_end && confirming && (
@@ -69,6 +70,7 @@ function NewDelegation({ routes, disabled, onCreate }: {
   const D = usePeople().delegations;
   const G = useGovernance().delegationUx;
   const known = useApprovers();
+  const display = useDisplayPerson();
   const [chosen, setChosen] = useState('');
   const [person, setPerson] = useState('');
   const [until, setUntil] = useState(() => localInput(Date.now() + 7 * DAY));
@@ -113,14 +115,14 @@ function NewDelegation({ routes, disabled, onCreate }: {
         <Note>
           <p className="font-medium text-slate-900">
             {fill(reason.trim() ? G.plainSentence : G.plainSentenceNoReason, {
-              person: person.trim(),
+              person: display(person.trim()),
               route: routeWord(route),
               time: formatTime(new Date(at).toISOString()),
               reason: reason.trim(),
             })}
           </p>
           <p className="mt-1 text-xs text-slate-600">
-            {fill(D.summary, { person: person.trim(), route: routeWord(route), time: formatTime(new Date(at).toISOString()) })}
+            {fill(D.summary, { person: display(person.trim()), route: routeWord(route), time: formatTime(new Date(at).toISOString()) })}
           </p>
         </Note>
       )}

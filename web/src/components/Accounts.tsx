@@ -2,6 +2,9 @@ import { ArrowUpRight, Check, ChevronRight } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
 
+// Signing in here or switching from the menu never submits a review.
+const rolePriority = (id: string) => id === 'finance_reviewer' ? 0 : id === 'user_bob' ? 1 : 2;
+
 export function Accounts({ onSelect }: { onSelect: (id: string, workspace: string) => void }) {
   const { t, roleLabel, workspaceFull } = useI18n();
   const { demo, loading, meta } = useAuth();
@@ -17,7 +20,7 @@ export function Accounts({ onSelect }: { onSelect: (id: string, workspace: strin
   return <div className="accounts">
     {demo?.workspaces?.map(ws => <section key={ws.id}>
       <h3>{workspaceFull(ws.id, ws.label)}</h3>
-      {demo?.roles.filter(role => role.workspace === ws.id).sort((a,b) => Number(b.id === 'user_bob') - Number(a.id === 'user_bob')).map(role => {
+      {demo.roles.filter(role => role.workspace === ws.id).sort((a, b) => rolePriority(a.id) - rolePriority(b.id)).map(role => {
         const [name, scope] = roles[role.id] || [role.label, role.id];
         const current = role.id === meta?.approver.approver_id;
         const Icon = current ? Check : meta ? ArrowUpRight : ChevronRight;
