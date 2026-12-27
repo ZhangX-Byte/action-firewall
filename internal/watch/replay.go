@@ -23,7 +23,12 @@ const (
 )
 
 // ReplaySample is one evaluation input for dual-track Watch Replay Diff.
+type ReplayEvent struct {
+	Stage Stage
+	State string
+}
 type ReplaySample struct {
+	Events []ReplayEvent
 	Name   string
 	Policy policy.EvaluationInput
 	// SkipReason marks a historical row that could not be replayed faithfully
@@ -206,7 +211,7 @@ func Replay(ctx context.Context, in ReplayInput) (ReplayReport, error) {
 		}
 		var baseWatchRes Result
 		if in.BaseWatch != nil {
-			baseWatchRes = in.BaseWatch.Evaluate(ctx, toWatchInput(basePolIn, basePolRes))
+			baseWatchRes = replayEvents(ctx, in.BaseWatch, toWatchInput(basePolIn, basePolRes), sample.Events)
 		}
 
 		// Run real candidate pass (policy + candWatch) on fresh cloned input.
@@ -217,7 +222,7 @@ func Replay(ctx context.Context, in ReplayInput) (ReplayReport, error) {
 		}
 		var candWatchRes Result
 		if in.CandWatch != nil {
-			candWatchRes = in.CandWatch.Evaluate(ctx, toWatchInput(candPolIn, candPolRes))
+			candWatchRes = replayEvents(ctx, in.CandWatch, toWatchInput(candPolIn, candPolRes), sample.Events)
 		}
 
 		diffCase := AlertDiffCase{
@@ -271,7 +276,7 @@ func Replay(ctx context.Context, in ReplayInput) (ReplayReport, error) {
 			}
 			sevDiff := bh.Severity != ch.Severity
 			chanDiff := !equalNotifyTargets(bh.Notify, ch.Notify)
-			if sevDiff || chanDiff {
+			if sevDiff || chanDiff || bh.Stage != ch.Stage {
 				mod := ModifiedHit{
 					WatchID:        ch.WatchID,
 					WatchName:      ch.WatchName,
@@ -362,6 +367,28 @@ func computeReportHash(r ReplayReport) (string, error) {
 	return hex.EncodeToString(sum[:]), nil
 }
 
+// Historical samples can carry a bounded sequence of observed states. Use
+// the same first-match semantics as the transaction journal. Uploaded cases
+// without an event history still represent submission only.
+func replayEvents(ctx context.Context, eng *Engine, in EvaluationInput, events []ReplayEvent) Result {
+	if len(events) == 0 {
+		return eng.Evaluate(ctx, in)
+	}
+	var out Result
+	seen := map[string]bool{}
+	for _, ev := range events {
+		in.Stage, in.State = ev.Stage, ev.State
+		r := eng.Evaluate(ctx, in)
+		out.Errors = append(out.Errors, r.Errors...)
+		for _, hit := range r.Hits {
+			if !seen[hit.WatchID] {
+				out.Hits = append(out.Hits, hit)
+				seen[hit.WatchID] = true
+			}
+		}
+	}
+	return out
+}
 func toWatchInput(p policy.EvaluationInput, res policy.Result) EvaluationInput {
 	seen := false
 	if p.IdempotencyKeySeen != nil {
@@ -441,8 +468,9 @@ func summaryChannels(hits []Hit) map[string]bool {
 	channels := make(map[string]bool)
 	for _, h := range hits {
 		for _, target := range h.Notify {
-			prev, seen := channels[target.Channel]
-			channels[target.Channel] = (!seen || prev) && target.IncludeSummary
+			key := string(h.Stage) + "\x00" + target.Channel
+			prev, seen := channels[key]
+			channels[key] = (!seen || prev) && target.IncludeSummary
 		}
 	}
 	return channels

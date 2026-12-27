@@ -50,7 +50,11 @@ func (e *Engine) Evaluate(parent context.Context, in EvaluationInput) (out Resul
 
 	summary := redact.Text(in.Envelope.Action.IntentSummary)
 	tc := in.Envelope.TrustedContext
+	if in.Stage == "" {
+		in.Stage = StageSubmitted
+	}
 	vars := map[string]any{
+		"event.stage": string(in.Stage), "event.state": in.State,
 		"context.tenant_id":    tc.TenantID,
 		"context.actor.id":     tc.Actor.ID,
 		"context.subject.id":   principalID(tc.Subject),
@@ -207,7 +211,7 @@ func (e *Engine) Evaluate(parent context.Context, in EvaluationInput) (out Resul
 				WatchName:     r.Name,
 				WatchVersion:  e.version,
 				Severity:      r.Severity,
-				Stage:         StageSubmitted,
+				Stage:         in.Stage,
 				Mandatory:     r.Mandatory,
 				MatchedFields: matchedFields,
 				Notify:        slices.Clone(r.Notify),

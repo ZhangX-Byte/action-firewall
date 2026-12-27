@@ -95,9 +95,60 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 		if name != "" && d.Tool.Name != name {
 			continue
 		}
+		pol := reg.Policy()
+		b, hasBundle := reg.Bundle()
+		origin := "file"
+		execProto := ""
+		factsProto := ""
+		supportsQuery := false
+		if hasBundle {
+			origin = "bundle"
+			execProto = b.Executor.Protocol
+			supportsQuery = b.Executor.QueryEndpoint != ""
+			if b.Facts != nil {
+				factsProto = b.Facts.Protocol
+			}
+		} else {
+			if reg.Executor != nil {
+				execProto = "http"
+			}
+			if reg.Facts != nil {
+				factsProto = "http"
+			}
+		}
 		watchVer, pubWatches := s.opts.Service.PublicWatchSummaries(a.TenantID, d.Tool.Name)
-		item := map[string]any{"tool": d.Tool.Name, "tool_version": d.Tool.Version, "target_type": d.TargetType, "description": redact.Text(d.Description), "loaded": reg.Policy().Unavailable == nil, "rule_count": 0, "watch_version": watchVer, "watch_count": len(pubWatches)}
-		if reg.Policy().Unavailable == nil {
+		routes := []string{}
+		if pol.Unavailable == nil {
+			for _, rule := range reg.Engine.RuleSummaries() {
+				if rule.Route != "" && !slices.Contains(routes, rule.Route) {
+					routes = append(routes, rule.Route)
+				}
+			}
+			slices.Sort(routes)
+		}
+		item := map[string]any{
+			"tool":            d.Tool.Name,
+			"tool_version":    d.Tool.Version,
+			"target_type":     d.TargetType,
+			"description":     redact.Text(d.Description),
+			"loaded":          pol.Unavailable == nil,
+			"origin":          origin,
+			"policy_source":   policySource(pol.ReleaseID),
+			"rule_count":      0,
+			"approval_routes": routes,
+			"watch_version":   watchVer,
+			"watch_count":     len(pubWatches),
+			"executor_status": map[string]any{"configured": reg.Executor != nil, "protocol": execProto, "supports_query": supportsQuery},
+			"facts_status":    map[string]any{"configured": reg.Facts != nil, "protocol": factsProto},
+		}
+		if reg.LocalGate() {
+			item["origin"] = "local_gate"
+			item["description"], item["revision"] = reg.GateLabel()
+			item["can_edit"] = s.canCreateGate(a)
+			item["can_release"] = s.canReleaseTool(a, d.Tool.Name)
+			item["key_arguments"] = d.Idempotency.KeyArguments
+		}
+		if pol.Unavailable == nil {
 			item["policy_version"] = reg.Engine.Version()
 			item["rule_count"] = reg.Engine.Count()
 		}
@@ -109,16 +160,29 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 		item["facts"] = append([]string{}, d.Facts.Requested...)
 		item["distinct_approvers"] = reg.DistinctApprovers
 		item["public_watches"] = pubWatches
-		if b, ok := reg.Bundle(); ok {
+		item["has_limits"] = len(reg.Engine.Limits()) > 0
+		item["has_inspector"] = reg.Engine.Inspector() != nil
+		item["notify_channels"] = reg.Engine.NotifyChannels()
+		if pol.Seq > 0 {
+			item["policy_seq"] = pol.Seq
+		}
+		if pol.ReleaseID != "" {
+			item["release_id"] = pol.ReleaseID
+		}
+		if hasBundle {
 			item["allow_self_approval"] = b.Approval.AllowSelfApproval
 		}
 		if d.ApprovalTTL > 0 {
 			item["approval_ttl"] = d.ApprovalTTL.String()
 		}
 		rules := []map[string]any{}
-		if reg.Policy().Unavailable == nil {
+		if pol.Unavailable == nil {
 			for _, rule := range reg.Engine.RuleSummaries() {
-				rules = append(rules, map[string]any{"id": rule.ID, "decision": rule.Decision, "reason_code": rule.Reason, "approval_route": rule.Route, "disallow_self_approval": rule.DisallowSelfApproval})
+				entry := map[string]any{"id": rule.ID, "decision": rule.Decision, "reason_code": rule.Reason, "approval_route": rule.Route, "disallow_self_approval": rule.DisallowSelfApproval}
+				if len(rule.Notify) > 0 {
+					entry["notify"] = append([]string(nil), rule.Notify...)
+				}
+				rules = append(rules, entry)
 			}
 		}
 		item["rules"] = rules

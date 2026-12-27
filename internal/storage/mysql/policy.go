@@ -219,6 +219,10 @@ func (s *Store) ListReleases(ctx context.Context, f ports.ReleaseFilter) ([]rele
 		return out, 0, nil
 	}
 	where, args := "TRUE", []any{}
+	if f.TenantID != "" {
+		where += " AND NOT EXISTS (SELECT 1 FROM console_catalog c WHERE c.kind='gate' AND c.item_id=policy_releases.tool_name AND c.tenant_id<>?)"
+		args = append(args, f.TenantID)
+	}
 	for _, c := range [][2]string{{"tool_name", f.ToolName}, {"state", string(f.State)}} {
 		if c[1] != "" {
 			where, args = where+" AND "+c[0]+" = ?", append(args, c[1])

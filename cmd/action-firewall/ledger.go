@@ -26,7 +26,7 @@ type roundAuth struct {
 }
 
 func isDemoWorkspace(id string) bool {
-	return id == demobackend.WorkspaceEngineering || id == demobackend.WorkspaceCommerce
+	return id == demobackend.WorkspaceCompany || id == demobackend.WorkspaceEngineering || id == demobackend.WorkspaceCommerce
 }
 
 func (a roundAuth) Authenticate(ctx context.Context, credential string) (identity.Binding, error) {
@@ -79,7 +79,7 @@ func (d *httpDemoHandler) readBackend(ctx context.Context, path string, out any)
 	return json.NewDecoder(io.LimitReader(res.Body, 128<<10)).Decode(out)
 }
 
-var roundTenant = regexp.MustCompile(`^demo_[0-9a-f]{24}_r[1-9][0-9]*_(eng|com)$`)
+var roundTenant = regexp.MustCompile(`^demo_[0-9a-f]{24}_r[1-9][0-9]*_(eng|com|org)$`)
 
 func (d *httpDemoHandler) resolveTenant(ctx context.Context, workspace string) (string, error) {
 	if !isDemoWorkspace(workspace) {
@@ -95,7 +95,7 @@ func (d *httpDemoHandler) resolveTenant(ctx context.Context, workspace string) (
 		return "", err
 	}
 	tid := round.Tenants[workspace]
-	if !roundTenant.MatchString(tid) {
+	if !roundTenant.MatchString(tid) || d.WorkspaceForTenant(tid) != workspace {
 		return "", errors.New("invalid demo round")
 	}
 	return tid, nil
@@ -108,10 +108,16 @@ func (d *httpDemoHandler) isActiveTenant(ctx context.Context, tenant string) boo
 }
 
 func (d *httpDemoHandler) WorkspaceForTenant(tenantID string) string {
+	if tenantID == demobackend.WorkspaceCompany || strings.HasSuffix(tenantID, "_org") {
+		return demobackend.WorkspaceCompany
+	}
 	if tenantID == demobackend.WorkspaceEngineering || strings.HasSuffix(tenantID, "_eng") {
 		return demobackend.WorkspaceEngineering
 	}
-	return demobackend.WorkspaceCommerce
+	if tenantID == demobackend.WorkspaceCommerce || strings.HasSuffix(tenantID, "_com") {
+		return demobackend.WorkspaceCommerce
+	}
+	return ""
 }
 
 func (d *httpDemoHandler) ledger(ctx context.Context, tenant string) (demobackend.Ledger, error) {

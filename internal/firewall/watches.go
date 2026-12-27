@@ -109,6 +109,8 @@ func watchBinding(tenant, action, channel, target string) string {
 }
 
 type watchMaterializeSeed struct {
+	Stage        string         `json:"stage,omitempty"`
+	Occurrence   string         `json:"occurrence,omitempty"`
 	Version      int            `json:"v"`
 	TenantID     string         `json:"tenant_id"`
 	ActionID     string         `json:"action_id"`
@@ -495,6 +497,8 @@ func (s *Service) materializeWatchSeed(ctx context.Context, seedOutboxID string,
 		}
 		return nil
 	}
+	stage := cmp.Or(seed.Stage, "submitted")
+	occurrence := cmp.Or(seed.Occurrence, stage)
 	now := s.clock()
 	occurredAt := seed.OccurredAt
 	if occurredAt.IsZero() {
@@ -602,7 +606,7 @@ func (s *Service) materializeWatchSeed(ctx context.Context, seedOutboxID string,
 				deadAt:         &dead,
 			}
 		default:
-			eventID := watchChannelEventID(seed.TenantID, seed.ActionID, "submitted", chID)
+			eventID := watchChannelEventID(seed.TenantID, seed.ActionID, occurrence, chID)
 			// Build a completely independent notify.Message value for this channel.
 			summaryForThisChannel := ""
 			if effectiveSummary && seed.Summary != "" {
@@ -633,9 +637,9 @@ func (s *Service) materializeWatchSeed(ctx context.Context, seedOutboxID string,
 				ShadowMode: seed.ShadowMode,
 				OccurredAt: occurredAt,
 				Watch: &notify.WatchNotice{
-					Stage:    "submitted",
+					Stage:    stage,
 					Severity: string(cc.maxSeverity),
-					Executed: false,
+					Executed: stage != "submitted" && seed.State == string(staging.Succeeded),
 					Rules:    rulesCopy,
 				},
 			}
@@ -664,7 +668,7 @@ func (s *Service) materializeWatchSeed(ctx context.Context, seedOutboxID string,
 
 	alerts := make([]ports.ActionAlert, 0, len(seed.Hits))
 	for _, h := range seed.Hits {
-		alertID := watchAlertID(seed.TenantID, seed.ActionID, h.ID, "submitted")
+		alertID := watchAlertID(seed.TenantID, seed.ActionID, h.ID, stage)
 		deliveries := make([]ports.AlertDelivery, 0, len(h.Targets))
 		for _, t := range h.Targets {
 			if t.ChannelIndex < 0 || t.ChannelIndex >= len(seed.Channels) {
@@ -699,7 +703,7 @@ func (s *Service) materializeWatchSeed(ctx context.Context, seedOutboxID string,
 			WatchName:       h.Name,
 			WatchVersion:    seed.WatchVersion,
 			Severity:        h.Severity,
-			Stage:           "submitted",
+			Stage:           stage,
 			MatchedFields:   resolveFields(h.Fields),
 			DecisionAtAlert: seed.Decision,
 			StateAtAlert:    seed.State,
@@ -960,6 +964,11 @@ func (s *Service) ReconcileWatchAlerts(ctx context.Context, tenantID string, lim
 	if err != nil {
 		return 0, err
 	}
+	later, _, err := s.store.SearchAudit(ctx, audit.Query{TenantID: tenantID, EventType: "watch.matched", Limit: min(limit, 1000)})
+	if err != nil {
+		return 0, err
+	}
+	events = append(events, later...)
 	reconciled := 0
 	for _, ev := range events {
 		rawHits, ok := ev.Details["watch_hits"]
@@ -1003,6 +1012,10 @@ func (s *Service) ReconcileWatchAlerts(ctx context.Context, tenantID string, lim
 		// The recovery process cannot grant new destinations or opt an old
 		// request into summary export, even when its own config is broader.
 		seed.ShadowMode, _ = ev.Details["shadow_mode"].(bool)
+		if ev.EventType == "watch.matched" {
+			seed.Stage = string(hits[0].Stage)
+			seed.Occurrence, _ = ev.Details["watch_occurrence"].(string)
+		}
 		seed.Dispatch = watchDispatch{}
 		if raw, ok := ev.Details["watch_dispatch"]; ok {
 			b, err := json.Marshal(raw)
@@ -1273,6 +1286,43 @@ func (s *Service) ReplayTenantWatch(ctx context.Context, req WatchReplayRequest)
 		return SignedWatchReplay{}, err
 	}
 
+	if sampleMeta.source == "history" && (baseWatch.UsesEvents() || candWatch.UsesEvents()) {
+		for i := range samples {
+			sample := &samples[i]
+			if sample.SkipReason != "" {
+				continue
+			}
+			rows, err := s.store.AuditChain(ctx, req.TenantID, sample.Name, 0, 100)
+			if err != nil {
+				return SignedWatchReplay{}, err
+			}
+			if len(rows) == 100 {
+				sample.SkipReason = release.SkipTruncated
+				continue
+			}
+			for _, row := range rows {
+				stage := watchStage(row.EventType)
+				if row.EventType == "action.evaluated" {
+					stage = watchpkg.StageSubmitted
+				}
+				if stage == "" {
+					continue
+				}
+				ev, err := row.Event()
+				if err != nil {
+					sample.SkipReason = release.SkipUnreadable
+					break
+				}
+				point := watchpkg.ReplayEvent{Stage: stage, State: ev.State}
+				if !slices.Contains(sample.Events, point) {
+					sample.Events = append(sample.Events, point)
+				}
+			}
+			if len(sample.Events) == 0 {
+				sample.SkipReason = release.SkipUnreadable
+			}
+		}
+	}
 	rep, err := watchpkg.Replay(ctx, watchpkg.ReplayInput{
 		TenantID:      req.TenantID,
 		BaseSeq:       view.Seq,

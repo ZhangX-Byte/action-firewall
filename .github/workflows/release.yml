@@ -75,22 +75,32 @@ jobs:
           LDFLAGS="-s -w -X main.version=${TAG} -X main.commit=${COMMIT} -X main.buildDate=${BUILD_DATE}"
           mkdir -p dist
 
-          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64; do
+          for target in darwin/arm64 darwin/amd64 linux/amd64 linux/arm64 windows/amd64; do
             OS="${target%/*}"
             ARCH="${target#*/}"
             STAGE="dist/stage_${OS}_${ARCH}"
-            ARCHIVE="action-firewall_${TAG}_${OS}_${ARCH}.tar.gz"
+            if [ "${OS}" = windows ]; then
+              EXTENSION=".exe"
+              ARCHIVE="action-firewall_${TAG}_${OS}_${ARCH}.zip"
+            else
+              EXTENSION=""
+              ARCHIVE="action-firewall_${TAG}_${OS}_${ARCH}.tar.gz"
+            fi
             mkdir -p "${STAGE}"
 
             GOOS="${OS}" GOARCH="${ARCH}" go build -trimpath -ldflags="${LDFLAGS}" \
-              -o "${STAGE}/action-firewall" ./cmd/action-firewall
+              -o "${STAGE}/action-firewall${EXTENSION}" ./cmd/action-firewall
             cp LICENSE README.md "${STAGE}/"
 
-            tar -czf "dist/${ARCHIVE}" -C "${STAGE}" action-firewall LICENSE README.md
+            if [ "${OS}" = windows ]; then
+              (cd "${STAGE}" && zip -q "../${ARCHIVE}" action-firewall.exe LICENSE README.md)
+            else
+              tar -czf "dist/${ARCHIVE}" -C "${STAGE}" action-firewall LICENSE README.md
+            fi
             rm -rf "${STAGE}"
           done
 
-          (cd dist && sha256sum action-firewall_*.tar.gz > checksums.txt)
+          (cd dist && sha256sum action-firewall_* > checksums.txt)
           cat dist/checksums.txt
 
       - name: Publish GitHub Release
@@ -101,4 +111,5 @@ jobs:
           generate_release_notes: false
           files: |
             dist/action-firewall_*.tar.gz
+            dist/action-firewall_*.zip
             dist/checksums.txt

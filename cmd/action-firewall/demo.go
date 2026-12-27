@@ -341,6 +341,7 @@ func assembleDemo(backendURL, factToken, credHex string, auditMgr demoAudit, opt
 		selfHandle: func() http.Handler { return apiServer.Handler() },
 		onReset: func() error {
 			memStore.Reset()
+			svc.ResetGates()
 			svc.ResetEvalStats("")
 			if auditMgr == nil {
 				return nil

@@ -103,6 +103,43 @@ jobs:
           sh -n scripts/uninstall.sh
           bash -n scripts/ops-check.sh
 
+  windows-build:
+    name: Windows PowerShell installer and binary
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          foreach ($path in @('scripts/install.ps1', 'scripts/uninstall.ps1')) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile(
+              (Resolve-Path $path), [ref]$tokens, [ref]$errors
+            ) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error $_.Message }
+              exit 1
+            }
+          }
+
+      - name: Build and run Windows binary
+        shell: pwsh
+        env:
+          CGO_ENABLED: '0'
+        run: |
+          $binary = Join-Path $env:RUNNER_TEMP 'action-firewall.exe'
+          go build -trimpath -buildvcs=false -o $binary ./cmd/action-firewall
+          & $binary version
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   docker-build:
     name: Docker Build
     runs-on: ubuntu-latest

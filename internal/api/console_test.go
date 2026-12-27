@@ -43,8 +43,13 @@ func TestActionDirectory(t *testing.T) {
 	for _, path := range []string{"/api/v1/actions", "/api/v1/actions/update_limit", "/api/v1/intents/counts"} {
 		r.as("absent", "GET", path, "", 401, "")
 	}
-	r.as("bob", "GET", "/api/v1/actions", "", 200, `"tool":"update_limit"`)
+	r.as("bob", "GET", "/api/v1/actions", "", 200, `"origin":"file"`)
 	body := r.as("bob", "GET", "/api/v1/actions/update_limit", "", 200, `"properties"`)
+	for _, want := range []string{`"origin":"file"`, `"policy_source":"file"`, `"approval_routes":["finance","security"]`, `"executor_status"`, `"facts_status"`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("missing %s in %s", want, body)
+		}
+	}
 	for _, field := range []string{"endpoint", "token", "policy_path", "yaml", "dsn", "condition", "credential"} {
 		if strings.Contains(strings.ToLower(body), field) {
 			t.Errorf("unexpected %s", field)
@@ -61,6 +66,9 @@ func TestActionCatalogVisibility(t *testing.T) {
 		if owned.Code != 200 || !strings.Contains(owned.Body.String(), "change_order") {
 			t.Fatalf("missing bundle: %d", owned.Code)
 		}
+		if !strings.Contains(owned.Body.String(), `"origin":"bundle"`) {
+			t.Errorf("expected origin=bundle in %s", owned.Body.String())
+		}
 		for _, s := range []string{"secret", "SECRET_FACT_TOKEN", "https://", "alice", "policy_path", "yaml", "condition"} {
 			if strings.Contains(owned.Body.String(), s) {
 				t.Errorf("unexpected %s in catalog", s)
@@ -70,7 +78,7 @@ func TestActionCatalogVisibility(t *testing.T) {
 		if strings.Contains(other.Body.String(), "change_order") || url != path && other.Code != 404 {
 			t.Errorf("other tenant: %d %s", other.Code, other.Body.String())
 		}
-		if rec := r.do("POST", url, errReviewer, "{}"); rec.Code != 405 && rec.Code != 404 {
+		if rec := r.do("POST", url, errReviewer, "{}"); (url == path && rec.Code != 403) || (url != path && rec.Code != 405 && rec.Code != 404) {
 			t.Errorf("unexpected write route %d", rec.Code)
 		}
 	}

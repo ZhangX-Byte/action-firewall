@@ -95,8 +95,8 @@ func TestA14AllEntryPointsTriggerPersistedWatchAlerts(t *testing.T) {
 		srv := httptest.NewServer(rt.handler)
 		defer srv.Close()
 
-		// Acquire Bob's demo session token for querying /api/v1/alerts in tenant_engineering.
-		sessReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/demo/session", strings.NewReader(`{"tenant_id":"tenant_engineering","role":"user_bob"}`))
+		// Acquire Bob's demo session token for querying /api/v1/alerts in the company.
+		sessReq, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/demo/session", strings.NewReader(`{"tenant_id":"tenant_company","role":"user_bob"}`))
 		sessReq.Header.Set("Content-Type", "application/json")
 		sessRes, err := http.DefaultClient.Do(sessReq)
 		if err != nil || sessRes.StatusCode != http.StatusOK {
@@ -118,7 +118,7 @@ func TestA14AllEntryPointsTriggerPersistedWatchAlerts(t *testing.T) {
 			"arguments":{"sql":"UPDATE orders SET status = 'archived' WHERE id = 101"},
 			"intent_summary":"A14 REST v1 batch archive test"
 		}`))
-		v1Req.Header.Set("Authorization", "Bearer "+demoTokEngCallerAlice)
+		v1Req.Header.Set("Authorization", "Bearer "+companyToken(demoTokEngCallerAlice))
 		v1Req.Header.Set("Content-Type", "application/json")
 		v1Res, err := http.DefaultClient.Do(v1Req)
 		if err != nil || v1Res.StatusCode != http.StatusOK {
@@ -140,7 +140,7 @@ func TestA14AllEntryPointsTriggerPersistedWatchAlerts(t *testing.T) {
 			"arguments":{"sql":"UPDATE orders SET status = 'archived' WHERE id = 102"},
 			"intent_summary":"A14 REST v2 batch archive test"
 		}`))
-		v2Req.Header.Set("Authorization", "Bearer "+demoTokEngCallerAlice)
+		v2Req.Header.Set("Authorization", "Bearer "+companyToken(demoTokEngCallerAlice))
 		v2Req.Header.Set("Content-Type", "application/json")
 		v2Res, err := http.DefaultClient.Do(v2Req)
 		if err != nil || v2Res.StatusCode >= 300 {
@@ -156,7 +156,7 @@ func TestA14AllEntryPointsTriggerPersistedWatchAlerts(t *testing.T) {
 		waitForPersistedAlert(t, srv.URL, sessDoc.Token, v2ID, "")
 
 		// 3. MCP Streamable HTTP (initialize -> tools/list -> tools/call -> persisted alert)
-		httpClient := &http.Client{Transport: bearerRT{base: http.DefaultTransport, token: demoTokEngCallerAlice}}
+		httpClient := &http.Client{Transport: bearerRT{base: http.DefaultTransport, token: companyToken(demoTokEngCallerAlice)}}
 		mcpHTTPSess, err := mcp.NewClient(&mcp.Implementation{Name: "a14-http", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{
 			Endpoint:             srv.URL + "/mcp",
 			HTTPClient:           httpClient,

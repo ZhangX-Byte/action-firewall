@@ -149,6 +149,7 @@ type Config struct {
 }
 
 type Service struct {
+	catalogMu          sync.Mutex
 	store              Store
 	audit              audit.Sink
 	idempotency        *keys.Ring

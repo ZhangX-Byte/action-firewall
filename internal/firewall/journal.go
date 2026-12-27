@@ -33,6 +33,7 @@ type journal struct {
 
 // effect is what follows from one change of an action.
 type effect struct {
+	recheck     *recheck
 	after       staging.Intent
 	events      []audit.Event
 	messages    []message
@@ -57,22 +58,40 @@ func (j *journal) effects(build func(after staging.Intent) effect) ports.Effects
 			fx = build(after)
 		}
 		fx.after = after
-		for i := range fx.events {
-			fx.events[i].EventID = newEventID() // the copy gets the same id
+		base, err := j.pack(fx)
+		if err != nil {
+			return base, err
 		}
-		out := ports.Effects{Audit: fx.events, Attempt: fx.attempt}
-		if j.s.queued {
-			for _, m := range fx.messages {
-				payload, err := json.Marshal(m.payload())
-				if err != nil {
-					return ports.Effects{}, err
+		if finish := j.followWatches(fx); finish != nil {
+			base.WithWatchHistory = func(seen map[string]bool) (ports.Effects, error) {
+				next, ok := finish(seen)
+				if !ok {
+					return base, nil
 				}
-				out.Outbox = append(out.Outbox, ports.OutboxMessage{ID: m.id, Kind: m.kind, Payload: payload})
+				return j.pack(next)
 			}
 		}
-		j.rows[rowKey(after)] = fx
-		return out, nil
+		return base, nil
 	}
+}
+
+func (j *journal) pack(fx effect) (ports.Effects, error) {
+	after := fx.after
+	for i := range fx.events {
+		fx.events[i].EventID = newEventID() // the copy gets the same id
+	}
+	out := ports.Effects{Audit: fx.events, Attempt: fx.attempt}
+	if j.s.queued {
+		for _, m := range fx.messages {
+			payload, err := json.Marshal(m.payload())
+			if err != nil {
+				return ports.Effects{}, err
+			}
+			out.Outbox = append(out.Outbox, ports.OutboxMessage{ID: m.id, Kind: m.kind, Payload: payload})
+		}
+	}
+	j.rows[rowKey(after)] = fx
+	return out, nil
 }
 
 func (s *Service) expired(after staging.Intent, now time.Time) effect {

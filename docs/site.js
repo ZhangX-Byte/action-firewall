@@ -77,47 +77,46 @@ document.addEventListener('keydown', (e) => {
 const navLinks = $$('#menu a');
 const navSections = navLinks.map(a => $(a.getAttribute('href'))).filter(Boolean);
 function updateScrollSpy() {
-  const active = navSections.filter(s => s.getBoundingClientRect().top <= 130).pop();
-  const atEnd = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
-  const targetId = atEnd ? 'quickstart' : active?.id;
+  const active = navSections.find(section => {
+    const { top, bottom } = section.getBoundingClientRect();
+    return top <= 130 && bottom > 130;
+  });
+  const targetId = active?.id;
   for (const link of navLinks) {
     if (link.getAttribute('href') === '#' + targetId) link.setAttribute('aria-current', 'location');
     else link.removeAttribute('aria-current');
   }
 }
 document.addEventListener('scroll', updateScrollSpy, { passive: true });
+window.addEventListener('resize', updateScrollSpy);
 updateScrollSpy();
 
 /* Playground Tab Switching */
-const pgTabs = $$('[data-pg-tab]');
-function selectPgTab(tabName) {
-  for (const btn of pgTabs) {
-    const active = btn.dataset.pgTab === tabName;
-    btn.setAttribute('aria-selected', String(active));
-    const panel = $('#pg-' + btn.dataset.pgTab);
-    if (panel) panel.hidden = !active;
-  }
-  updateConsoleLink();
-}
-for (const btn of pgTabs) {
-  btn.addEventListener('click', () => selectPgTab(btn.dataset.pgTab));
-}
+const activatePreview = setupTabs($('.tab-bar'), tab => {
+  for (const panel of $$('.pg-inputs')) panel.hidden = panel.id !== tab.getAttribute('aria-controls');
+  setRuleDetails(false);
+  renderPreview();
+});
 
-/* Hero Architecture Outcome Jump Links */
+/* Architecture outcome links */
 for (const jump of $$('[data-jump-tab]')) {
   jump.addEventListener('click', () => {
-    selectPgTab(jump.dataset.jumpTab);
+    activatePreview($('#tab-pg-' + jump.dataset.jumpTab));
     if (jump.dataset.jumpSql) {
       activeSqlCase = jump.dataset.jumpSql;
+      $('#sql-more').open = false;
       renderSql();
+      if (jump.hasAttribute('data-show-sql')) setRuleDetails(true);
     }
-    if (jump.dataset.jumpTab === 'ci') $('#ci-reset').click();
+    if (jump.dataset.jumpTab === 'ci') setCiExample(jump.dataset.jumpCi);
     if (jump.dataset.jumpTab === 'refund') {
+      const example = jump.hasAttribute('data-jump-case')
+        ? refundExamples[refundFlow.getAttribute('aria-labelledby')] : null;
+      refundDispute.checked = !!example && dispute.checked;
+      refundFreq.checked = jump.hasAttribute('data-jump-burst');
+      refundOwner.checked = example?.own ?? true;
+      refundAmount.value = example?.amount ?? jump.dataset.jumpAmount ?? 499;
       selectFinMode('refund');
-      $('#refund-freq').checked = true;
-      $('#refund-owner').checked = true;
-      $('#refund-amount').value = 499;
-      renderFinance();
     }
   });
 }
@@ -138,61 +137,132 @@ function verdictAt(points, value) {
   return points.findLast(point => point.from <= value);
 }
 
-function showVerdict(panel, { tone, reason, rules }) {
-  $('#' + panel + '-result').dataset.tone = tone;
-  $('#' + panel + '-verdict-badge').textContent = tone.toUpperCase();
-  $('#' + panel + '-reason-code').textContent = reason;
-  $('#' + panel + '-rules').textContent = rules.join('\n');
+// Highlight the part of the preview that changed. A new Watch match does
+// not replay the policy decision, even if it uses the same delivery channel.
+function highlight(element) {
+  if (!element.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  for (const running of element.getAnimations()) {
+    if (running.id === 'preview-change') running.cancel();
+  }
+  element.animate([
+    { backgroundColor: '#eaf1ff', color: '#1d4ed8' },
+    { backgroundColor: 'transparent' },
+  ], { duration: 650, easing: 'ease-out', id: 'preview-change' });
 }
 
-// Links recommend a fixed demo scenario. No user-entered arguments or
-// credentials cross the page boundary, and opening the link runs no action.
-function updateConsoleLink() {
+const details = $('#rule-details');
+const detailsButton = $('#show-rules');
+
+function setRuleDetails(open) {
+  details.hidden = !open;
+  detailsButton.setAttribute('aria-expanded', String(open));
+}
+detailsButton.addEventListener('click', () => setRuleDetails(details.hidden));
+
+function renderPreview() {
+  if (!$('#pg-sql').hidden) renderSql();
+  else if (!$('#pg-ci').hidden) renderCi();
+  else renderFinance();
+}
+
+function updateSummary(element, value) {
+  if (element.textContent === value) return;
+  if (element.textContent) highlight(element);
+  element.textContent = value;
+}
+
+// The visible result and the expanded diagnostic fields use the same Go verdict.
+function showVerdict(panel, result, explanation, withKeyword = false) {
+  const { tone, reason, rules, primary, routes = [], notify = [] } = result;
+  const copy = I18N[currentLang];
+  const pg = copy.pg;
+  const sql = panel === 'sql';
+  const ci = panel === 'ci';
+  const list = new Intl.ListFormat(currentLang);
+  const reviewers = list.format(routes.map(id => pg.routeNames[id] || id));
+  const self = ci && tone === 'approve' && ciSelf.checked;
+  const decision = $('#preview-decision');
+  decision.dataset.tone = tone;
+  updateSummary(decision, reviewers ? pg.review.replace('{who}', reviewers) : pg.outcomes[tone]);
+  updateSummary($('#preview-reason'), explanation);
+  $('#self-review').hidden = !self;
+
+  // Keep the policy notice and each Watch match distinct in the details,
+  // even when they share a channel. A record-only hit sends no message.
+  const hits = (withKeyword ? result.withKeyword : result.watches) || [];
+  const channels = new Set([...notify, ...hits.flatMap(hit => hit.channels || [])]);
+  const teams = [...channels].map(id => pg.teams[id] || '#' + id);
+  const notice = teams.length ? pg.notifyTeams.replace('{teams}', list.format(teams))
+    : hits.length ? pg.recordOnly : pg.noNotification;
+  const alerts = hits.filter(hit => hit.channels?.length).map(hit => pg.watchNames[hit.id]);
+  updateSummary($('#preview-notice'), [notice, ...alerts].join(' · '));
+
+  $('span', detailsButton).textContent = sql ? pg.sqlDetails : pg.details;
+  $('[data-code-group="sql"]').hidden = !sql;
+  const fields = $('#rule-fields');
+  fields.replaceChildren();
+  function field(label, value) {
+    if (!value) return;
+    const dt = document.createElement('dt');
+    const dd = document.createElement('dd');
+    dt.textContent = label;
+    dd.textContent = value;
+    fields.append(dt, dd);
+  }
+  const tool = sql ? 'execute_sql' : ci ? 'merge_pull_request'
+    : activeFinMode === 'settlement' ? 'settle_payee_balance' : 'refund_order';
+  field(pg.tool, tool + '@1');
+  field(pg.decision, tone.toUpperCase() + ' · ' + reason);
+  field(pg.labelRules, primary);
+  field(pg.otherRules, rules.filter(id => id !== primary).join('\n'));
+  if (sql) {
+    field(pg.labelLexer, previews.sql[activeSqlCase].lexer);
+    field(pg.labelFacts, previews.sql[activeSqlCase].facts);
+  } else if (ci) {
+    field(pg.labelExit, pg.ciExitLabel[result.exitCode]);
+    if (self) field(pg.ciSelfBlockTitle, pg.ciSelfBlockBody);
+  } else {
+    field(pg.labelPriority, 'deny > quarantine > approve > allow');
+  }
+  field(pg.reviewers, reviewers);
+  field(pg.policyNotice, notify.map(id => '#' + id).join(' · '));
+  for (const hit of hits) {
+    const recipients = hit.channels?.map(id => '#' + id).join(' · ') || pg.recordOnly;
+    field(pg.watchNames[hit.id], hit.id + ' → ' + recipients);
+  }
+  if (!hits.length && !notify.length) field(copy.notice.preview, pg.noNotification);
+  updateConsoleLink(panel, tone);
+}
+
+// The console uses preset requests. Opening a link never submits the preview.
+function updateConsoleLink(panel, tone) {
+  const pg = I18N[currentLang].pg;
   let scenario;
-  if (!$('#pg-sql').hidden) scenario = sqlScenarios[activeSqlCase];
-  else if (!$('#pg-ci').hidden) scenario = 'ci_merge_pr_412';
-  else {
-    const tone = $('#refund-result').dataset.tone;
+  if (panel === 'sql') scenario = sqlScenarios[activeSqlCase];
+  else if (panel === 'ci') {
+    if (tone === 'approve') scenario = 'ci_merge_pr_412';
+  } else {
     scenario = activeFinMode === 'settlement'
       ? (tone === 'deny' ? 'settlement_overdraw_deny' : 'settlement_partial_allow')
       : { allow: 'allow_refund', deny: 'prompt_injection_deny', approve: 'pending_approval', quarantine: 'frequency_quarantine' }[tone];
   }
-  for (const link of $$('[data-console-link]')) link.href = './demo/#/inbox?scenario=' + scenario;
+  const link = $('[data-console-link]');
+  link.href = scenario ? './demo/#/inbox?scenario=' + scenario : './demo/#/policies?tool=merge_pull_request';
+  $('span', link).textContent = !scenario ? pg.openCiPolicy
+    : scenario === 'ci_merge_pr_412' ? pg.ciExample : pg.footerCta;
 }
 
 function renderSql() {
   const c = previews.sql[activeSqlCase];
-  const pg = I18N[currentLang].pg;
   for (const btn of $$('[data-sql-case]')) {
     btn.setAttribute('aria-pressed', String(btn.dataset.sqlCase === activeSqlCase));
   }
+  const advanced = $('#sql-more [aria-pressed="true"]');
+  $('#sql-selection').textContent = advanced?.textContent || '';
   $('#sql-target-badge').textContent = c.target;
   $('#sql-preview').textContent = c.sql;
   resetCopyLabel($('[data-copy-group="sql"]'));
-  showVerdict('sql', c.result);
-  $('#sql-explain').textContent = pg.sqlExplain[activeSqlCase];
-  $('#sql-lexer').textContent = c.lexer;
-  $('#sql-facts').textContent = c.facts;
-  updateConsoleLink();
-
-  const extra = $('#sql-extra');
-  extra.textContent = '';
-  if (c.result.tone === 'allow') {
-    const box = document.createElement('div');
-    box.className = 'preview-box';
-    box.innerHTML = `<div class="preview-head"><span></span><span class="preview-meta"></span></div><p></p>`;
-    box.querySelector('.preview-head span:first-child').textContent = pg.sqlExtra.notifyTitle;
-    box.querySelector('.preview-meta').textContent = pg.sqlExtra.notifyChannel;
-    box.querySelector('p').textContent = pg.sqlExtra.notifyBody;
-    extra.appendChild(box);
-  } else if (c.result.tone === 'approve') {
-    const box = document.createElement('div');
-    box.className = 'preview-box alert-approve';
-    box.innerHTML = `<div class="preview-head"><span></span></div><p></p>`;
-    box.querySelector('.preview-head span').textContent = pg.sqlExtra.prodTitle;
-    box.querySelector('p').textContent = pg.sqlExtra.prodBody;
-    extra.appendChild(box);
-  }
+  showVerdict('sql', c.result, I18N[currentLang].pg.sqlExplain[activeSqlCase]);
 }
 
 for (const btn of $$('[data-sql-case]')) {
@@ -209,6 +279,7 @@ const ciSensitive = $('#ci-sensitive');
 const ciPassed = $('#ci-passed');
 const ciBurst = $('#ci-burst');
 const ciSelf = $('#ci-self');
+const ciHotfix = $('#ci-hotfix');
 
 function renderCi() {
   const pg = I18N[currentLang].pg;
@@ -219,49 +290,39 @@ function renderCi() {
   const key = Number(ciAi.checked) | Number(ciSensitive.checked) << 1 |
     Number(ciPassed.checked) << 2 | Number(ciBurst.checked) << 3;
   const result = verdictAt(previews.ci[key], lines);
-  const { tone, exitCode } = result;
-  showVerdict('ci', result);
-  $('#ci-exit-pill').textContent = `--ci-exit-code: ${exitCode}`;
-  $('#ci-exit-text').textContent = pg.ciExitLabel[exitCode];
-  $('#ci-explain').textContent = pg.ciExplain[tone];
-  updateConsoleLink();
-
-  const extra = $('#ci-extra');
-  extra.textContent = '';
-  if (tone === 'approve' && ciSelf.checked) {
-    const box = document.createElement('div');
-    box.className = 'preview-box alert-deny';
-    box.innerHTML = `<div class="preview-head"><span></span></div><p></p>`;
-    box.querySelector('.preview-head span').textContent = pg.ciSelfBlockTitle;
-    box.querySelector('p').textContent = pg.ciSelfBlockBody;
-    extra.appendChild(box);
-  } else if (tone === 'allow') {
-    const box = document.createElement('div');
-    box.className = 'preview-box';
-    box.innerHTML = `<div class="preview-head"><span></span></div><p></p>`;
-    box.querySelector('.preview-head span').textContent = pg.ciNotifyTitle;
-    box.querySelector('p').textContent = pg.ciNotifyBody;
-    extra.appendChild(box);
+  const { tone } = result;
+  ciSelf.closest('label').hidden = tone !== 'approve';
+  let explanation = pg.ciExplain[tone];
+  if (tone === 'approve') {
+    if (result.routes.length > 1) explanation = pg.ciBoth;
+    else if (result.primary === 'approve-sensitive-path') explanation = pg.ciSensitiveReview;
+    else if (result.primary === 'approve-large-ai-change') explanation = pg.ciLargeReview;
   }
+  showVerdict('ci', result, explanation, ciHotfix.checked);
 }
 
-for (const el of [ciLines, ciAi, ciSensitive, ciPassed, ciBurst, ciSelf]) {
+for (const el of [ciLines, ciAi, ciSensitive, ciPassed, ciBurst, ciSelf, ciHotfix]) {
   el.addEventListener('input', renderCi);
 }
-$('#ci-reset').addEventListener('click', () => {
-  ciLines.value = 420;
-  ciAi.checked = true;
-  ciSensitive.checked = true;
+function setCiExample(example) {
+  const hotfix = example === 'hotfix';
+  ciLines.value = hotfix ? 80 : 420;
+  ciAi.checked = !hotfix;
+  ciSensitive.checked = false;
   ciPassed.checked = true;
   ciBurst.checked = false;
-  ciSelf.checked = true;
+  ciSelf.checked = false;
+  ciHotfix.checked = hotfix;
+  $('#ci-more').open = false;
   renderCi();
-});
+}
+$('#ci-reset').addEventListener('click', () => setCiExample());
 
 /* Playground Tab 3: Refund & Partial Settlement */
 const refundAmount = $('#refund-amount');
 const refundOwner = $('#refund-owner');
 const refundFreq = $('#refund-freq');
+const refundDispute = $('#refund-dispute');
 const settleNew = $('#settle-new');
 const lowerBalance = $('#settle-lower-balance');
 
@@ -277,16 +338,15 @@ function selectFinMode(mode) {
 
 function renderFinance() {
   const pg = I18N[currentLang].pg;
+  $('#finance-source').textContent = activeFinMode === 'refund' ? pg.support : pg.ledger;
+  $('#finance-icon').setAttribute('href', activeFinMode === 'refund' ? '#agent' : '#receipt');
   if (activeFinMode === 'refund') {
     const val = refundAmount.valueAsNumber;
     refundAmount.style.setProperty('--progress', ((val - 1) / 899) * 100 + '%');
     $('#refund-value').value = '¥' + val;
     const key = Number(refundOwner.checked) | Number(refundFreq.checked) << 1;
     const result = verdictAt(previews.refund[key], val);
-    $('#fin-tool-tag').textContent = 'refund_order@1';
-    showVerdict('refund', result);
-    $('#refund-explain').textContent = pg.refundExplain[result.tone];
-    updateConsoleLink();
+    showVerdict('refund', result, pg.refundExplain[result.tone], refundDispute.checked);
     return;
   }
 
@@ -299,22 +359,20 @@ function renderFinance() {
   $('#settle-legacy-val').textContent = `¥${legacyAmt} / ¥${payee.legacyMinor / 100} ${pg.availSuffix}`;
 
   const result = verdictAt(payee.results, newAmt);
-  $('#fin-tool-tag').textContent = 'settle_payee_balance@1';
-  showVerdict('refund', result);
-  $('#refund-explain').textContent = pg.settleExplain[result.tone];
-  updateConsoleLink();
+  showVerdict('refund', result, pg.settleExplain[result.tone]);
 }
 
 for (const btn of $$('[data-fin-mode]')) {
   btn.addEventListener('click', () => selectFinMode(btn.dataset.finMode));
 }
-for (const el of [refundAmount, refundOwner, refundFreq, settleNew, lowerBalance]) {
+for (const el of [refundAmount, refundOwner, refundFreq, refundDispute, settleNew, lowerBalance]) {
   el.addEventListener('input', renderFinance);
 }
 $('#refund-reset').addEventListener('click', () => {
   refundAmount.value = 499;
   refundOwner.checked = true;
   refundFreq.checked = false;
+  refundDispute.checked = false;
   settleNew.value = settleNew.defaultValue;
   lowerBalance.checked = false;
   renderFinance();
@@ -322,7 +380,10 @@ $('#refund-reset').addEventListener('click', () => {
 
 /* SQL preview, integration examples and quickstart */
 const copyTimers = new Map();
+const copyRequests = new WeakMap();
 function resetCopyLabel(btn) {
+  clearTimeout(copyTimers.get(btn));
+  copyRequests.delete(btn);
   const label = $('span', btn);
   const useEl = $('use', btn);
   if (label) label.textContent = I18N[currentLang].copy.idle;
@@ -331,33 +392,30 @@ function resetCopyLabel(btn) {
 
 for (const card of $$('[data-code-group]')) {
   const groupName = card.dataset.codeGroup;
-  const tabs = $$('[data-tab]', card);
+  const tabBar = $('.code-modes', card);
   const copyBtn = $(`[data-copy-group="${groupName}"]`, card);
 
-  for (const tab of tabs) {
-    tab.addEventListener('click', () => {
-      for (const t of tabs) {
-        const active = t === tab;
-        t.setAttribute('aria-selected', String(active));
-        const panel = $('#' + t.dataset.tab, card);
-        if (panel) panel.hidden = !active;
-      }
-      if (copyBtn) resetCopyLabel(copyBtn);
-    });
-  }
+  if (tabBar) setupTabs(tabBar, tab => {
+    for (const panel of $$('.code-tab-panel', card)) panel.hidden = panel.id !== tab.getAttribute('aria-controls');
+    if (copyBtn) resetCopyLabel(copyBtn);
+  });
 
   if (copyBtn) {
     copyBtn.addEventListener('click', async () => {
       const code = $(':scope > pre code, .code-tab-panel:not([hidden]) pre code', card);
       if (!code) return;
-      clearTimeout(copyTimers.get(copyBtn));
+      resetCopyLabel(copyBtn);
+      const request = Symbol();
+      copyRequests.set(copyBtn, request);
       const c = I18N[currentLang].copy;
       try {
         await navigator.clipboard.writeText(code.textContent);
+        if (copyRequests.get(copyBtn) !== request) return;
         $('use', copyBtn).setAttribute('href', '#allow');
         $('span', copyBtn).textContent = c.done;
         $('#copy-status').textContent = c.status;
       } catch {
+        if (copyRequests.get(copyBtn) !== request) return;
         const range = document.createRange();
         range.selectNodeContents(code);
         window.getSelection().removeAllRanges();
@@ -369,40 +427,24 @@ for (const card of $$('[data-code-group]')) {
   }
 }
 
-/* The hero is a second view of the compiled SQL examples, never a live call. */
+// Expand linked instructions before the browser scrolls to them, even on a
+// second visit to the same fragment after the reader closed the disclosure.
+function revealReference(hash) {
+  const target = document.getElementById(hash.slice(1));
+  if (target?.matches('.reference-list > details')) target.open = true;
+}
+document.addEventListener('click', event => {
+  const link = event.target.closest('a[href^="#"]');
+  if (link && !event.defaultPrevented && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey) {
+    revealReference(link.hash);
+  }
+});
+window.addEventListener('hashchange', () => revealReference(location.hash));
+revealReference(location.hash);
+
 function choose(buttons, active) {
   for (const button of buttons) button.setAttribute('aria-pressed', String(button === active));
 }
-
-const examples = $$('[data-example]');
-function renderTrace(button) {
-  choose(examples, button);
-  const { example } = button.dataset;
-  const { target, sql, result, facts } = previews.sql[example];
-  const labels = I18N[currentLang].trace;
-  const rows = facts.match(/estimated_rows=(\d+)/)?.[1];
-  const index = examples.indexOf(button);
-  $$('.trace .rails path').forEach((line, i) => line.classList.toggle('active', i === index));
-  $('#trace-target').textContent = target;
-  const query = $('#trace-sql');
-  query.replaceChildren();
-  for (const part of sql.replace(' WHERE ', '\nWHERE ').split(/\b(UPDATE|SET|SELECT|FROM|WHERE)\b/g)) {
-    if (/^[A-Z]+$/.test(part)) {
-      const word = document.createElement('b');
-      word.textContent = part;
-      query.append(word);
-    } else query.append(part);
-  }
-  // These examples use the team SQL blueprint's decision-prefixed rule IDs.
-  // Full simultaneous matches remain visible in the detailed policy preview.
-  $('#trace-match').textContent = result.rules.find(id => id.startsWith(result.tone + '-')) || result.reason;
-  $('#trace-rows').textContent = rows ? labels.rows.replace('{n}', rows) : '';
-  $('#trace-decision').textContent = result.tone.toUpperCase();
-  $('#trace-link').dataset.tone = result.tone;
-  $('#trace-link').dataset.jumpSql = example;
-  $('#trace-summary').textContent = labels[result.tone];
-}
-for (const button of examples) button.addEventListener('click', () => renderTrace(button));
 
 /* Public templates only. Caller credentials never pass through the website. */
 const clients = {
@@ -414,17 +456,17 @@ const clients = {
   opencode: { file: 'opencode.json', guide: 'https://opencode.ai/docs/mcp-servers/' },
 };
 
-function mcpConfig(client, url) {
+function mcpConfig(client, url, variable) {
   if (client === 'codex') {
-    return '[mcp_servers.action_firewall]\nurl = "' + url + '"\nbearer_token_env_var = "AF_CALLER_TOKEN"';
+    return '[mcp_servers.action_firewall]\nurl = "' + url + '"\nbearer_token_env_var = "' + variable + '"';
   }
   const bearer = token => ({ Authorization: 'Bearer ' + token });
   const servers = {
-    claudecode: { type: 'http', url, headers: bearer('${AF_CALLER_TOKEN}') },
-    cursor: { url, headers: bearer('${env:AF_CALLER_TOKEN}') },
-    antigravity: { serverUrl: url, headers: bearer('<CALLER_TOKEN>') },
+    claudecode: { type: 'http', url, headers: bearer('${' + variable + '}') },
+    cursor: { url, headers: bearer('${env:' + variable + '}') },
+    antigravity: { serverUrl: url, headers: bearer('<' + variable + '>') },
     workbuddy: { type: 'streamableHttp', url, headers: bearer('${USER_ACCESS_TOKEN}') },
-    opencode: { type: 'remote', url, oauth: false, headers: bearer('{env:AF_CALLER_TOKEN}') },
+    opencode: { type: 'remote', url, oauth: false, headers: bearer('{env:' + variable + '}') },
   };
   const root = client === 'opencode' ? 'mcp' : 'mcpServers';
   return JSON.stringify({ [root]: { action_firewall: servers[client] } }, null, 2);
@@ -438,21 +480,27 @@ let transport = 'stdio';
 function renderClient(button) {
   const key = button.dataset.client;
   const client = clients[key];
+  const local = connectionMode === 'local';
+  const needsHttps = local && !!client.httpsOnly;
+  if (needsHttps) transport = 'stdio';
   const stdio = transport === 'stdio';
-  const local = connectionMode === 'local' && (stdio || !client.httpsOnly);
   const copy = I18N[currentLang].connect;
   choose(clientButtons, button);
   choose(modes, modes.find(b => b.dataset.mode === (local ? 'local' : 'team')));
   choose(transports, transports.find(b => b.dataset.transport === transport));
-  $('[data-mode="local"]').disabled = !stdio && !!client.httpsOnly;
+  $('[data-transport="http"]').disabled = needsHttps;
+  $('#transport-hint').hidden = !needsHttps;
   $('#local-setup').hidden = !local;
   $('#team-setup').hidden = local;
   $('#start-label').textContent = local ? copy.start : copy.credentials;
   $('#http-caller').hidden = stdio;
   $('#shell-setup').hidden = stdio ? local : key === 'workbuddy' || key === 'antigravity';
-  $('#credential-note').textContent = stdio ? (local ? copy.demoIdentity : copy.env) :
+  const variable = local ? 'AF_DEMO_CALLER_TOKEN' : 'AF_CALLER_TOKEN';
+  $('#token-command').textContent = `read -rs ${variable} && export ${variable}`;
+  const instructions = stdio ? (local ? copy.demoIdentity : copy.env) :
     key === 'workbuddy' ? copy.connector :
     key === 'antigravity' ? copy.header : copy.env;
+  $('#credential-note').textContent = instructions.replace(/\b(?:AF_)?CALLER_TOKEN\b/g, variable);
   const tool = stdio && key === 'workbuddy' ? 'WorkBuddy Code CLI' : button.textContent.trim();
   $('#client-title').textContent = copy.configure.replace('{tool}', tool);
   $('#client-path').textContent = stdio ? 'CLI · stdio' : client.file;
@@ -461,7 +509,7 @@ function renderClient(button) {
   const endpoint = local ? '--demo' : '--url https://af.example.com/mcp';
   $('#client-code').textContent = stdio
     ? `action-firewall mcp configure ${profile} ${endpoint} --apply`
-    : mcpConfig(key, local ? 'http://127.0.0.1:8080/mcp' : 'https://af.example.com/mcp');
+    : mcpConfig(key, local ? 'http://127.0.0.1:8080/mcp' : 'https://af.example.com/mcp', variable);
   $('#client-docs').href = stdio && key === 'workbuddy' ? 'https://www.workbuddy.cn/docs/cli/mcp' : client.guide;
   $('#connection-check').textContent = local ? copy.localCheck : copy.teamCheck;
   $('#prompt-box').hidden = !local;
@@ -480,91 +528,215 @@ for (const button of modes) button.addEventListener('click', () => {
   renderClient($('[data-client][aria-pressed="true"]'));
 });
 
-const caseButtons = $$('[data-case]');
-const useCases = {
-  personal: { href: '#connect', steps: ['MCP', 'execute_sql', 'get_action_status'] },
-  ci: { href: '#integrate', steps: ['GitHub Actions / GitLab CI', 'eval --ci-exit-code', 'POST /v1/actions/submit'] },
-  engineering: { href: '#deployment', steps: ['MCP + REST', 'tech_lead', 'Worker'] },
-  finance: { href: '#how', steps: ['refund_order', 'finance', 'exec/v2'] },
+for (const link of $$('[data-setup]')) link.addEventListener('click', () => {
+  transport = 'stdio';
+  connectionMode = 'local';
+  renderClient(clientButtons.find(button => button.dataset.client === link.dataset.setup));
+});
+
+/* Each tab list has one keyboard stop, including after a jump from another section. */
+function setupTabs(root, select) {
+  const tabs = $$('[role="tab"]', root);
+  function activate(current) {
+    for (const tab of tabs) {
+      const active = tab === current;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    select(current);
+  }
+  tabs.forEach((tab, index) => {
+    tab.addEventListener('click', () => activate(tab));
+    tab.addEventListener('keydown', event => {
+      let next;
+      switch (event.key) {
+        case 'ArrowLeft': next = (index + tabs.length - 1) % tabs.length; break;
+        case 'ArrowRight': next = (index + 1) % tabs.length; break;
+        case 'Home': next = 0; break;
+        case 'End': next = tabs.length - 1; break;
+        default: return;
+      }
+      event.preventDefault();
+      activate(tabs[next]);
+      tabs[next].focus();
+    });
+  });
+  return activate;
+}
+
+function playOnView(stage) {
+  if (!('IntersectionObserver' in window)) {
+    stage.classList.add('is-playing');
+    return;
+  }
+  const observer = new IntersectionObserver(([entry]) => {
+    if (entry.intersectionRatio < .35) return;
+    stage.classList.add('is-playing');
+    observer.disconnect();
+  }, { threshold: .35 });
+  observer.observe(stage);
+}
+
+function replayStory(stage) {
+  stage.classList.add('is-playing');
+  for (const animation of stage.getAnimations({ subtree: true })) {
+    // Leave layout transitions (e.g. separating the two processes) alone.
+    if (animation.animationName) animation.currentTime = 0;
+  }
+}
+
+const scaleStage = $('.scale-stage');
+setupTabs($('.scale-tabs'), tab => {
+  for (const panel of $$('[role="tabpanel"]', scaleStage)) {
+    panel.hidden = panel.id !== tab.getAttribute('aria-controls');
+  }
+  replayStory(scaleStage);
+});
+$('#scale-replay').addEventListener('click', () => replayStory(scaleStage));
+playOnView(scaleStage);
+
+// The switch changes only the sample summary. Policy inputs and the Watch
+// notification channel come from separate build-time previews.
+const refundWatch = previews.watches.find(item => item.key === 'refund');
+const ciWatch = previews.watches.find(item => item.key === 'ci');
+const refundFlow = $('#refund-flow');
+const dispute = $('#mention-dispute');
+const refundExamples = {
+  'case-allow': { amount: 499, own: true, target: refundWatch.target },
+  'case-review': { amount: 680, own: true, target: 'order_approve' },
+  'case-deny': { amount: 499, own: false, target: 'order_other' },
 };
 
-function renderCase(button) {
-  choose(caseButtons, button);
-  const key = button.dataset.case;
-  const { href, steps } = useCases[key];
-  const copy = I18N[currentLang].cases[key];
-  $('#case-title').textContent = copy.title;
-  $('#case-details').textContent = copy.desc;
-  $('#case-link span').textContent = copy.link;
-  $('#case-link').href = href;
-  $('#case-flow').replaceChildren(...steps.map((name, index) => {
-    const row = document.createElement('li');
-    const label = document.createElement('code');
-    label.textContent = name;
-    row.append(label, copy.steps[index]);
-    return row;
-  }));
+function channelLabel(watch) {
+  return watch.channels.map(name => '#' + name).join(', ');
 }
-for (const button of caseButtons) button.addEventListener('click', () => renderCase(button));
-$('#case-link').addEventListener('click', () => {
-  if ($('#case-link').hash === '#integrate') $('[data-tab="int-ci"]').click();
-  if ($('#case-link').hash === '#connect') {
-    connectionMode = 'local';
-    const selected = $('[data-client][aria-pressed="true"]');
-    if (clients[selected.dataset.client].httpsOnly) transport = 'stdio';
-    renderClient(selected);
-  }
+$('#ci-preview-channel').textContent = channelLabel(ciWatch);
+
+function renderAlert() {
+  const copy = I18N[currentLang].governance;
+  $('.alert-path').classList.toggle('is-quiet', !dispute.checked);
+  $('#case-channel').textContent = dispute.checked ? channelLabel(refundWatch) : copy.quiet;
+  $('#case-message').textContent = dispute.checked ? copy.alert : copy.quietDetail;
+}
+
+function renderRefundExample() {
+  const example = refundExamples[refundFlow.getAttribute('aria-labelledby')];
+  const { tone } = verdictAt(previews.refund[Number(example.own)], example.amount);
+  const copy = I18N[currentLang].governance[tone];
+  $('#case-amount').textContent = '¥' + example.amount;
+  $('#case-order').textContent = example.target;
+  $('.decision-path').dataset.tone = tone;
+  $('#case-icon').setAttribute('href', '#' + tone);
+  $('#case-result').textContent = copy.result;
+  $('#case-reason').textContent = copy.reason;
+}
+
+setupTabs($('.governance-tabs'), tab => {
+  refundFlow.setAttribute('aria-labelledby', tab.id);
+  $('.alert-path').classList.remove('is-playing');
+  renderRefundExample();
+  replayStory(refundFlow);
 });
+dispute.addEventListener('change', () => {
+  refundFlow.classList.add('is-playing');
+  renderAlert();
+  replayStory($('.alert-path'));
+});
+playOnView(refundFlow);
+
+/* The illustrations stay on their last frame. Switching a branch or
+   replaying never submits a request or dispatches a notification. */
+const plan = $('#deployment-plan');
+const journey = $('.refund-story');
+const privacy = $('.privacy-scene');
+for (const stage of [privacy, plan, journey]) {
+  const replay = $('.replay', stage.closest('section'));
+  replay.addEventListener('click', () => replayStory(stage));
+  playOnView(stage);
+}
+
+const splitProcess = $('#split-process');
+function renderDeployment() {
+  const copy = I18N[currentLang].cap;
+  $('#plan-caption').textContent = splitProcess.checked ? copy.splitDetail : copy.singleDetail;
+}
+splitProcess.addEventListener('change', () => {
+  renderDeployment();
+  replayStory(plan);
+});
+setupTabs($('.deploy-tabs'), tab => {
+  for (const panel of $$('[role="tabpanel"]', plan)) {
+    panel.hidden = panel.id !== tab.getAttribute('aria-controls');
+  }
+  replayStory(plan);
+});
+
+function renderRecheck() {
+  const paid = $('#already-paid').checked;
+  const copy = I18N[currentLang].how;
+  journey.dataset.tone = paid ? 'deny' : 'allow';
+  $('#order-check').textContent = paid ? copy.changedOrder : copy.unchanged;
+  $('#prior-refund').textContent = paid ? '¥680' : '¥0';
+  $('#new-refund').textContent = paid ? '¥0' : '¥680';
+  $('#receipt-seal').setAttribute('href', './scenes.svg#' + (paid ? 'blocked' : 'approved'));
+  $('#journey-icon').setAttribute('href', paid ? '#deny' : '#allow');
+  $('#journey-result').textContent = paid ? copy.stopped : copy.paidOnce;
+}
+$('#already-paid').addEventListener('change', () => {
+  renderRecheck();
+  replayStory(journey);
+});
+
+const sampleSQL = previews.sql.staging_allow;
+$('#privacy-target').textContent = sampleSQL.target;
+$('#privacy-destination').textContent = sampleSQL.result.notify.map(name => '#' + name).join(', ');
+$('#privacy-decision').textContent = sampleSQL.result.tone.toUpperCase();
+$('#privacy-decision').dataset.tone = sampleSQL.result.tone;
+function renderSummary() {
+  const copy = I18N[currentLang].privacy;
+  const include = $('#include-summary').checked;
+  $('#privacy-summary').textContent = include ? copy.example : copy.withheld;
+  $('#privacy-summary').classList.toggle('included', include);
+}
+$('#include-summary').addEventListener('change', () => {
+  renderSummary();
+  highlight($('#privacy-summary'));
+});
+
+// A workflow groups existing actions. Keep a single row and one set of
+// console links per action, even when it also appears in the local preview.
+const catalog = $('#catalog-panel');
+const picker = $('.catalog-picker', catalog);
+const actions = $$('article[data-tool]', catalog);
+function showWorkflow() {
+  const group = catalog.getAttribute('aria-labelledby');
+  picker.hidden = group !== 'group-mix';
+  const selected = new Set($$('input:checked', picker).map(input => input.value));
+  for (const action of actions) {
+    action.hidden = picker.hidden ? action.dataset.group !== group : !selected.has(action.dataset.tool);
+  }
+  const empty = !actions.some(action => !action.hidden);
+  $('.catalog-head', catalog).hidden = empty;
+  $('.catalog-empty', catalog).hidden = !empty;
+}
+setupTabs($('.catalog-tabs'), tab => {
+  catalog.setAttribute('aria-labelledby', tab.id);
+  showWorkflow();
+});
+picker.addEventListener('change', showWorkflow);
+showWorkflow();
 
 /* Language Switching (EN / 中文 / 日本語 / 한국어) */
 const langSelect = $('#lang-select');
-
-function renderWatches() {
-  const host = $('#watch-examples');
-  if (!host || !Array.isArray(previews.watches)) return;
-  const copy = I18N[currentLang].watches;
-  host.replaceChildren(...previews.watches.map((item) => {
-    const card = document.createElement('article');
-    card.className = 'watch-card';
-    const ex = copy.examples[item.key] || { title: item.watchName, desc: '' };
-
-    const head = document.createElement('div');
-    head.className = 'watch-card-head';
-    const toolEl = document.createElement('code');
-    toolEl.textContent = `${item.tool} · ${item.target}`;
-    const decEl = document.createElement('span');
-    decEl.className = `pill tone-${item.decision.toLowerCase()}`;
-    decEl.textContent = item.decision;
-    head.append(toolEl, decEl);
-
-    const title = document.createElement('h3');
-    title.textContent = ex.title;
-
-    const desc = document.createElement('p');
-    desc.textContent = ex.desc;
-
-    const meta = document.createElement('div');
-    meta.className = 'watch-card-meta';
-    const sev = document.createElement('span');
-    sev.className = 'watch-pill';
-    sev.textContent = `${item.severity.toUpperCase()} · ${item.watchId}`;
-    const delivery = document.createElement('span');
-    delivery.className = 'watch-pill';
-    delivery.textContent = item.channels.length ? `${item.delivery} · #${item.channels.join(', #')}` : item.delivery;
-    meta.append(sev, delivery);
-
-    card.append(head, title, desc, meta);
-    return card;
-  }));
-}
 
 function applyLang(lang) {
   currentLang = I18N[lang] ? lang : 'en';
   const dict = I18N[currentLang];
   document.documentElement.lang = HTML_LANG[currentLang] || 'en';
   document.title = dict.docTitle;
-  const desc = $('meta[name="description"]');
-  if (desc) desc.setAttribute('content', dict.docDesc);
+  $('meta[name="description"]').content = dict.docDesc;
+  $('meta[property="og:description"]').content = dict.docDesc;
+  $('meta[property="og:title"]').content = dict.docTitle;
 
   for (const el of $$('[data-i18n]')) {
     const val = lookup(dict, el.dataset.i18n);
@@ -574,17 +746,18 @@ function applyLang(lang) {
     const val = lookup(dict, el.dataset.i18nHtml);
     if (typeof val === 'string') el.innerHTML = val;
   }
+  for (const el of $$('[data-i18n-label]')) el.setAttribute('aria-label', lookup(dict, el.dataset.i18nLabel));
   if (langSelect) langSelect.value = currentLang;
-  updateScrollSpy();
   for (const btn of $$('.copy-btn')) resetCopyLabel(btn);
 
-  renderTrace($('[data-example][aria-pressed="true"]'));
+  renderDeployment();
+  renderRecheck();
+  renderSummary();
+  renderRefundExample();
   renderClient($('[data-client][aria-pressed="true"]'));
-  renderCase($('[data-case][aria-pressed="true"]'));
-  renderWatches();
-  renderSql();
-  renderCi();
-  renderFinance();
+  renderAlert();
+  renderPreview();
+  updateScrollSpy();
 }
 
 if (langSelect) {
@@ -601,5 +774,10 @@ if (langSelect) {
     applyLang(next);
   });
 }
+
+window.addEventListener('storage', event => {
+  const next = event.key === LANG_KEY && parseLang(event.newValue);
+  if (next && next !== currentLang) applyLang(next);
+});
 
 applyLang(currentLang);

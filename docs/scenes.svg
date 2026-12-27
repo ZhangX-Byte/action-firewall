@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" fill="white" stroke="#19191e" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Shared ink drawings. Desk coordinates are 214 × 200, facing right. -->
+  <defs>
+    <pattern id="hatch" patternUnits="userSpaceOnUse" width="5" height="5">
+      <path d="M0 5 5 0" fill="none" stroke-width=".8" stroke="#92929c"/>
+    </pattern>
+    <pattern id="windows" patternUnits="userSpaceOnUse" width="14" height="18">
+      <path d="M4 4h5v9H4z" stroke="#9898a2" stroke-width="1.3"/>
+    </pattern>
+  </defs>
+  <g id="desk">
+    <path d="M5 188h202v7H5zM21 195h11v5m148-5h11v5"/>
+    <path d="M6 192h200" stroke="#9d9da6" stroke-width="1"/>
+    <path d="M134 182h46l18-54h-5l-17 51h-42z" fill="#18181b"/>
+    <path d="M143 182l15-52q1-4 5-4h44q4 0 3 4l-15 52z" fill="#f5f5f6"/>
+    <path d="M187 129h19l-14 51h-26z" fill="#e4e4e7" stroke="none"/>
+    <path d="M174 149l7-2 5 2-1 6q-2 5-8 7-5-3-4-7z" fill="#18181b" stroke="none"/>
+    <path d="M177 153h5m-6 3h3" stroke="white" stroke-width="1.5"/>
+    <path d="M99 182h96l-2 4q-1 2-6 2h-81q-5 0-7-6Z"/>
+    <path d="M132 184h17" stroke-width="1.3"/>
+  </g>
+  <g id="chair">
+    <path d="M24 187l-14-69q-2-9 6-9h27q7 0 9 8l14 70z" fill="#dedee4"/>
+    <path d="M24 187l-14-69q-2-9 6-9h27q7 0 9 8l14 70z" fill="url(#hatch)" stroke-width="1.5"/>
+    <path d="m21 180-12-59q-2-7 5-8h9q6 0 7 6l14 68H27Z" fill="#27272a"/>
+    <path d="M15 120l11 54" stroke="white" stroke-width="1"/>
+  </g>
+  <g id="alice-head">
+    <path d="M67 44q12-36 43-21 18 6 15 33l5 9q1 3-6 4-3 17-16 16l-5 15q-18 4-30-16l9-24Z"/>
+    <path d="M111 85q-10-1-17-10l10 16 3-6" fill="#18181b"/>
+    <path d="M80 64C54 49 64 13 92 12q28-3 36 25-9 1-17-7-1 12-12 17l-2 14-6-2-2 13q-8-2-9-8Z" fill="#18181b"/>
+    <path d="M73 43C48 47 40 23 52 13q12-10 23 2 7 9-2 28Z" fill="#18181b"/>
+    <path d="M59 17q-7 5-5 12m7 5q-4-11 5-15m7 14q5-15 21-15m-16 18q6-11 14-12" fill="none" stroke="white" stroke-width="1.15"/>
+    <path d="M68 22q5 0 9 6" stroke="#2563eb" stroke-width="4"/>
+    <path d="M99 55c-6-9-15-2-10 6q2 4 8 3m-5-7 3 2" stroke-width="1.65"/>
+    <path d="M111 45q4-3 8 0m-20 9 8 2m13 18 3 .5" fill="none" stroke-width="1.6"/>
+    <circle cx="116" cy="56" r="9" fill="none"/>
+    <path d="M125 55h3m-11 0v2m-23 9v4" stroke-width="2.6"/>
+  </g>
+  <g id="alice">
+    <use href="#chair"/>
+    <use href="#alice-head"/>
+    <path d="M73 84q12 12 30 13l8 15 11 46 21 8-4 19H37q-7-30-1-52 5-29 37-49Z" fill="#3368e8"/>
+    <path d="M67 88q10 15 36 16m-62 28q5-20 20-29m42 64q-4-29-18-38" stroke="#f5f5ff" stroke-width="1.55" fill="none"/>
+    <path d="M129 171q15-7 23 1l6 9h-22l-10-4" />
+    <path d="M50 128q17-25 34 4l14 32 33 3-3 20H76q-9 0-13-11L49 144" fill="#3368e8"/>
+    <path d="M99 163q-6 1-10 6m32-2-3 19m-4-18-3 17" fill="none" stroke-width="1.5"/>
+    <path d="M50 151q8 24 21 35H46z" stroke="none" fill="#1c49a6"/>
+    <path d="M126 167q10-4 17 0l11 8q2 4-2 4l-7-3 3 5h-24zm13 4 7 6m-13-2 6 6" stroke-width="1.7"/>
+    <use href="#desk"/>
+  </g>
+  <g id="bob">
+    <use href="#chair"/>
+    <path d="M79 57q0-35 23-34 23 2 22 32l6 11-7 2q-1 19-18 16l-1 15-35-11 9-27Z"/>
+    <path d="M79 66Q57 54 62 35q-6-8 4-13-1-10 11-9 3-13 15-6 11-9 17 2 9-6 18 3 9 12-3 23-16 4-22-4 3 9-6 14l-1 11-9 2-5 8Z" fill="#17171b"/>
+    <path d="M77 28q-1-10 8-9m11 3q6 5 12-1m4-5q6-4 9 2" fill="none" stroke="#f8f8fa" stroke-width="1.4"/>
+    <path d="M96 57q-7-12-12-5t5 13h4m-6-9 3 2m20-12q5-4 10 0M97 54l9 2m19-1h3" stroke-width="1.7"/>
+    <rect x="106" y="50" width="19" height="13" rx="4" fill="none"/>
+    <path d="M117 55v2" stroke-width="3"/>
+    <path d="M98 63q2 13 12 12l8-4 4 1q-1 15-14 13L96 73Z" fill="#18181b"/>
+    <path d="M74 83q-29 11-37 46l-8 57h109l1-18-20-5-5-48-11-20Z" fill="#f0f0f3"/>
+    <path d="M74 81q9 12 30 15l4 8q-13 7-38-14Z" fill="#18181b"/>
+    <path d="M106 149l-16-31m-51 20q4-22 19-32m57 48-3-17" fill="none"/>
+    <path d="M124 168q17-9 25 0l10 12h-37Z"/>
+    <path d="M52 126q20-21 34 12l12 25 28 4-3 20H69q-8-1-11-13l-9-35" fill="white"/>
+    <path d="M95 162q-6 0-11 6m33-2-3 21m-3-21-3 20" fill="none"/>
+    <path d="m42 185 7-34 12 34z" fill="url(#hatch)" stroke="none"/>
+    <path d="M123 168q12-6 21 2l9 7q1 4-4 3l-9-5 3 6h-22Z"/>
+    <use href="#desk"/>
+  </g>
+  <g id="headset">
+    <path d="M85 51Q76 6 112 17q16 6 18 24" fill="none" stroke-width="4"/>
+    <rect x="79" y="45" width="17" height="25" rx="8" fill="#25252b"/>
+    <path d="M88 48q-7 4-4 14" stroke-width="1.5" fill="none" stroke="white"/>
+    <path d="M90 64q5 20 26 14" fill="none"/>
+    <path d="M114 78h6" stroke-width="5"/>
+  </g>
+  <g id="plant">
+    <path d="M29 66C9 64-2 44 3 33q20 5 26 33m0-4Q14 25 31 7q12 20-2 55Z" fill="#e4e4e7"/>
+    <path d="M28 66q0-33 25-39-2 26-25 39Z" fill="#202026"/>
+    <path d="m11 45 14 21m5-45-2 45" stroke-width="1.25"/>
+    <path d="M11 65h35l-4 26H15zM13 71h31"/>
+    <path d="M35 72h8l-3 17h-9Z" stroke="none" fill="url(#hatch)"/>
+  </g>
+  <g id="cup">
+    <path d="M25 8q13-2 10 8-2 6-11 6"/>
+    <path d="M2 4h25l-2 23H5Z"/>
+    <path d="M7 16h15m-14 4h9" stroke="#2563eb" stroke-width="2.5"/>
+  </g>
+  <g id="database-drawing">
+    <path d="M0 32v100c0 15 26 25 62 25s62-10 62-25V32Z" fill="#fff"/>
+    <path d="M85 45q28-4 38-15v103q-7 13-38 20z" fill="url(#hatch)" stroke="none"/>
+    <ellipse cx="62" cy="32" rx="62" ry="24" fill="#f5f5f7"/>
+    <ellipse cx="62" cy="32" rx="46" ry="15" fill="white" stroke="#b6b6bf" stroke-width="1.3"/>
+    <path d="M0 63c0 15 26 25 62 25s62-10 62-25M0 97c0 15 26 25 62 25s62-10 62-25" fill="none"/>
+    <path d="m14 63 16 6m-16 28 16 6m-16 28 16 6" stroke-width="3"/>
+    <path d="M40 71h1m-1 34h1m-1 34h1" stroke="#2563eb" stroke-width="5"/>
+  </g>
+  <g id="form">
+    <rect x="7" y="6" width="128" height="105" rx="6" fill="#e4e4e7"/>
+    <rect width="128" height="105" rx="6"/>
+    <path d="M1 24h126" />
+    <path d="M12 12h.5m8 0h.5m8 0h.5" stroke-width="4"/>
+  </g>
+  <g id="approved">
+    <circle r="21" fill="#2563eb" stroke="white" stroke-width="3"/>
+    <path d="m-8 0 6 6L9-6" fill="none" stroke="white" stroke-width="3.6"/>
+  </g>
+  <g id="blocked">
+    <circle r="23" fill="#fff" stroke="none"/>
+    <circle r="19" fill="#fff" stroke="#c53432" stroke-width="4"/>
+    <path d="m-6-6 12 12m0-12L-6 6" stroke="#c53432" stroke-width="3.4"/>
+  </g>
+  <g id="plane">
+    <path d="M1 11 44 1 28 32l-9-13-6 7-1-9Z" fill="#2563eb" stroke="#204bb2" stroke-width="1.6"/>
+    <path d="m13 24 2-8 23-12-19 15z" fill="#fff" stroke="white" stroke-width="1"/>
+  </g>
+  <g id="finance">
+    <circle r="40" fill="#f1f4fa" stroke="#aebacb" stroke-width="1.4"/>
+    <path d="M-26 29q5-16 14-17h23q12 2 16 17Q2 49-26 29Z" fill="#fff"/>
+    <path d="M-10 7v9L0 26l9-10V8"/>
+    <path d="M-15-16q15-17 29-1l-1 18q-2 10-12 12-13-1-15-14Z"/>
+    <path d="M-18 5q-13-32 12-33 27-7 25 29l-5 8-2-22q-6-1-13-8-1 7-12 10v19l-5-3Z" fill="#18181b"/>
+    <path d="M-6-6v1M6-6v1m-9 9q3 3 6 0m-17 13 5 8 8-2 9 2 6-8" fill="none"/>
+  </g>
+  <g id="security">
+    <circle r="40" fill="#f7f7f8" stroke="#b5b5be" stroke-width="1.4"/>
+    <path d="M-26 29q4-14 16-16h20q11 2 16 16-26 20-52 0Z" fill="#202024"/>
+    <path d="M-8 8v9l8 7 8-7V8"/>
+    <path d="M-15-16q15-19 30-1l-1 15Q12 10 0 13-13 11-14-2Z"/>
+    <path d="M-14-5q-10-13-1-17-2-8 10-8 8-6 12 0 11-3 10 8 6 1-2 15l-2-12q-7 6-21 0l-5 4Z" fill="#18181b"/>
+    <path d="M-2 4h4m-15-12h10v6h-9Zm16 0h10l-1 6H3Zm-5 2h5" fill="none" stroke-width="1.6"/>
+    <path d="m-6 22-2 7m14-7 2 7" stroke="white" stroke-width="1.3"/>
+  </g>
+  <g id="receipt-drawing">
+    <path d="M0 4l9-4 9 4 9-4 9 4 9-4 9 4 9-4 9 4 9-4 9 4 9-4 9 4v125l-9-4-9 4-9-4-9 4-9-4-9 4-9-4-9 4-9-4-9 4-9-4-9 4Z"/>
+    <path d="M14 23h38M14 34h75m-75 46h55m-55 9h75" stroke="#a1a1aa" stroke-width="3"/>
+    <path d="M14 104v10m4-10v10m7-10v10m6-10v10m4-10v10m7-10v10m5-10v10m8-10v10m9-10v10m4-10v10m6-10v10m8-10v10m5-10v10" stroke-width="2.7" stroke-linecap="butt"/>
+    <path d="M22 104v10m34-10v10m19-10v10" stroke-width="5" stroke-linecap="butt"/>
+  </g>
+  <g id="office-drawing">
+    <path d="M7 211V97l56-28 45 23v119Z" fill="#f6f6f8" stroke="#83838c"/>
+    <path d="M18 108h32v93H18z" fill="url(#windows)" stroke="none"/>
+    <path d="M50 211V39L133 4l44 23v184Z"/>
+    <path d="M133 4v207h44V27Z" fill="url(#hatch)"/>
+    <path d="M58 53h65v107H58z" fill="url(#windows)" stroke="none"/>
+    <path d="M50 42 133 8l44 22m-33 5v120m12-115v100m11-95v96" fill="none"/>
+    <path d="M71 175h37v36H71zm19 1v34" fill="#26262b"/>
+    <path d="M141 211v-88l70-16 34 14v90Z"/>
+    <path d="M211 107v104h34v-90Z" fill="#e4e4e7"/>
+    <path d="M152 132h50v68h-50z" stroke="none" fill="url(#windows)"/>
+    <path d="M73 73v8m28 28v8m14 28v8m70 11v8m-14 9v8" stroke="#2563eb" stroke-width="5" stroke-linecap="butt"/>
+    <path d="M31 211v-34m-7 9C5 166 27 131 31 125q29 47 7 61Z" fill="white"/>
+    <path d="m31 194v-44m-8 10 8 7 6-7" fill="none"/>
+  </g>
+  <g id="archive">
+    <path d="M0 32V5q0-5 6-5h49l14 14h73q6 0 6 6v102H0Z" fill="#27272a"/>
+    <rect x="10" y="26" width="128" height="77" rx="4" transform="rotate(-6 74 60)"/>
+    <rect x="9" y="30" width="128" height="77" rx="4" transform="rotate(3 74 60)"/>
+    <path d="M0 126 7 49q1-4 6-4h138q5 0 4 5l-8 76q0 4-6 4H5q-5 0-5-4Z" fill="#f3f3f6"/>
+    <path d="M7 122 9 89l43 35H7" fill="url(#hatch)" stroke="none"/>
+    <path d="M55 66h47l-2 19H53Z"/>
+    <path d="M65 76h25" stroke="#2563eb" stroke-width="3"/>
+  </g>
+</svg>

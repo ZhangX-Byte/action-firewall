@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/ZhangX-Byte/action-firewall/internal/api"
 	"github.com/ZhangX-Byte/action-firewall/internal/demobackend"
 	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
@@ -58,19 +59,19 @@ func (c *demoConsole) populate(parent context.Context) error {
 		tool, kind, id string
 		args           map[string]any
 	}
-	type workspace struct {
-		workspace, caller string
-		items             []sample
+	type batch struct {
+		caller string
+		items  []sample
 	}
-	batches := []workspace{
-		{demobackend.WorkspaceEngineering, demoTokEngCallerAlice, []sample{
+	batches := []batch{
+		{companyToken(demoTokEngCallerAlice), []sample{
 			{"execute_sql", "database", "staging_ledger", sql("UPDATE orders SET status = 'archived' WHERE batch_id = 17")},
 			{"execute_sql", "database", "staging_ledger", sql("DELETE FROM orders")},
 			{"merge_pull_request", "pull_request", "pr_406", pr},
 			{"execute_sql", "database", "production_ledger", sql("UPDATE orders SET status = 'reconciled' WHERE batch_id = 24")},
 			{"merge_pull_request", "pull_request", "pr_409", pr},
 		}},
-		{demobackend.WorkspaceCommerce, demoTokComSamples, []sample{
+		{companyToken(demoTokComSamples), []sample{
 			{"refund_order", "order", "order_8431", refund(249)},
 			{"refund_order", "order", "order_8440", refund(340)},
 			{"refund_order", "order", "order_8452", refund(380)},
@@ -78,33 +79,36 @@ func (c *demoConsole) populate(parent context.Context) error {
 			{"refund_order", "order", "order_8461", refund(680)},
 		}},
 	}
-	populate := func(batch workspace) error {
-		tenant, err := d.resolveTenant(ctx, batch.workspace)
-		if err != nil {
-			return err
-		}
-		existing := map[string]bool{}
-		if d.onReset == nil {
-			for offset := 0; ; offset += 200 {
-				items, total, err := c.svc.Store().ListIntents(ctx, ports.ListIntentsFilter{TenantID: tenant, Limit: 200, Offset: offset})
-				if err != nil {
-					return err
-				}
-				for _, it := range items {
-					var e envelope.ActionEnvelope
-					if json.Unmarshal(it.ActionPayload, &e) == nil {
-						var args struct {
-							SQL string `json:"sql"`
-						}
-						_ = json.Unmarshal(e.Action.Arguments, &args)
-						existing[e.Action.Target.ID+"|"+args.SQL] = true
+	tenant, err := d.resolveTenant(ctx, demobackend.WorkspaceCompany)
+	if err != nil {
+		return err
+	}
+	if err := api.SeedDemoScenarios(ctx, c.svc, tenant); err != nil {
+		return fmt.Errorf("prepare demo scenarios: %w", err)
+	}
+	existing := map[string]bool{}
+	if d.onReset == nil {
+		for offset := 0; ; offset += 200 {
+			items, total, err := c.svc.Store().ListIntents(ctx, ports.ListIntentsFilter{TenantID: tenant, Limit: 200, Offset: offset})
+			if err != nil {
+				return err
+			}
+			for _, it := range items {
+				var e envelope.ActionEnvelope
+				if json.Unmarshal(it.ActionPayload, &e) == nil {
+					var args struct {
+						SQL string `json:"sql"`
 					}
-				}
-				if int64(offset+len(items)) >= total || len(items) == 0 {
-					break
+					_ = json.Unmarshal(e.Action.Arguments, &args)
+					existing[e.Action.Target.ID+"|"+args.SQL] = true
 				}
 			}
+			if int64(offset+len(items)) >= total || len(items) == 0 {
+				break
+			}
 		}
+	}
+	populate := func(batch batch) error {
 		var sends sync.WaitGroup
 		failures := make([]error, len(batch.items))
 		for index, sample := range batch.items {

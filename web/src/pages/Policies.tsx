@@ -1,32 +1,68 @@
-import { Play, Upload } from 'lucide-react';
+import { AlertTriangle, ArrowUpRight, Bell, Code2, Eye, Play, Search, Shield, SlidersHorizontal, Upload } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
-import { useI18n } from '../i18n';
-import { explainReleaseError } from '../i18n/explain';
 import { Art, ToolTile } from '../components/art';
 import { BundleSettings } from '../components/Checks';
+import { useCatalog } from '../i18n/catalog';
+import { PolicyEditor, createPolicyRule, focusRule } from '../components/PolicyEditor';
 import { PolicySource } from '../components/PolicySource';
 import { Releases } from '../components/Releases';
+import { CopyHash, Note, Section, StatusBadge } from '../components/ui';
 import { WatchStudio } from '../components/WatchBuilder';
+import { fill, useI18n } from '../i18n';
+import { explainReleaseError } from '../i18n/explain';
+import { useGovernance } from '../i18n/governance';
 import { useWords } from '../i18n/words';
-import { Note, PageHead, StatusBadge, Tabs } from '../components/ui';
-import type { ActivePolicy, ReplayReport } from '../types';
+import {
+  ruleSummaryToEditable,
+  serializePolicyYAML,
+  summarizeReplayReport,
+  summarizeRuleTrigger,
+  type EditablePolicyRule,
+} from '../policyBuilder';
+import type { ActionInfo, ActivePolicy, ReplayReport, RuleSummary } from '../types';
 
 export function Policies() {
   const { token, meta } = useAuth();
   const { t } = useI18n();
   const { ui, tool: toolWord, reason, route } = useWords();
   const P = t.policies;
+  const G = useGovernance().policies;
+
   const [policies, setPolicies] = useState<ActivePolicy[]>([]);
+  const [actionInfo, setActionInfo] = useState<ActionInfo | undefined>();
+  const [sidebarQuery, setSidebarQuery] = useState('');
+
   // ?tool=&release=&track= is the link that an author sends to an approver or Watch admin.
   const [searchParams, setSearchParams] = useSearchParams();
   const releaseId = searchParams.get('release') || '';
-  const [track, setTrack] = useState<'decisions' | 'watches'>(searchParams.get('track') === 'watches' ? 'watches' : 'decisions');
+  const track = searchParams.get('track') === 'watches' ? 'watches' : 'decisions';
+  const requestedTool = searchParams.get('tool');
   const [selectedTool, setSelectedTool] = useState('');
+
+  // /policies/active describes decisions. Counts come from tenant-scoped
+  // metadata and the last loaded active Watch set, never from a draft.
+  const [watchCounts, setWatchCounts] = useState(() =>
+    new Map(meta?.policies.map(p => [p.tool, p.watch_count] as const)),
+  );
+  const rememberCount = useCallback((tool: string, count: number) => {
+    setWatchCounts(prev => prev.get(tool) === count ? prev : new Map(prev).set(tool, count));
+  }, []);
+  const watchCount = (p: ActivePolicy) => watchCounts.get(p.tool) ?? p.watch_count ?? '–';
+
+  // Active rule detail drawer/card state
+  const [selectedRuleId, setSelectedRuleId] = useState('');
+  const [detailMode, setDetailMode] = useState<'normal' | 'advanced'>('normal');
+
+  // Draft editor state (Visual Builder <-> Full YAML)
+  const [editorMode, setEditorMode] = useState<'visual' | 'yaml'>('visual');
+  const [editableRules, setEditableRules] = useState<EditablePolicyRule[]>([]);
   const [draftYAML, setDraftYAML] = useState('');
+  const [yamlDirty, setYamlDirty] = useState(false);
+
   const [fixtureName, setFixtureName] = useState('refund_order');
   const [uploadedJSONL, setUploadedJSONL] = useState('');
   const [uploadName, setUploadName] = useState('');
@@ -36,32 +72,61 @@ export function Policies() {
   const [savedId, setSavedId] = useState('');
   const [textTaken, setTextTaken] = useState(false);
   const editor = useRef<HTMLTextAreaElement>(null);
-  const admin = !!meta?.approver.policy_admin;
-  // Three things that one does one at a time: read the rules, try a change, release it.
+
+  const cat = useCatalog();
+  const admin = !!meta?.approver.policy_admin || (actionInfo?.tool === selectedTool && !!actionInfo?.can_release);
   const [chosen, setView] = useState<'rules' | 'edit' | 'release'>(releaseId ? 'release' : 'rules');
-  const view = chosen === 'release' && !admin ? 'rules' : chosen; // a link may reach somebody who cannot release
-  const openEditor = () => { flushSync(() => setView('edit')); editor.current?.focus({ preventScroll: true }); };
+  const view = chosen === 'release' && !admin ? 'rules' : chosen;
 
-  const load = useCallback(async () => {
-    const res = await api.activePolicies(token);
-    setPolicies(res.policies || []);
-    if (res.policies?.length && !selectedTool) {
-      const first = res.policies.find((p) => p.tool === searchParams.get('tool')) || res.policies[0];
-      setSelectedTool(first.tool);
-      setDraftYAML(first.yaml);
-      setFixtureName(first.tool);
+  const syncDraftFromPolicy = useCallback((p: ActivePolicy) => {
+    setDraftYAML(p.yaml);
+    setEditableRules((p.rules || []).map(ruleSummaryToEditable));
+    setYamlDirty(false);
+    // Keep the rules list compact on first entry. Details open only after the
+    // user explicitly chooses a rule.
+    setSelectedRuleId('');
+  }, []);
+
+  useEffect(() => {
+    let current = true;
+    void api.activePolicies(token).then(res => {
+      if (current) setPolicies(res.policies || []);
+    });
+    return () => { current = false; };
+  }, [token]);
+
+  // Fetch ActionInfo for the selected tool so Visual Builder offers real arguments, facts, and routes.
+  useEffect(() => {
+    if (!selectedTool) {
+      setActionInfo(undefined);
+      return;
     }
-  }, [token, selectedTool]);
+    const ctrl = new AbortController();
+    api.action(token, selectedTool, ctrl.signal).then(
+      (info) => {
+        if (ctrl.signal.aborted || info.tool !== selectedTool) return;
+        setActionInfo(info);
+        const count = info.watch_count ?? info.public_watches?.length;
+        if (count !== undefined) rememberCount(info.tool, count);
+      },
+      () => {
+        if (!ctrl.signal.aborted) setActionInfo(undefined);
+      },
+    );
+    return () => ctrl.abort();
+  }, [token, selectedTool, rememberCount]);
 
-  // After an activation. A draft that nobody has touched starts from the new rules.
   const reload = async () => {
     const { policies: after = [] } = await api.activePolicies(token);
-    const text = (list: ActivePolicy[]) => list.find((p) => p.tool === selectedTool)?.yaml;
+    const prevText = policies.find((p) => p.tool === selectedTool)?.yaml;
+    const nextPolicy = after.find((p) => p.tool === selectedTool);
     setPolicies(after);
-    setDraftYAML((draft) => (draft === text(policies) ? text(after) ?? draft : draft));
+    if (nextPolicy && draftYAML === prevText) {
+      syncDraftFromPolicy(nextPolicy);
+    }
   };
 
-  const openRelease = (id: string, tool = selectedTool, nextTrack = track) => {
+  const openRelease = (id: string, tool = selectedTool, nextTrack: 'decisions' | 'watches' = track) => {
     const params: Record<string, string> = {};
     if (tool) params.tool = tool;
     if (id && nextTrack === 'decisions') params.release = id;
@@ -70,12 +135,20 @@ export function Policies() {
   };
 
   const onSelectTrack = (nextTrack: 'decisions' | 'watches') => {
-    setTrack(nextTrack);
     openRelease(nextTrack === 'decisions' ? releaseId : '', selectedTool, nextTrack);
   };
 
+  const openEditor = () => {
+    flushSync(() => setView('edit'));
+    if (editorMode === 'yaml') editor.current?.focus({ preventScroll: true });
+  };
+
   const writeRelease = (yaml?: string) => {
-    if (yaml !== undefined) setDraftYAML(yaml);
+    if (yaml !== undefined) {
+      setDraftYAML(yaml);
+      setYamlDirty(true);
+      setEditorMode('yaml');
+    }
     setTextTaken(yaml !== undefined);
     setValidation(null);
     setReport(null);
@@ -98,21 +171,95 @@ export function Policies() {
     }
   };
 
+  // Follow both sidebar selections and links opened while this page is
+  // mounted. Changing only the track must preserve the current policy draft.
   useEffect(() => {
-    void load();
-  }, [load]);
-
-  const onSelectTool = (tool: string) => {
-    setSelectedTool(tool);
-    const p = policies.find((item) => item.tool === tool);
-    if (p) setDraftYAML(p.yaml);
+    const p = policies.find(item => item.tool === requestedTool) || policies[0];
+    if (busy || !p || p.tool === selectedTool) return;
+    setActionInfo(undefined);
+    setSelectedTool(p.tool);
+    syncDraftFromPolicy(p);
     setUploadedJSONL('');
     setUploadName('');
-    setFixtureName(tool);
+    setFixtureName(p.tool);
     setValidation(null);
     setReport(null);
     setTextTaken(false);
-    if (admin || track === 'watches') openRelease('', tool, track);
+    setEditorMode('visual');
+  }, [busy, policies, requestedTool, selectedTool, syncDraftFromPolicy]);
+
+  const onSelectTool = (tool: string) => {
+    if (!busy && tool !== selectedTool) openRelease('', tool, track);
+  };
+
+  const activePolicy = policies.find((item) => item.tool === selectedTool);
+  const isBundle = !!activePolicy?.access;
+  const rules = activePolicy?.rules || [];
+  const selectedRule: RuleSummary | undefined = rules.find((r) => r.id === selectedRuleId);
+
+  const onVisualRulesChange = (next: EditablePolicyRule[]) => {
+    setEditableRules(next);
+    if (activePolicy) {
+      setDraftYAML(
+        serializePolicyYAML({
+          toolName: activePolicy.tool,
+          toolVersion: activePolicy.tool_version,
+          rules: next,
+        }),
+      );
+    }
+    setYamlDirty(false);
+    setValidation(null);
+    setReport(null);
+  };
+
+  const onSwitchEditorMode = async (nextMode: 'visual' | 'yaml') => {
+    if (busy || nextMode === editorMode) return;
+    if (nextMode === 'visual' && yamlDirty) {
+      setBusy(true);
+      setValidation(null);
+      try {
+        // Parse strictly through the backend Go compiler before populating form rows.
+        const res = await api.validatePolicy(token, { tool: selectedTool, yaml: draftYAML });
+        if (res.rules) {
+          setEditableRules(res.rules.map(ruleSummaryToEditable));
+        }
+        setYamlDirty(false);
+      } catch (e) {
+        setValidation({ valid: false, message: explainReleaseError(e, t, P.validationFailed) });
+        setEditorMode('yaml');
+        return;
+      } finally {
+        setBusy(false);
+      }
+    }
+    setEditorMode(nextMode);
+  };
+
+  const beginRule = async (add: boolean) => {
+    setView('edit');
+    let rows = editableRules;
+    if (editorMode === 'yaml' && yamlDirty) {
+      setBusy(true);
+      try {
+        const checked = await api.validatePolicy(token, { tool: selectedTool, yaml: draftYAML });
+        if (!checked.rules) return;
+        rows = checked.rules.map(ruleSummaryToEditable);
+        setEditableRules(rows);
+        setYamlDirty(false);
+      } catch (e) {
+        setValidation({valid:false, message:explainReleaseError(e,t,P.validationFailed)});
+        return;
+      } finally { setBusy(false); }
+    }
+    setEditorMode('visual');
+    if (add) {
+      const base = actionInfo?.origin === 'local_gate' && rows.length === 1 && rows[0].id === 'unconfigured' && rows[0].rawCondition === 'false' ? [] : rows;
+      onVisualRulesChange([...base, createPolicyRule(base,actionInfo,activePolicy)]);
+      focusRule(base.length);
+    } else {
+      focusRule(Math.max(0,rows.findIndex(r=>r.id===selectedRuleId)));
+    }
   };
 
   const onValidate = async () => {
@@ -141,7 +288,10 @@ export function Policies() {
         ...(uploadedJSONL ? { cases_jsonl: uploadedJSONL } : { fixture_name: fixtureName }),
       });
       setReport(res);
-      setValidation({ valid: true, message: `${P.replayCompletePrefix} ${res.changed} ${P.replayCompleteMid} ${res.total} ${P.replayCompleteSuffix}` });
+      setValidation({
+        valid: true,
+        message: `${P.replayCompletePrefix} ${res.changed} ${P.replayCompleteMid} ${res.total} ${P.replayCompleteSuffix}`,
+      });
     } catch (e) {
       setValidation({ valid: false, message: explainReleaseError(e, t, P.replayFailed) });
     } finally {
@@ -160,173 +310,653 @@ export function Policies() {
     setUploadName(file.name);
   };
 
-  const activePolicy = policies.find((item) => item.tool === selectedTool);
-  // The server has replay cases only for its built-in policies, never for a bundle.
-  const isBundle = !!activePolicy?.access;
+  const filteredPolicies = policies.filter((p) => {
+    const q = sidebarQuery.trim().toLowerCase();
+    if (!q) return true;
+    return p.tool.toLowerCase().includes(q) || (p.display_name || toolWord(p.tool)).toLowerCase().includes(q);
+  });
 
-  const rules = activePolicy?.rules || [];
-  const notifies = rules.some((r) => r.notify?.length);
-  const invalidCount = (report?.results || []).filter(
-    (r) => r.baseline.reason_code === 'INVALID_ACTION' || r.candidate?.reason_code === 'INVALID_ACTION' || r.baseline.reason_code === 'EVALUATION_ERROR',
-  ).length;
+  const breakdown = report ? summarizeReplayReport(report) : null;
+  const triggerLabels = {
+    summaryRequire: G.summaryRequire,
+    summaryAdvanced: G.summaryAdvanced,
+    summaryAnd: G.summaryAnd,
+    summaryOr: G.summaryOr,
+  };
 
   return (
-    <div className="space-y-3">
-      <PageHead title={t.console.policies}>
-        {selectedTool && <Link className="btn-quiet" to={'/actions/' + encodeURIComponent(selectedTool)}>{t.console.actions} ↗</Link>}
-        {policies.length > 1 && <Tabs label={ui.chooseTool} value={selectedTool} onChange={onSelectTool}
-          items={policies.map((p) => ({ key: p.tool, title: p.tool, badge: track === 'watches' ? p.watch_count : p.rule_count, label: <><ToolTile tool={p.tool} className="-my-1 h-7 w-7" />{toolWord(p.tool)}</> }))} />}
-        <Tabs label={t.watches.watchTrack} value={track} onChange={onSelectTrack} items={[
-          { key: 'decisions', label: t.watches.decisionTrack, badge: activePolicy?.rule_count },
-          { key: 'watches', label: t.watches.watchTrack, badge: activePolicy?.watch_count },
-        ]} />
-        {track === 'decisions' && <Tabs label={P.title} value={view} onChange={setView} items={[
-          { key: 'rules', label: P.activeRulesTitle },
-          { key: 'edit', label: ui.editTitle },
-          ...(admin ? [{ key: 'release' as const, label: t.releases.title }] : []),
-        ]} />}
-      </PageHead>
-
-      {track === 'watches' ? (
-        <WatchStudio tool={selectedTool} isBundle={isBundle} />
-      ) : (
-      <>
-      <div hidden={view !== 'rules'} className="space-y-3">
-        {rules.length > 0 && (
-          <section className="card overflow-x-auto" aria-label={P.activeRulesTitle}>
-            <table className="w-full min-w-[42rem] text-left">
-              <thead className="table-head [&_tr]:border-t-0">
-                <tr>{[P.colReason, P.colDecision, ui.whoApproves, ...(notifies ? [ui.notifies] : []), P.colRuleId].map((name) => <th key={name}>{name}</th>)}</tr>
-              </thead>
-              <tbody className="table-body">
-                {rules.map((r) => (
-                  <tr key={r.id}>
-                    <td className="font-semibold text-slate-900" title={r.reason_code}>{reason(r.reason_code)}</td>
-                    <td><StatusBadge value={r.decision} /></td>
-                    <td className="text-slate-800">
-                      {r.approval_route ? <span title={r.approval_route} className="font-medium">{route(r.approval_route)}</span> : '—'}
-                      {r.disallow_self_approval && <span className="ml-2 text-xs text-slate-500">{P.noSelfApproval}</span>}
-                    </td>
-                    {notifies && <td className="font-mono text-xs text-slate-700">{r.notify?.join(', ') || '—'}</td>}
-                    <td className="font-mono text-xs text-slate-500 [overflow-wrap:anywhere]">{r.id}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </section>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <Link className="btn-link" to="/scenarios">← {cat('scenarios')}</Link>
+          <h1 className="page-title">{t.console.policies}</h1>
+        </div>
+        {selectedTool && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Link className="btn-quiet" to={'/actions/' + encodeURIComponent(selectedTool)}>
+              {t.console.actions}
+              <ArrowUpRight size={14} aria-hidden="true" />
+            </Link>
+            <Link className="btn-quiet" to={'/audit?tool=' + encodeURIComponent(selectedTool)}>
+              {G.detailAuditLink}
+              <ArrowUpRight size={14} aria-hidden="true" />
+            </Link>
+          </div>
         )}
-        {activePolicy && <PolicySource policy={activePolicy} admin={admin} />}
-        {activePolicy && <BundleSettings policy={activePolicy} />}
       </div>
 
-      {admin && activePolicy && view === 'release' && (
-        <Releases key={activePolicy.tool} policy={activePolicy} selected={releaseId} savedId={savedId} onSelect={openRelease} onWrite={writeRelease} onActivated={reload} />
-      )}
-
-      <section hidden={view !== 'edit'} aria-label={ui.editTitle} className="space-y-3">
-        {validation && <Note kind={validation.valid ? 'ok' : 'err'}>{validation.message}</Note>}
-
-        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-          <section className="card flex flex-col overflow-hidden">
-            <div className="card-head">
-              <h3 className="card-title">{P.draftTitle}</h3>
-              <div className="flex flex-wrap items-center gap-2">
-                <button type="button" disabled={busy || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">{P.validateBtn}</button>
-                {admin && (
-                  <button type="button" disabled={busy || !draftYAML.trim()} aria-describedby="save-release-hint" onClick={() => void saveRelease()} className="btn-quiet">
-                    {t.releases.saveDraft}
-                  </button>
-                )}
-              </div>
+      <div className="grid items-start gap-4 lg:grid-cols-[17.5rem_minmax(0,1fr)]">
+        {/* Left Sidebar: Searchable Business Actions */}
+        <aside className="card overflow-hidden" aria-label={G.sidebarTitle}>
+          <div className="border-b border-border bg-[#fafafa] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="text-xs font-semibold uppercase tracking-[0.04em] text-slate-600">
+                {G.sidebarTitle}
+              </h2>
+              <span className="font-mono text-xs text-slate-500">{policies.length}</span>
             </div>
-            {admin && (
-              <p className="px-4 pb-3 text-slate-600">
-                {textTaken && <strong className="font-medium text-slate-900">{t.releases.textTaken} </strong>}
-                <span id="save-release-hint">{t.releases.saveDraftHint}</span>
-              </p>
+            <label className="finder mt-2 bg-white">
+              <Search size={14} />
+              <input
+                type="search"
+                value={sidebarQuery}
+                onChange={(e) => setSidebarQuery(e.target.value)}
+                placeholder={G.sidebarSearch}
+                aria-label={G.sidebarSearch}
+              />
+            </label>
+          </div>
+          <div className="max-h-[36rem] divide-y divide-border overflow-y-auto">
+            {filteredPolicies.length === 0 ? (
+              <p className="p-4 text-center text-xs text-slate-500">{G.sidebarEmpty}</p>
+            ) : (
+              filteredPolicies.map((p) => {
+                const active = p.tool === selectedTool;
+                return (
+                  <button
+                    key={p.tool}
+                    type="button"
+                    aria-current={active ? 'true' : undefined}
+                    onClick={() => onSelectTool(p.tool)}
+                    className={`flex w-full items-start gap-2.5 px-3 py-3 text-left transition ${
+                      active
+                        ? 'bg-[#f4f4f5] shadow-[inset_3px_0_0_#2563eb]'
+                        : 'bg-white hover:bg-[#fafafa]'
+                    }`}
+                  >
+                    <ToolTile tool={p.tool} className="mt-0.5 h-7 w-7" />
+                    <div className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-semibold text-slate-900">
+                        {p.display_name || toolWord(p.tool)}
+                      </span>
+                      <span className="mt-0.5 block truncate font-mono text-[11px] text-slate-500">
+                        {p.tool}
+                      </span>
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-600">
+                        <span>{fill(G.sidebarMeta, { rules: p.rule_count, watches: watchCount(p) })}</span>
+                        <code className="font-mono text-[10px] text-slate-400" title={p.policy_version}>
+                          {p.policy_version.slice(0, 10)}
+                        </code>
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
             )}
-            <textarea
-              ref={editor}
-              aria-label={P.draftTitle}
-              value={draftYAML}
-              onChange={(e) => setDraftYAML(e.target.value)}
-              spellCheck={false}
-              rows={12}
-              className="min-h-[18rem] w-full flex-1 resize-none rounded-b-[6px] border-t border-border bg-[#fafafa] p-4 font-mono text-xs leading-relaxed text-slate-900 xl:min-h-[calc(100vh-19.5rem)]"
-            />
-          </section>
+          </div>
+        </aside>
 
-          <section className="card flex flex-col overflow-hidden">
-            <div className="card-head">
-              <h3 className="card-title">{P.replayTitle}</h3>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  aria-label={P.colCase}
-                  value={uploadedJSONL ? 'upload' : fixtureName}
-                  onChange={(e) => {
-                    setUploadedJSONL('');
-                    setUploadName('');
-                    setFixtureName(e.target.value);
-                  }}
-                  className="input !mt-0 !w-auto max-w-full"
+        {/* Right Main Area: 2 Independent Tracks (Business Decision Rules vs Watch & Alert Rules) */}
+        <div className="min-w-0 space-y-3">
+          {activePolicy && (
+            <section className="card p-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <ToolTile tool={activePolicy.tool} className="h-9 w-9" />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-base font-semibold text-slate-900">{activePolicy.display_name || toolWord(activePolicy.tool)}</h2>
+                      <code className="break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-600">
+                        {activePolicy.tool}@v{activePolicy.tool_version}
+                      </code>
+                    </div>
+                    <p className="mt-0.5 text-xs text-slate-500">
+                      {track === 'decisions' ? G.trackDecisionsHint : G.trackWatchesHint}
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Clean 2-track switcher */}
+              <div className="mt-3 grid gap-2 sm:grid-cols-2" role="group" aria-label={G.trackLabel}>
+                <button
+                  type="button"
+                  aria-pressed={track === 'decisions'}
+                  onClick={() => onSelectTrack('decisions')}
+                  className={`flex items-center justify-between gap-2 rounded-[5px] border px-3 py-2.5 text-left transition ${
+                    track === 'decisions'
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-border bg-white text-slate-800 hover:border-slate-400'
+                  }`}
                 >
-                  <option value={selectedTool || 'refund_order'}>{isBundle ? P.noBuiltinCases : `${P.builtinPrefix} ${toolWord(selectedTool || 'refund_order')}`}</option>
-                  {uploadedJSONL && <option value="upload">{P.filePrefix} {uploadName}</option>}
-                </select>
-                <label className="btn-quiet cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-accent-600">
-                  <Upload className="h-4 w-4" aria-hidden="true" />JSONL
-                  <input type="file" accept=".jsonl,.json,.txt" className="sr-only" onChange={(e) => void onFileUpload(e.target.files?.[0])} />
-                </label>
-                <button type="button" disabled={busy || !draftYAML.trim() || (isBundle && !uploadedJSONL)} onClick={() => void onReplay()} className="btn-primary">
-                  <Play className="h-4 w-4" aria-hidden="true" />{P.runReplayBtn}
+                  <span className="flex items-center gap-2 text-sm font-semibold">
+                    <Shield size={15} aria-hidden="true" />
+                    {G.trackDecisions}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-xs ${
+                      track === 'decisions' ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {activePolicy.rule_count}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={track === 'watches'}
+                  onClick={() => onSelectTrack('watches')}
+                  className={`flex items-center justify-between gap-2 rounded-[5px] border px-3 py-2.5 text-left transition ${
+                    track === 'watches'
+                      ? 'border-slate-900 bg-slate-900 text-white'
+                      : 'border-border bg-white text-slate-800 hover:border-slate-400'
+                  }`}
+                >
+                  <span className="flex items-center gap-2 text-sm font-semibold">
+                    <Bell size={15} aria-hidden="true" />
+                    {G.trackWatches}
+                  </span>
+                  <span
+                    className={`rounded px-1.5 py-0.5 font-mono text-xs ${
+                      track === 'watches' ? 'bg-white/15 text-white' : 'bg-slate-100 text-slate-600'
+                    }`}
+                  >
+                    {watchCount(activePolicy)}
+                  </span>
                 </button>
               </div>
-            </div>
+            </section>
+          )}
 
-            {!report ? (
-              <div className="flex min-h-[14rem] flex-1 flex-col items-center justify-center p-4 text-center text-sm text-slate-500"><Art name="records" className="mb-2.5 h-9 w-9" />{P.emptyReplay}</div>
-            ) : (
-              <div className="flex-1 overflow-auto xl:max-h-[calc(100vh-19.5rem)]">
-                <p className="flex flex-wrap gap-x-6 gap-y-1 border-b border-border bg-[#fafafa] px-4 py-2 font-mono text-xs text-slate-700">
-                  <span>{P.totalLabel} <strong className="text-slate-900">{report.total}</strong></span>
-                  <span className="inline-flex items-center gap-1.5">
-                    {report.changed > 0 && <span className="h-1.5 w-1.5 rounded-full bg-accent-600" aria-hidden="true" />}
-                    {P.changedLabel} <strong className="text-slate-900">{report.changed}</strong>
-                  </span>
-                  {invalidCount > 0 && (
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-1.5 w-1.5 rounded-full bg-[#dc2626]" aria-hidden="true" />
-                      {P.invalidLabel} <strong className="text-slate-900">{invalidCount}</strong>
-                    </span>
-                  )}
-                </p>
-                <table className="w-full min-w-[40rem] text-left">
-                  <thead className="table-head">
-                    <tr>{[P.colCase, P.colBaseline, P.colDraft].map((name) => <th key={name}>{name}</th>)}</tr>
-                  </thead>
-                  <tbody className="table-body">
-                    {report.results.map((r) => (
-                      <tr key={r.case} className={r.changed ? 'bg-[#fafafa]' : ''}>
-                        <td>
-                          <span className="inline-flex items-center gap-1.5 text-slate-900" title={r.baseline.reason_code}>
-                            {r.changed && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-600" aria-hidden="true" />}
-                            <span className={r.changed ? 'font-semibold' : ''}>{reason(r.baseline.reason_code)}{r.changed && r.candidate ? ` → ${reason(r.candidate.reason_code)}` : ''}</span>
-                          </span>
-                          <span className="block font-mono text-xs text-slate-500">{r.case}</span>
-                        </td>
-                        <td><StatusBadge value={r.baseline.decision} /></td>
-                        <td>{r.candidate ? <StatusBadge value={r.candidate.decision} /> : '—'}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
+          {track === 'watches' ? (
+            <WatchStudio key={selectedTool} tool={selectedTool} isBundle={isBundle} onActiveCount={rememberCount} />
+          ) : (
+            <div className="space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3 rounded-[5px] border border-border bg-white px-3 py-2.5">
+                <div className="min-w-0">
+                  <p className="text-sm font-semibold text-slate-900">{G.trackDecisions}</p>
+                  <p className="mt-0.5 text-xs text-slate-500">
+                    {view === 'rules' ? G.subtabActive : view === 'edit' ? cat('editRule') : G.subtabReleases}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={G.trackDecisions}>
+                  <button type="button" className="btn-primary" disabled={busy || actionInfo?.tool !== selectedTool} onClick={()=>void beginRule(true)}>+ {cat('newRule')}</button>
+                  {[
+                    { key: 'rules' as const, label: G.subtabActive, badge: rules.length },
+                    { key: 'edit' as const, label: cat('editRule') },
+                    ...(admin ? [{ key: 'release' as const, label: G.subtabReleases }] : []),
+                  ].map((item) => (
+                    <button
+                      key={item.key}
+                      type="button"
+                      aria-pressed={view === item.key}
+                      disabled={busy}
+                      onClick={() => item.key === 'edit' ? void beginRule(false) : setView(item.key)}
+                      className={`inline-flex items-center gap-1.5 rounded-[4px] border px-2.5 py-1.5 text-xs font-medium transition ${
+                        view === item.key
+                          ? 'border-slate-900 bg-slate-900 text-white'
+                          : 'border-border bg-white text-slate-700 hover:border-slate-400 hover:bg-[#fafafa]'
+                      }`}
+                    >
+                      {item.label}
+                      {item.badge !== undefined && (
+                        <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${view === item.key ? 'bg-white/15' : 'bg-slate-100 text-slate-600'}`}>
+                          {item.badge}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
               </div>
-            )}
-          </section>
+
+              {/* 1. ACTIVE RULES (Business-Readable Table + Normal/Advanced Detail View) */}
+              {view === 'rules' && (
+                <div className="space-y-3">
+                  {rules.length > 0 && (
+                    <section className="space-y-2" aria-label={P.activeRulesTitle}>
+                      {rules.map((r) => {
+                        const trig = summarizeRuleTrigger(r, triggerLabels);
+                        const isSelected = selectedRule?.id === r.id;
+                        return (
+                          <article
+                            key={r.id}
+                            className={`overflow-hidden rounded-[6px] border bg-white transition ${
+                              isSelected ? 'border-slate-900 ring-1 ring-slate-900/10' : 'border-border hover:border-slate-400'
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              aria-expanded={isSelected}
+                              onClick={() => setSelectedRuleId((current) => (current === r.id ? '' : r.id))}
+                              className="flex w-full items-start justify-between gap-4 px-4 py-3 text-left"
+                            >
+                              <span className="min-w-0">
+                                <span className="flex flex-wrap items-center gap-2">
+                                  <span className="font-semibold text-slate-900" title={r.reason_code}>
+                                    {reason(r.reason_code)}
+                                  </span>
+                                  {trig.isAdvanced && (
+                                    <span className="rounded-[4px] border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-900">
+                                      {G.advancedBadge}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="mt-1 block text-sm text-slate-600">{trig.text}</span>
+                              </span>
+                              <span className="shrink-0"><StatusBadge value={r.decision} /></span>
+                            </button>
+                            <div className="grid gap-3 border-t border-border bg-[#fafafa] px-4 py-3 text-xs sm:grid-cols-3">
+                              <div>
+                                <p className="text-slate-500">{G.detailOutcome}</p>
+                                <p className="mt-0.5 font-medium text-slate-900">{G.decisions[r.decision] || r.decision}</p>
+                              </div>
+                              <div>
+                                <p className="text-slate-500">{G.detailApprover}</p>
+                                <p className="mt-0.5 font-medium text-slate-900">
+                                  {r.approval_route ? route(r.approval_route) : G.noApproverNeeded}
+                                </p>
+                              </div>
+                              <div>
+                                <p className="text-slate-500">{G.detailNotify}</p>
+                                <p className="mt-0.5 font-medium text-slate-900">
+                                  {r.notify?.length ? r.notify.map((n) => `#${n}`).join(', ') : G.noNotifyConfigured}
+                                </p>
+                              </div>
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </section>
+                  )}
+
+                  {/* Selected Rule Detail: Normal view vs Advanced view */}
+                  {selectedRule && activePolicy && (
+                    <section className="card overflow-hidden">
+                      <div className="card-head">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="card-title">{reason(selectedRule.reason_code)}</h3>
+                          <StatusBadge value={selectedRule.decision} />
+                        </div>
+                        <div className="inline-flex rounded-[5px] border border-border bg-white p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setDetailMode('normal')}
+                            className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-xs font-medium ${
+                              detailMode === 'normal' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Eye size={13} aria-hidden="true" />
+                            {G.viewModeNormal}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDetailMode('advanced')}
+                            className={`inline-flex items-center gap-1.5 rounded-[4px] px-2.5 py-1 text-xs font-medium ${
+                              detailMode === 'advanced' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <Code2 size={13} aria-hidden="true" />
+                            {G.viewModeAdvanced}
+                          </button>
+                        </div>
+                      </div>
+
+                      {detailMode === 'normal' ? (
+                        <dl className="grid gap-4 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+                          <div className="space-y-1">
+                            <dt className="text-xs font-medium text-slate-500">{G.detailTrigger}</dt>
+                            <dd className="font-mono text-xs text-slate-900 [overflow-wrap:anywhere]">
+                              {summarizeRuleTrigger(selectedRule, triggerLabels).text}
+                            </dd>
+                            {summarizeRuleTrigger(selectedRule, triggerLabels).usesNumeric && (
+                              <p className="text-[11px] text-slate-500">{G.rawUnitNote}</p>
+                            )}
+                          </div>
+                          <div className="space-y-1">
+                            <dt className="text-xs font-medium text-slate-500">{G.detailOutcome}</dt>
+                            <dd className="text-slate-900">{G.decisions[selectedRule.decision] || selectedRule.decision}</dd>
+                          </div>
+                          <div className="space-y-1">
+                            <dt className="text-xs font-medium text-slate-500">{G.detailApprover}</dt>
+                            <dd className="text-slate-900">
+                              {selectedRule.approval_route ? route(selectedRule.approval_route) : G.noApproverNeeded}
+                            </dd>
+                          </div>
+                          <div className="space-y-1">
+                            <dt className="text-xs font-medium text-slate-500">{G.detailSelfApproval}</dt>
+                            <dd className="text-slate-900">
+                              {selectedRule.decision !== 'approve'
+                                ? '—'
+                                : selectedRule.disallow_self_approval
+                                  ? G.detailSelfDisallowed
+                                  : G.detailSelfAllowed}
+                            </dd>
+                          </div>
+                          <div className="space-y-1">
+                            <dt className="text-xs font-medium text-slate-500">{G.detailNotify}</dt>
+                            <dd className="font-mono text-xs text-slate-900">
+                              {selectedRule.notify?.length ? selectedRule.notify.map((n) => `#${n}`).join(', ') : G.noNotifyConfigured}
+                            </dd>
+                          </div>
+                          <div className="space-y-1">
+                            <dt className="text-xs font-medium text-slate-500">{G.detailStatus}</dt>
+                            <dd className="text-slate-900">
+                              {activePolicy.unavailable ? G.statusUnavailable : G.statusActive}
+                            </dd>
+                          </div>
+                        </dl>
+                      ) : (
+                        <div className="space-y-3 p-4 text-sm">
+                          <dl className="grid gap-x-8 gap-y-2.5 sm:grid-cols-2">
+                            <div className="flex items-baseline justify-between gap-3 border-b border-slate-100 pb-2">
+                              <dt className="text-xs text-slate-500">{G.detailRuleId}</dt>
+                              <dd className="font-mono text-xs text-slate-900">{selectedRule.id}</dd>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-3 border-b border-slate-100 pb-2">
+                              <dt className="text-xs text-slate-500">{G.detailReasonCode}</dt>
+                              <dd className="font-mono text-xs text-slate-900">{selectedRule.reason_code}</dd>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-3 border-b border-slate-100 pb-2">
+                              <dt className="text-xs text-slate-500">{G.detailPolicyVersion}</dt>
+                              <dd><CopyHash value={activePolicy.policy_version} length={18} /></dd>
+                            </div>
+                            <div className="flex items-baseline justify-between gap-3 border-b border-slate-100 pb-2">
+                              <dt className="text-xs text-slate-500">{G.detailSource}</dt>
+                              <dd className="font-mono text-xs text-slate-900">
+                                {activePolicy.source === 'console'
+                                  ? `release ${activePolicy.release_id || ''} (seq ${activePolicy.seq || 0})`
+                                  : activePolicy.source || 'file'}
+                              </dd>
+                            </div>
+                          </dl>
+
+                          {selectedRule.require?.length ? (
+                            <div>
+                              <p className="text-xs font-medium text-slate-500">{G.detailRequire}</p>
+                              <pre className="mt-1 rounded-[5px] border border-border bg-[#fafafa] p-3 font-mono text-xs text-slate-900">
+                                {JSON.stringify(selectedRule.require, null, 2)}
+                              </pre>
+                            </div>
+                          ) : (
+                            <div>
+                              <p className="text-xs font-medium text-slate-500">{G.detailCondition}</p>
+                              <pre className="mt-1 overflow-x-auto rounded-[5px] border border-border bg-[#fafafa] p-3 font-mono text-xs text-slate-900">
+                                {selectedRule.condition || '—'}
+                              </pre>
+                            </div>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-3">
+                            <Link className="btn-link text-xs" to={'/audit?tool=' + encodeURIComponent(activePolicy.tool)}>
+                              {G.detailAuditLink} ↗
+                            </Link>
+                          </div>
+
+                          <Section title={G.detailYamlTitle}>
+                            <pre className="max-h-64 overflow-auto rounded-[5px] border border-border bg-[#fafafa] p-3 font-mono text-xs text-slate-800">
+                              {activePolicy.yaml}
+                            </pre>
+                          </Section>
+                        </div>
+                      )}
+                    </section>
+                  )}
+
+                  {activePolicy && <PolicySource policy={activePolicy} admin={admin} collapsed={view === 'rules'} />}
+                  {activePolicy && <BundleSettings policy={activePolicy} />}
+                </div>
+              )}
+
+              {/* 2. RELEASES & ROLLBACK (Preserving full real release lifecycle) */}
+              {admin && activePolicy && view === 'release' && (
+                <Releases
+                  key={activePolicy.tool}
+                  policy={activePolicy}
+                  selected={releaseId}
+                  savedId={savedId}
+                  onSelect={openRelease}
+                  onWrite={writeRelease}
+                  onActivated={reload}
+                />
+              )}
+
+              {/* 3. VISUAL & YAML DRAFT + REAL REPLAY DIFF */}
+              {view === 'edit' && (
+                <section aria-label={ui.editTitle} className="space-y-3">
+                  {!admin && <Note kind="info">{G.draftAdminHint}</Note>}
+                  {validation && <Note kind={validation.valid ? 'ok' : 'err'}>{validation.message}</Note>}
+
+                  <div className="grid grid-cols-1 gap-3 2xl:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
+                    {/* Draft editor */}
+                    <section className="card flex flex-col overflow-hidden">
+                      <div className="card-head">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h3 className="card-title">{P.draftTitle}</h3>
+                          <div className="inline-flex rounded-[5px] border border-border bg-white p-0.5">
+                            <button
+                              type="button"
+                              onClick={() => void onSwitchEditorMode('visual')}
+                              className={`inline-flex items-center gap-1 rounded-[4px] px-2.5 py-1 text-xs font-medium ${
+                                editorMode === 'visual' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              <SlidersHorizontal size={12} aria-hidden="true" />
+                              {G.editorModeVisual}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void onSwitchEditorMode('yaml')}
+                              className={`inline-flex items-center gap-1 rounded-[4px] px-2.5 py-1 text-xs font-medium ${
+                                editorMode === 'yaml' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:bg-slate-100'
+                              }`}
+                            >
+                              <Code2 size={12} aria-hidden="true" />
+                              {G.editorModeYaml}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button type="button" disabled={busy || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">
+                            {P.validateBtn}
+                          </button>
+                          {admin && (
+                            <button
+                              type="button"
+                              disabled={busy || !draftYAML.trim()}
+                              aria-describedby="save-release-hint"
+                              onClick={() => void saveRelease()}
+                              className="btn-primary"
+                            >
+                              {t.releases.saveDraft}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {admin && (
+                        <p className="border-b border-border bg-white px-4 py-2 text-xs text-slate-600">
+                          {textTaken && <strong className="font-medium text-slate-900">{t.releases.textTaken} </strong>}
+                          <span id="save-release-hint">{t.releases.saveDraftHint}</span>
+                        </p>
+                      )}
+
+                      {!admin && <div className="border-b border-border p-3 text-xs">{meta?.demo_mode ? cat('demoDraft') : cat('draftOnly')}</div>}
+                      {editorMode === 'visual' ? (
+                        <div className="max-h-[44rem] overflow-y-auto bg-[#fafafa] p-3">
+                          <PolicyEditor
+                            rules={editableRules}
+                            actionInfo={actionInfo}
+                            activePolicy={activePolicy}
+                            disabled={busy}
+                            onChange={onVisualRulesChange}
+                          />
+                        </div>
+                      ) : (
+                        <textarea
+                          ref={editor}
+                          aria-label={P.draftTitle}
+                          value={draftYAML}
+                          onChange={(e) => {
+                            setDraftYAML(e.target.value);
+                            setYamlDirty(true);
+                          }}
+                          spellCheck={false}
+                          rows={16}
+                          className="min-h-[24rem] w-full flex-1 resize-none rounded-b-[6px] bg-[#fafafa] p-4 font-mono text-xs leading-relaxed text-slate-900"
+                        />
+                      )}
+                    </section>
+
+                    {/* Real Replay Diff Panel */}
+                    <section className="card flex flex-col overflow-hidden">
+                      <div className="card-head">
+                        <h3 className="card-title">{P.replayTitle}</h3>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <select
+                            aria-label={P.colCase}
+                            value={uploadedJSONL ? 'upload' : fixtureName}
+                            onChange={(e) => {
+                              setUploadedJSONL('');
+                              setUploadName('');
+                              setFixtureName(e.target.value);
+                            }}
+                            className="input !mt-0 !w-auto max-w-full"
+                          >
+                            <option value={selectedTool || 'refund_order'}>
+                              {isBundle ? P.noBuiltinCases : `${P.builtinPrefix} ${toolWord(selectedTool || 'refund_order')}`}
+                            </option>
+                            {uploadedJSONL && <option value="upload">{P.filePrefix} {uploadName}</option>}
+                          </select>
+                          <label className="btn-quiet cursor-pointer focus-within:outline focus-within:outline-2 focus-within:outline-accent-600">
+                            <Upload className="h-4 w-4" aria-hidden="true" />JSONL
+                            <input type="file" accept=".jsonl,.json,.txt" className="sr-only" onChange={(e) => void onFileUpload(e.target.files?.[0])} />
+                          </label>
+                          <button
+                            type="button"
+                            disabled={busy || !draftYAML.trim() || (isBundle && !uploadedJSONL)}
+                            onClick={() => void onReplay()}
+                            className="btn-primary"
+                          >
+                            <Play className="h-4 w-4" aria-hidden="true" />
+                            {P.runReplayBtn}
+                          </button>
+                        </div>
+                      </div>
+
+                      {!report || !breakdown ? (
+                        <div className="flex min-h-[16rem] flex-1 flex-col items-center justify-center p-6 text-center text-sm text-slate-500">
+                          <Art name="records" className="mb-2.5 h-9 w-9" />
+                          {P.emptyReplay}
+                        </div>
+                      ) : (
+                        <div className="flex-1 overflow-auto 2xl:max-h-[44rem]">
+                          <div className="grid grid-cols-2 gap-2 border-b border-border bg-[#fafafa] p-3 font-mono text-xs sm:grid-cols-3">
+                            <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                              <span className="block text-[10px] text-slate-500">{P.totalLabel}</span>
+                              <strong className="text-sm text-slate-900">{breakdown.total}</strong>
+                            </div>
+                            <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                              <span className="block text-[10px] text-slate-500">{G.replayDecisionChanges}</span>
+                              <strong className={`text-sm ${breakdown.decisionChanges > 0 ? 'text-amber-700' : 'text-slate-900'}`}>
+                                {breakdown.decisionChanges}
+                              </strong>
+                            </div>
+                            <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                              <span className="block text-[10px] text-slate-500">{G.replayApprovalChanges}</span>
+                              <strong className="text-sm text-slate-900">{breakdown.approvalChanges}</strong>
+                            </div>
+                            <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                              <span className="block text-[10px] text-slate-500">{G.replayNotifyChanges}</span>
+                              <strong className="text-sm text-slate-900">{breakdown.notifyChanges}</strong>
+                            </div>
+                            <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                              <span className="block text-[10px] text-slate-500">{P.changedLabel}</span>
+                              <strong className="text-sm text-slate-900">{breakdown.changed}</strong>
+                            </div>
+                            <div className="rounded border border-border bg-white px-2.5 py-1.5">
+                              <span className="block text-[10px] text-slate-500">{P.invalidLabel}</span>
+                              <strong className={`text-sm ${breakdown.invalidCount > 0 ? 'text-[#dc2626]' : 'text-slate-900'}`}>
+                                {breakdown.invalidCount}
+                              </strong>
+                            </div>
+                          </div>
+
+                          {breakdown.changed === 0 && (
+                            <p className="border-b border-border bg-emerald-50/40 px-4 py-2 text-xs text-emerald-800">
+                              {fill(G.replayNoDiffHint, { total: breakdown.total })}
+                            </p>
+                          )}
+
+                          <table className="w-full min-w-[34rem] text-left">
+                            <thead className="table-head">
+                              <tr>
+                                <th>{P.colCase}</th>
+                                <th>{P.colBaseline}</th>
+                                <th>{P.colDraft}</th>
+                              </tr>
+                            </thead>
+                            <tbody className="table-body">
+                              {report.results.map((r) => {
+                                const bRoutes = (r.baseline.approval_routes || []).join(', ') || '—';
+                                const cRoutes = (r.candidate?.approval_routes || []).join(', ') || '—';
+                                const bNotify = (r.baseline.notify_channels || []).join(', ') || '—';
+                                const cNotify = (r.candidate?.notify_channels || []).join(', ') || '—';
+                                return (
+                                  <tr key={r.case} className={r.changed ? 'bg-[#fafafa]' : ''}>
+                                    <td>
+                                      <span className="inline-flex items-center gap-1.5 text-slate-900" title={r.baseline.reason_code}>
+                                        {r.changed && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent-600" aria-hidden="true" />}
+                                        <span className={r.changed ? 'font-semibold' : ''}>
+                                          {reason(r.baseline.reason_code)}
+                                          {r.changed && r.candidate ? ` → ${reason(r.candidate.reason_code)}` : ''}
+                                        </span>
+                                      </span>
+                                      <span className="block font-mono text-xs text-slate-500">{r.case}</span>
+                                      {r.candidate && bRoutes !== cRoutes && (
+                                        <span className="mt-0.5 block font-mono text-[11px] text-amber-800">
+                                          {fill(G.replayRouteChanged, { before: bRoutes, after: cRoutes })}
+                                        </span>
+                                      )}
+                                      {r.candidate && bNotify !== cNotify && (
+                                        <span className="mt-0.5 block font-mono text-[11px] text-slate-600">
+                                          {fill(G.replayNotifyChanged, { before: bNotify, after: cNotify })}
+                                        </span>
+                                      )}
+                                    </td>
+                                    <td><StatusBadge value={r.baseline.decision} /></td>
+                                    <td>
+                                      {r.candidate ? (
+                                        <StatusBadge value={r.candidate.decision} />
+                                      ) : (
+                                        <span className="inline-flex items-center gap-1 text-xs text-slate-400">
+                                          <AlertTriangle size={12} aria-hidden="true" />—
+                                        </span>
+                                      )}
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </section>
+                  </div>
+                </section>
+              )}
+            </div>
+          )}
         </div>
-      </section>
-      </>
-      )}
+      </div>
     </div>
   );
 }

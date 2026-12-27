@@ -165,7 +165,11 @@ func (s *Service) DefinitionsFor(b identity.Binding) []envelope.ActionDefinition
 	out := []envelope.ActionDefinition{}
 	for _, reg := range s.tools.all() {
 		if reg.permits(b.TenantID, b.Agent, b.Actor) {
-			out = append(out, reg.Engine.Definition())
+			d := reg.Engine.Definition()
+			if label, _ := reg.GateLabel(); label != "" {
+				d.Description = label + " · " + d.Description
+			}
+			out = append(out, d)
 		}
 	}
 	return out

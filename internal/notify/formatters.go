@@ -285,7 +285,7 @@ func buildMarkdownBody(title string, msg Message) string {
 	fmt.Fprintf(&b, "- **Action ID**: `%s`\n", msg.ActionID)
 	if msg.Watch != nil {
 		fmt.Fprintf(&b, "- **Stage**: `%s` (executed: `%v`)\n", msg.Watch.Stage, msg.Watch.Executed)
-		fmt.Fprintf(&b, "- **Decision / Initial State**: `%s` / `%s`\n", strings.ToUpper(msg.Decision), watchStateText(msg))
+		fmt.Fprintf(&b, "- **Decision / State at match**: `%s` / `%s`\n", strings.ToUpper(msg.Decision), watchStateText(msg))
 		for _, r := range msg.Watch.Rules {
 			if len(r.MatchedFields) > 0 {
 				fmt.Fprintf(&b, "- **Watch**: `[%s]` %s (`%s` · fields: `%s`)\n",

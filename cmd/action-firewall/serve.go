@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -996,7 +997,11 @@ const (
 	demoTokComAuditor      = "demo-com-auditor-012345678"
 )
 
-// newDemoTokenMaps constructs isolated local demo identities for both workspaces
+// Company sessions use distinct credentials. Legacy tokens never gain access
+// to the company or get redirected across tenants.
+func companyToken(token string) string { return "company-" + token }
+
+// newDemoTokenMaps constructs isolated local demo identities
 // without reading any production caller/approver environment variables.
 func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.ApproverIdentity, []api.DemoRole) {
 	callers := map[string]identity.Binding{
@@ -1097,7 +1102,7 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 			ID: "platform_admin", Label: "Platform Admin", Kind: "approver",
 			TenantID: demobackend.WorkspaceCommerce, Workspace: demobackend.WorkspaceCommerce,
 			AllowedRoutes: []string{"*"}, CanManage: true, WatchAdmin: true, Token: demoTokComAdmin,
-			Description: "Full commerce admin & Watch Admin (all routes, UNKNOWN reconciliation, quarantine review)",
+			Description: "Platform admin & Watch Admin (all routes, UNKNOWN reconciliation, quarantine review)",
 		},
 		{
 			ID: "com_auditor", Label: "Auditor (Read-only)", Kind: "approver",
@@ -1105,6 +1110,22 @@ func newDemoTokenMaps() (map[string]identity.Binding, map[string]identity.Approv
 			AllowedRoutes: []string{}, Token: demoTokComAuditor,
 			Description: "Read-only audit explorer and policy inspection",
 		},
+	}
+	// Reuse the same route grants, not a union of everyone's permissions.
+	for token, binding := range maps.Clone(callers) {
+		binding.TenantID = demobackend.WorkspaceCompany
+		callers[companyToken(token)] = binding
+	}
+	for _, role := range roles {
+		if role.ID == "com_auditor" {
+			continue // just one read-only persona for the whole company
+		}
+		identity := approvers[role.Token]
+		identity.TenantID = demobackend.WorkspaceCompany
+		role.Workspace, role.TenantID = identity.TenantID, identity.TenantID
+		role.Token = companyToken(role.Token)
+		approvers[role.Token] = identity
+		roles = append(roles, role)
 	}
 	return callers, approvers, roles
 }
@@ -1150,29 +1171,15 @@ type httpDemoHandler struct {
 }
 
 func (d *httpDemoHandler) Workspaces() []api.DemoWorkspace {
-	return []api.DemoWorkspace{
-		{
-			ID:          demobackend.WorkspaceEngineering,
-			Label:       "Team Engineering",
-			DefaultRole: "user_alice",
-			Description: "Shared DB SQL write gate & CI PR merge gate with Four-Eyes non-self approval",
-		},
-		{
-			ID:          demobackend.WorkspaceCommerce,
-			Label:       "Payments & Finance",
-			DefaultRole: "finance_reviewer",
-			Description: "Customer refunds & cross-system partial settlement with balance guards",
-		},
-	}
+	return []api.DemoWorkspace{{
+		ID:          demobackend.WorkspaceCompany,
+		Label:       "Demo Company",
+		DefaultRole: "user_bob",
+	}}
 }
 
 func (d *httpDemoHandler) Roles() []api.DemoRole {
-	out := make([]api.DemoRole, 0, len(d.roles))
-	for _, r := range d.roles {
-		r.Token = ""
-		out = append(out, r)
-	}
-	return out
+	return d.RolesForWorkspace(demobackend.WorkspaceCompany)
 }
 
 func (d *httpDemoHandler) RolesForWorkspace(workspace string) []api.DemoRole {
@@ -1190,19 +1197,21 @@ func (d *httpDemoHandler) IssueSession(tenantID, roleID string) (api.DemoRole, s
 	if tenantID != "" && !isDemoWorkspace(tenantID) {
 		return api.DemoRole{}, "", fmt.Errorf("unknown demo workspace %q", tenantID)
 	}
+	if tenantID == "" {
+		tenantID = demobackend.WorkspaceCompany
+	}
 	if roleID == "" {
-		if tenantID == "" {
-			tenantID = demobackend.WorkspaceEngineering
-		}
-		for _, ws := range d.Workspaces() {
-			if ws.ID == tenantID {
-				roleID = ws.DefaultRole
-				break
-			}
+		switch tenantID {
+		case demobackend.WorkspaceEngineering:
+			roleID = "user_alice"
+		case demobackend.WorkspaceCommerce:
+			roleID = "finance_reviewer"
+		default:
+			roleID = d.Workspaces()[0].DefaultRole
 		}
 	}
 	for _, r := range d.roles {
-		if r.ID == roleID && r.Token != "" && (tenantID == "" || r.Workspace == tenantID) {
+		if r.ID == roleID && r.Token != "" && r.Workspace == tenantID {
 			pub := r
 			pub.Token = ""
 			return pub, r.Token, nil
@@ -1251,6 +1260,15 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return nil, err
 	}
 	ws := d.WorkspaceForTenant(tenant)
+	if ws == "" || before.Workspace != ws {
+		return nil, errors.New("invalid demo workspace")
+	}
+	if scenarioID != "cross_tenant_probe" && ws != demobackend.WorkspaceCompany {
+		engineering := strings.HasPrefix(scenarioID, "sql_") || strings.HasPrefix(scenarioID, "ci_")
+		if engineering != (ws == demobackend.WorkspaceEngineering) {
+			return nil, errors.New("request outside workspace")
+		}
+	}
 	var steps []map[string]any
 	finish := func(code int, out map[string]any, err error) (any, error) {
 		if err != nil {
@@ -1263,6 +1281,9 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		return result, nil
 	}
 	submit := func(tok string, action map[string]any) (int, map[string]any, error) {
+		if ws == demobackend.WorkspaceCompany {
+			tok = companyToken(tok)
+		}
 		code, out, checked, err := d.submit(ctx, tok, action)
 		if err != nil {
 			return 0, nil, err
@@ -1277,7 +1298,8 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 		steps = append(steps, step)
 		return code, out, nil
 	}
-	postBackend := func(path string, body any) error {
+	postBackend := func(path string, body map[string]any) error {
+		body["tenant_id"] = tenant
 		raw, _ := json.Marshal(body)
 		req, _ := http.NewRequestWithContext(ctx, http.MethodPost, d.backendURL+path, bytes.NewReader(raw))
 		req.Header.Set("Content-Type", "application/json")
@@ -1378,6 +1400,9 @@ func (d *httpDemoHandler) Trigger(ctx context.Context, tenant, scenarioID string
 				},
 				"intent_summary": "Foreign tenant PR intent for isolation probe",
 			}
+		}
+		if ws == demobackend.WorkspaceCompany {
+			myApproverTok = companyToken(demoTokEngApproverBob)
 		}
 		var foreignActionID string
 		{

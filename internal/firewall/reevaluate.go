@@ -111,7 +111,7 @@ func (s *Service) reevaluate(ctx context.Context, reg ActionRegistration, it sta
 		Evaluation: decided.ResultPayload, RequiredRoutes: decided.RequiredRoutes, ApprovalRules: decided.ApprovalRules,
 		PermitUntil: decided.PermitUntil, Facts: r.facts, Now: now,
 		Effects: j.effects(func(after staging.Intent) effect {
-			fx := effect{events: s.reevaluated(it, after, r, now)}
+			fx := effect{recheck: &r, events: s.reevaluated(it, after, r, now)}
 			switch after.State {
 			case staging.Approved:
 				return fx

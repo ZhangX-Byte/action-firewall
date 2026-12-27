@@ -220,6 +220,7 @@ func (s *Server) buildWatchNotificationPreviews(it staging.Intent, alerts []port
 	_ = json.Unmarshal(firewall.ShownAction(it), &action)
 
 	type coalesced struct {
+		stage             string
 		channelID         string
 		maxSeverity       watch.Severity
 		allIncludeSummary bool
@@ -235,9 +236,10 @@ func (s *Server) buildWatchNotificationPreviews(it staging.Intent, alerts []port
 	for _, a := range alerts {
 		sev := watch.Severity(a.Severity)
 		for _, d := range a.Deliveries {
-			cc, ok := byChannel[d.ChannelID]
+			key := d.ChannelID + "\x00" + a.Stage + "\x00" + d.OutboxEventID
+			cc, ok := byChannel[key]
 			if !ok {
-				cc = &coalesced{
+				cc = &coalesced{stage: a.Stage,
 					channelID:         d.ChannelID,
 					maxSeverity:       sev,
 					allIncludeSummary: d.IncludeSummary,
@@ -247,8 +249,8 @@ func (s *Server) buildWatchNotificationPreviews(it staging.Intent, alerts []port
 					shadow:            a.ShadowMode,
 					occurredAt:        a.CreatedAt,
 				}
-				byChannel[d.ChannelID] = cc
-				order = append(order, d.ChannelID)
+				byChannel[key] = cc
+				order = append(order, key)
 			} else {
 				if watch.SeverityRank(sev) > watch.SeverityRank(cc.maxSeverity) {
 					cc.maxSeverity = sev
@@ -265,8 +267,9 @@ func (s *Server) buildWatchNotificationPreviews(it staging.Intent, alerts []port
 	}
 
 	var out []map[string]any
-	for _, chID := range order {
-		cc := byChannel[chID]
+	for _, key := range order {
+		cc := byChannel[key]
+		chID := cc.channelID
 		pol, ok := s.opts.Service.ChannelPolicy(chID)
 		allowSummary := ok && pol.AllowWatchSummary && cc.allIncludeSummary
 		summary := ""
@@ -289,9 +292,9 @@ func (s *Server) buildWatchNotificationPreviews(it staging.Intent, alerts []port
 			ShadowMode: cc.shadow,
 			OccurredAt: cc.occurredAt,
 			Watch: &notify.WatchNotice{
-				Stage:    "submitted",
+				Stage:    cc.stage,
 				Severity: string(cc.maxSeverity),
-				Executed: false,
+				Executed: cc.stage != "submitted" && cc.state == string(staging.Succeeded),
 				Rules:    cc.rules,
 			},
 		}

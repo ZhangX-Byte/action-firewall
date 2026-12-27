@@ -75,6 +75,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (id !== sequence.current) return;
         setDemo(boot?.demo_mode === true ? boot : undefined);
         if (!info) return;
+        // Old demo sessions belong to separate tenants. Ask for a fresh
+        // selection instead of silently carrying privileges to the company.
+        if (info.demo_workspace && boot?.workspaces && !boot.workspaces.some(ws => ws.id === info?.demo_workspace)) {
+          setStoredToken('');
+          return;
+        }
       }
       if (id !== sequence.current) return;
       if (!info) return setError(tRef.current.login.tokenRequired);

@@ -3,6 +3,7 @@ package lifecycle
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -42,7 +43,9 @@ func checkAlert(a *ports.ActionAlert, now time.Time) error {
 	if a.Stage == "" {
 		a.Stage = "submitted"
 	}
-	if a.Stage != "submitted" {
+	switch a.Stage {
+	case "submitted", "review", "recheck", "execution", "resolution":
+	default:
 		return invalid("invalid alert stage %q", a.Stage)
 	}
 	switch a.NotifyStatus {
@@ -632,4 +635,22 @@ func (a Actions) UseWatchFile(ctx context.Context, in ports.UseWatchFileInput) (
 		return ports.WatchHead{}, err
 	}
 	return nextHead, nil
+}
+
+// ReadWatchIDs deliberately does not decode or retain the original inputs.
+func ReadWatchIDs(raw []byte, seen map[string]bool) error {
+	var e struct {
+		Details struct {
+			Hits []struct {
+				ID string `json:"watch_id"`
+			} `json:"watch_hits"`
+		} `json:"details"`
+	}
+	if err := json.Unmarshal(raw, &e); err != nil {
+		return err
+	}
+	for _, hit := range e.Details.Hits {
+		seen[hit.ID] = true
+	}
+	return nil
 }

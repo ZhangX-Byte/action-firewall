@@ -92,6 +92,14 @@ func EmptyEngine(def envelope.ActionDefinition, opts Options) (*Engine, error) {
 	return CompileWith(raw, def, opts)
 }
 
+func (e *Engine) UsesEvents() bool {
+	for _, rule := range e.rules {
+		if strings.Contains(rule.Condition, "event.") {
+			return true
+		}
+	}
+	return false
+}
 func (e *Engine) Version() string                       { return e.version }
 func (e *Engine) Count() int                            { return len(e.rules) }
 func (e *Engine) HasInspector() bool                    { return e != nil && e.hasInspector }
@@ -741,6 +749,8 @@ func newWatchEnv(opts Options) (*cel.Env, error) {
 		cel.CrossTypeNumericComparisons(true),
 		cel.ParserRecursionLimit(32),
 		cel.ParserExpressionSizeLimit(512),
+		cel.Variable("event.stage", cel.StringType),
+		cel.Variable("event.state", cel.StringType),
 		cel.Variable("context.tenant_id", cel.StringType),
 		cel.Variable("context.actor.id", cel.StringType),
 		cel.Variable("context.subject.id", cel.StringType),
@@ -904,7 +914,7 @@ func (w watchCostEstimator) EstimateSize(element celcost.AstNode) *celcost.SizeE
 			return &celcost.SizeEstimate{Min: 0, Max: 64}
 		}
 		return &celcost.SizeEstimate{Min: 0, Max: 128}
-	case strings.HasPrefix(root, "context.") || strings.HasPrefix(root, "action.target.") || strings.HasPrefix(root, "action.tool."):
+	case strings.HasPrefix(root, "event.") || strings.HasPrefix(root, "context.") || strings.HasPrefix(root, "action.target.") || strings.HasPrefix(root, "action.tool."):
 		return &celcost.SizeEstimate{Min: 0, Max: 128}
 	default:
 		return &celcost.SizeEstimate{Min: 0, Max: facts.DefaultMaxResponseBytes}

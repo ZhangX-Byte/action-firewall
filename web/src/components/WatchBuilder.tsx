@@ -4,6 +4,7 @@ import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import { fill, useI18n } from '../i18n';
 import { explainError } from '../i18n/explain';
+import { useCatalog } from '../i18n/catalog';
 import { useWords } from '../i18n/words';
 import type {
   AlertDeliveryStatus,
@@ -18,7 +19,7 @@ import type {
 } from '../types';
 import { editableWatches, serializeWatchesYAML, slugifyWatchId } from '../watches';
 import { Art } from './art';
-import { CopyHash, formatTime, Note, StatusBadge, Tabs } from './ui';
+import { CopyHash, formatTime, Note, Tabs } from './ui';
 
 const SEVERITY_DOT: Record<WatchSeverity, string> = {
   critical: '#dc2626',
@@ -67,13 +68,21 @@ export function AlertDeliveryBadge({ status }: { status: AlertNotifyStatus | Ale
   );
 }
 
-export function WatchStudio({ tool, isBundle }: { tool: string; isBundle?: boolean }) {
+function WatchStageGuide() {
+  return <p className="text-sm text-slate-600">{useCatalog()('lifecycle')}</p>;
+}
+
+type WatchCountListener = (tool: string, count: number) => void;
+
+export function WatchStudio({ tool, isBundle, onActiveCount }: {
+  tool: string; isBundle?: boolean; onActiveCount: WatchCountListener;
+}) {
   const { token, meta } = useAuth();
   if (!tool) return null;
   if (!meta?.approver.watch_admin) {
     return <ReadOnlyWatchSummary tool={tool} token={token} />;
   }
-  return <AdminWatchEditor key={tool} tool={tool} token={token} isBundle={!!isBundle} />;
+  return <AdminWatchEditor tool={tool} token={token} isBundle={!!isBundle} onActiveCount={onActiveCount} />;
 }
 
 function ReadOnlyWatchSummary({ tool, token }: { tool: string; token: string }) {
@@ -103,6 +112,7 @@ function ReadOnlyWatchSummary({ tool, token }: { tool: string; token: string }) 
   return (
     <div className="space-y-3">
       <Note kind="info">{W.readOnlyHint}</Note>
+      <WatchStageGuide />
       {error && <Note kind="err">{error}</Note>}
       <section className="card overflow-x-auto" aria-label={W.readOnlyTitle}>
         <div className="card-head">
@@ -154,12 +164,18 @@ function ReadOnlyWatchSummary({ tool, token }: { tool: string; token: string }) 
 
 type WatchTab = 'visual' | 'yaml' | 'replay' | 'history';
 
-function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: string; isBundle: boolean }) {
+function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
+  tool: string; token: string; isBundle: boolean; onActiveCount: WatchCountListener;
+}) {
   const { t } = useI18n();
   const { tool: toolWord } = useWords();
   const W = t.watches;
 
   const [view, setView] = useState<TenantWatchView | null>(null);
+  useEffect(() => {
+    if (view?.tool === tool) onActiveCount(tool, view.rule_count);
+  }, [view, tool, onActiveCount]);
+  const cat = useCatalog();
   const [tab, setTab] = useState<WatchTab>('visual');
   const [rules, setRules] = useState<WatchRuleSummary[]>([]);
   const [draftYAML, setDraftYAML] = useState('');
@@ -259,7 +275,9 @@ function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: stri
       condition: '',
       notify: [],
     };
-    updateVisualRules([...rules, next]);
+    setKeywordInputs(prev=>Object.fromEntries(Object.entries(prev).map(([i,v])=>[Number(i)+1,v])));
+    updateVisualRules([next, ...rules]);
+    requestAnimationFrame(()=>document.getElementById('watch-0')?.scrollIntoView({block:'start'}));
   };
 
   const patchRule = (index: number, patch: Partial<WatchRuleSummary>) => {
@@ -295,7 +313,8 @@ function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: stri
         merged.push(p);
       }
     }
-    patchRule(index, { keywords: merged });
+    const fields=rules[index].fields?.length ? rules[index].fields : ['action.intent_summary'];
+    patchRule(index, { keywords: merged,fields });
     setKeywordInputs((prev) => ({ ...prev, [index]: '' }));
   };
 
@@ -528,6 +547,9 @@ function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: stri
         </section>
       )}
 
+
+      <WatchStageGuide />
+
       {/* Sub-navigation */}
       <Tabs
         label={W.watchTrack}
@@ -544,6 +566,7 @@ function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: stri
       {/* 1. VISUAL BUILDER */}
       {tab === 'visual' && (
         <div className="space-y-3">
+          {rules.length > 0 && <div className="flex justify-end"><button className="btn-primary" type="button" onClick={addRule}><Plus size={15}/>{W.addRuleBtn}</button></div>}
           {rules.length === 0 ? (
             <div className="card p-6 text-center text-sm text-slate-600">
               <p>{W.emptyTenantRules}</p>
@@ -554,7 +577,7 @@ function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: stri
             </div>
           ) : (
             rules.map((rule, idx) => (
-              <section key={idx} className="card space-y-4 p-4">
+              <section key={idx} id={"watch-"+idx} className="card space-y-4 p-4">
                 <div className="flex flex-wrap items-start justify-between gap-3 border-b border-border pb-3">
                   <div className="grid flex-1 gap-3 sm:grid-cols-3">
                     <div>
@@ -606,6 +629,20 @@ function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: stri
                   </button>
                 </div>
 
+                {(!rule.condition || /^event\.state == "(SUCCEEDED|FAILED|UNKNOWN)"$/.test(rule.condition)) &&
+                  <label className="flex flex-wrap items-center gap-3 text-xs font-medium">
+                    {cat('event')}
+                    <select className="input !mt-0 !w-auto" value={rule.condition || ''} onChange={e=>{
+                      const condition=e.target.value;
+                      const fields=condition && !rule.keywords?.length ? [] : rule.fields;
+                      patchRule(idx,{condition,fields});
+                    }}>
+                      <option value="">{cat('any')}</option>
+                      <option value={'event.state == "SUCCEEDED"'}>{cat('success')}</option>
+                      <option value={'event.state == "FAILED"'}>{cat('failed')}</option>
+                      <option value={'event.state == "UNKNOWN"'}>{cat('unknown')}</option>
+                    </select>
+                  </label>}
                 {/* Monitored fields + Keyword matching */}
                 <div className="grid gap-4 lg:grid-cols-2">
                   <div className="space-y-3">
@@ -769,7 +806,7 @@ function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: stri
                       )}
                     </div>
 
-                    <details open={!!rule.condition} className="rounded-[5px] border border-border bg-white p-3">
+                    <details open={!!rule.condition && !/^event\.state == "(SUCCEEDED|FAILED|UNKNOWN)"$/.test(rule.condition)} className="rounded-[5px] border border-border bg-white p-3">
                       <summary className="cursor-pointer text-xs font-medium text-slate-700">
                         {W.advancedConditionTitle}
                       </summary>
@@ -1003,7 +1040,7 @@ function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: stri
                       <thead className="table-head">
                         <tr>
                           <th>{t.policies.colCase}</th>
-                          <th>{W.colBusinessDecision}</th>
+
                           <th>{W.colWatchChanges}</th>
                         </tr>
                       </thead>
@@ -1011,13 +1048,10 @@ function AdminWatchEditor({ tool, token, isBundle }: { tool: string; token: stri
                         {(report.cases || []).map((c) => (
                           <tr key={c.case} className={c.changed ? 'bg-[#fafafa]' : ''}>
                             <td className="font-mono text-xs text-slate-800">{c.case}</td>
-                            <td>
-                              <StatusBadge value={c.business_decision} />
+                            <td className="space-y-1 text-xs">
                               {c.interference_note && (
                                 <span className="ml-2 text-xs font-semibold text-[#dc2626]">{c.interference_note}</span>
                               )}
-                            </td>
-                            <td className="space-y-1 text-xs">
                               {!c.changed && <span className="text-slate-400">{W.noDiffChanges}</span>}
                               {(c.added || []).map((a) => (
                                 <div key={`+${a.watch_id}`} className="flex flex-wrap items-center gap-1.5 text-[#16a34a]">

@@ -29,7 +29,11 @@ func (s *Server) mountReleases() {
 	const one = "/api/v1/policies/releases/{tool}/{release_id}"
 	admin := func(next approverHandler) http.Handler {
 		return s.requireApprover(func(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
-			if !approver.PolicyAdmin {
+			tool := r.PathValue("tool")
+			if r.Method == "GET" && tool == "" {
+				tool = strings.TrimSpace(r.URL.Query().Get("tool"))
+			}
+			if tool != "" && !s.canReleaseTool(approver, tool) || tool == "" && !approver.PolicyAdmin && !(r.Method == "POST" && s.demoGateReviewer(approver)) {
 				writeJSON(w, http.StatusForbidden, map[string]any{"error": "policy_admin_required"})
 				return
 			}
@@ -119,7 +123,7 @@ func (s *Server) handleListReleases(w http.ResponseWriter, r *http.Request, appr
 	offset, _ := strconv.Atoi(q.Get("offset"))
 	tool := strings.TrimSpace(q.Get("tool"))
 	store := s.opts.Service.Store()
-	found, total, err := store.ListReleases(r.Context(), ports.ReleaseFilter{ToolName: tool,
+	found, total, err := store.ListReleases(r.Context(), ports.ReleaseFilter{TenantID: approver.TenantID, ToolName: tool,
 		State: release.State(strings.TrimSpace(q.Get("state"))), Limit: limit, Offset: offset})
 	if err != nil {
 		writeReleaseError(w, r, err)
@@ -171,6 +175,10 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request, app
 	}
 	if err := decodeStrictJSON(r.Body, 128<<10, &body); err != nil || body.Tool == "" || strings.TrimSpace(body.YAML) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "tool and yaml are required"})
+		return
+	}
+	if !s.canReleaseTool(approver, body.Tool) {
+		writeJSON(w, 403, map[string]string{"error": "policy_admin_required"})
 		return
 	}
 	rel, err := s.opts.Service.CreateRelease(r.Context(), body.Tool, body.YAML, policyAdmin(approver))

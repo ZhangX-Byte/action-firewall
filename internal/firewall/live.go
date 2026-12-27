@@ -381,6 +381,9 @@ func policyEvent(eventType, tool, by string, now time.Time, details map[string]a
 // work. The error names every tool that would be unavailable. Then no version was
 // announced: a process that does not start must not become the current one.
 func (s *Service) LoadPolicies(ctx context.Context) error {
+	if err := s.loadGates(ctx); err != nil {
+		return err
+	}
 	heads, err := s.store.PolicyHeads(ctx, s.tools.names())
 	if err != nil {
 		return fmt.Errorf("read the policy heads: %w", err)
@@ -421,6 +424,9 @@ func unusable(regs []ActionRegistration) error {
 
 // refreshPolicies is one poll.
 func (s *Service) refreshPolicies(ctx context.Context) error {
+	if err := s.loadGates(ctx); err != nil {
+		return err
+	}
 	names := s.tools.watched()
 	if len(names) == 0 {
 		return nil

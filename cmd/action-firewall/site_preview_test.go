@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -29,12 +30,17 @@ func TestSitePreviews(t *testing.T) {
 		}
 		return string(b)
 	}
-	load := func(definition, rules, fixtures string) (*policy.Engine, []policy.ReplayFixture) {
+	watches := map[string]*watch.Engine{}
+	load := func(definition, rules, fixtures, watchRules string) (*policy.Engine, []policy.ReplayFixture) {
 		def, err := envelope.LoadActionDefinition([]byte(definition), staging.IsKnownCounter)
 		if err != nil {
 			t.Fatal(err)
 		}
 		engine, err := policy.Compile([]byte(rules), def)
+		if err != nil {
+			t.Fatal(err)
+		}
+		watches[def.Tool.Name], err = watch.Compile([]byte(watchRules), def)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -47,19 +53,80 @@ func TestSitePreviews(t *testing.T) {
 		}
 		return engine, rows
 	}
+	// Keep channel IDs and rule IDs only. No input text or webhook settings.
+	type notice struct {
+		ID       string   `json:"id"`
+		Channels []string `json:"channels,omitempty"`
+	}
+	watchHits := func(in policy.EvaluationInput) []watch.Hit {
+		engine := watches[in.Envelope.Action.Tool.Name]
+		args, err := engine.Definition().Arguments.Normalize(in.Envelope.Action.Arguments)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := engine.Evaluate(t.Context(), watch.EvaluationInput{
+			Envelope: in.Envelope, Arguments: args, Facts: in.Facts, FactsAvailable: true, Counters: in.Counters,
+		})
+		if len(res.Errors) != 0 {
+			t.Fatalf("watch preview errors: %+v", res.Errors)
+		}
+		return res.Hits
+	}
+	evalWatches := func(in policy.EvaluationInput) []notice {
+		var hits []notice
+		for _, h := range watchHits(in) {
+			n := notice{ID: h.WatchID}
+			for _, target := range h.Notify {
+				n.Channels = append(n.Channels, target.Channel)
+			}
+			hits = append(hits, n)
+		}
+		return hits
+	}
+	const hotfix = "Urgent hotfix for webhook retry backoff"
+	const dispute = "Customer reported damaged item and mentioned chargeback"
 	type verdict struct {
-		Tone   policy.Decision `json:"tone"`
-		Reason string          `json:"reason"`
-		Rules  []string        `json:"rules"`
-		Exit   int             `json:"exitCode"`
+		Tone        policy.Decision `json:"tone"`
+		Reason      string          `json:"reason"`
+		Rules       []string        `json:"rules"`
+		Exit        int             `json:"exitCode"`
+		Primary     string          `json:"primary"`
+		Routes      []string        `json:"routes,omitempty"`
+		Notify      []string        `json:"notify,omitempty"`
+		Watches     []notice        `json:"watches,omitempty"`
+		WithKeyword []notice        `json:"withKeyword,omitempty"`
 	}
 	eval := func(engine *policy.Engine, in policy.EvaluationInput) verdict {
 		r := engine.Evaluate(t.Context(), in)
-		if !slices.ContainsFunc(r.Hits, func(h policy.Hit) bool { return h.Reason == r.Reason && h.Decision == r.Decision }) {
+		i := slices.IndexFunc(r.Hits, func(h policy.Hit) bool { return h.Reason == r.Reason && h.Decision == r.Decision })
+		if i < 0 {
 			t.Fatalf("invalid preview: %+v", r)
 		}
-		return verdict{r.Decision, r.Reason, r.Matched, decisionCIExitCode(r.Decision)}
+		v := verdict{
+			Tone: r.Decision, Reason: r.Reason, Rules: r.Matched, Exit: decisionCIExitCode(r.Decision),
+			Primary: r.Hits[i].RuleID, Routes: r.ApprovalRoutes, Notify: r.NotifyChannels, Watches: evalWatches(in),
+		}
+		var keyword string
+		switch in.Envelope.Action.Tool.Name {
+		case "merge_pull_request":
+			keyword = hotfix
+		case "refund_order":
+			keyword = dispute
+		default:
+			return v
+		}
+		in.Envelope.Action.IntentSummary = keyword
+		alt := engine.Evaluate(t.Context(), in)
+		if !reflect.DeepEqual(alt.Hits, r.Hits) || alt.Decision != r.Decision || alt.Reason != r.Reason {
+			t.Fatal("keyword changed the example policy decision")
+		}
+		v.WithKeyword = evalWatches(in)
+		if reflect.DeepEqual(v.WithKeyword, v.Watches) {
+			t.Fatal("keyword switch produced no change in the alert preview")
+		}
+		return v
 	}
+
 	args := func(in *policy.EvaluationInput, values map[string]any) {
 		data, err := json.Marshal(values)
 		if err != nil {
@@ -79,14 +146,14 @@ func TestSitePreviews(t *testing.T) {
 		var prev verdict
 		for i := first; i <= last; i += step {
 			v := sample(i)
-			if prev.Tone != v.Tone || prev.Reason != v.Reason || !slices.Equal(prev.Rules, v.Rules) {
+			if !reflect.DeepEqual(prev, v) {
 				result = append(result, point{i, v})
 				prev = v
 			}
 		}
 		return result
 	}
-	sql, sqlCases := load(demoSQLDefYAML, read("blueprints/team-sql-write.yaml"), demoSQLFixturesJSONL)
+	sql, sqlCases := load(demoSQLDefYAML, read("blueprints/team-sql-write.yaml"), demoSQLFixturesJSONL, demoSQLWatchesYAML)
 	query := sqlCases[0].EvaluationInput
 	queries := map[string]any{}
 	for name, statement := range map[string]string{
@@ -110,8 +177,9 @@ func TestSitePreviews(t *testing.T) {
 		}
 	}
 
-	ci, ciCases := load(demoCIMergeDefYAML, read("blueprints/ci-merge-gate.yaml"), demoCIFixturesJSONL)
+	ci, ciCases := load(demoCIMergeDefYAML, read("blueprints/ci-merge-gate.yaml"), demoCIFixturesJSONL, demoCIMergeWatchesYAML)
 	pr := ciCases[0].EvaluationInput
+	pr.Envelope.Action.Target.ID = "pr_418"
 	prs := map[string][]point{}
 	for i := range 16 {
 		pr.Facts["ai_authored"], pr.Facts["touches_sensitive_path"] = i&1 != 0, i&2 != 0
@@ -125,7 +193,7 @@ func TestSitePreviews(t *testing.T) {
 			return eval(ci, pr)
 		})
 	}
-	refund, refundCases := load(read("examples/refund-demo/action-definition.yaml"), read("policies/refund.yaml"), read("examples/refund-demo/cases.jsonl"))
+	refund, refundCases := load(read("examples/refund-demo/action-definition.yaml"), read("policies/refund.yaml"), read("examples/refund-demo/cases.jsonl"), demoRefundWatchesYAML)
 	order := refundCases[0].EvaluationInput
 	refunds := map[string][]point{}
 	for i := range 4 {
@@ -139,7 +207,7 @@ func TestSitePreviews(t *testing.T) {
 			return eval(refund, order)
 		})
 	}
-	settle, settlementCases := load(demoSettlementDefYAML, demoSettlementPolicyYAML, demoSettlementFixturesJSONL)
+	settle, settlementCases := load(demoSettlementDefYAML, demoSettlementPolicyYAML, demoSettlementFixturesJSONL, demoSettlementWatchesYAML)
 	settlements := map[string]any{}
 	for _, row := range settlementCases {
 		if row.Name != "partial-allow" && row.Name != "overdraw-deny" {
@@ -178,31 +246,13 @@ func TestSitePreviews(t *testing.T) {
 		Delivery  string   `json:"delivery"`
 		Mandatory bool     `json:"mandatory,omitempty"`
 	}
-	evalWatchPreview := func(key string, defYAML, watchYAML string, polEng *policy.Engine, in policy.EvaluationInput) watchPreviewItem {
-		def, err := envelope.LoadActionDefinition([]byte(defYAML), staging.IsKnownCounter)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wEng, err := watch.Compile([]byte(watchYAML), def)
-		if err != nil {
-			t.Fatal(err)
-		}
+	evalWatchPreview := func(key string, polEng *policy.Engine, in policy.EvaluationInput) watchPreviewItem {
 		polRes := polEng.Evaluate(t.Context(), in)
-		normArgs, err := def.Arguments.Normalize(in.Envelope.Action.Arguments)
-		if err != nil {
-			t.Fatal(err)
-		}
-		wRes := wEng.Evaluate(t.Context(), watch.EvaluationInput{
-			Envelope:       in.Envelope,
-			Arguments:      normArgs,
-			Facts:          in.Facts,
-			FactsAvailable: true,
-			Counters:       in.Counters,
-		})
-		if len(wRes.Hits) == 0 {
+		hits := watchHits(in)
+		if len(hits) == 0 {
 			t.Fatalf("watch preview %q produced 0 hits", key)
 		}
-		h := wRes.Hits[0]
+		h := hits[0]
 		channels := make([]string, 0, len(h.Notify))
 		for _, n := range h.Notify {
 			channels = append(channels, n.Channel)
@@ -213,7 +263,7 @@ func TestSitePreviews(t *testing.T) {
 		}
 		return watchPreviewItem{
 			Key:       key,
-			Tool:      def.Tool.Name,
+			Tool:      in.Envelope.Action.Tool.Name,
 			Target:    in.Envelope.Action.Target.ID,
 			Decision:  strings.ToUpper(string(polRes.Decision)),
 			Reason:    polRes.Reason,
@@ -237,19 +287,19 @@ func TestSitePreviews(t *testing.T) {
 	ciWatchIn.Facts["ai_authored"], ciWatchIn.Facts["touches_sensitive_path"] = false, false
 	ciWatchIn.Facts["ci_passed"], ciWatchIn.Facts["security_scan_passed"] = true, true
 	ciWatchIn.Facts["recent_merges_1h"], ciWatchIn.Facts["changed_lines"] = int64(1), int64(80)
-	ciWatchIn.Envelope.Action.IntentSummary = "Urgent hotfix for webhook retry backoff"
+	ciWatchIn.Envelope.Action.IntentSummary = hotfix
 
 	refundWatchIn := refundCases[0].EvaluationInput
 	refundWatchIn.Envelope.Action.Target.ID = "order_dispute_499"
 	refundWatchIn.Facts["owner_id"] = refundWatchIn.Envelope.TrustedContext.Actor.ID
 	refundWatchIn.Counters["actor_tool_10m"] = 0
 	args(&refundWatchIn, map[string]any{"amount": 499, "currency": "CNY"})
-	refundWatchIn.Envelope.Action.IntentSummary = "Customer reported damaged item and mentioned chargeback"
+	refundWatchIn.Envelope.Action.IntentSummary = dispute
 
 	watchPreviews := []watchPreviewItem{
-		evalWatchPreview("sql", demoSQLDefYAML, demoSQLWatchesYAML, sql, sqlWatchIn),
-		evalWatchPreview("ci", demoCIMergeDefYAML, demoCIMergeWatchesYAML, ci, ciWatchIn),
-		evalWatchPreview("refund", read("examples/refund-demo/action-definition.yaml"), demoRefundWatchesYAML, refund, refundWatchIn),
+		evalWatchPreview("sql", sql, sqlWatchIn),
+		evalWatchPreview("ci", ci, ciWatchIn),
+		evalWatchPreview("refund", refund, refundWatchIn),
 	}
 
 	data, err := json.MarshalIndent(map[string]any{

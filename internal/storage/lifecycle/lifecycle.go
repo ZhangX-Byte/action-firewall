@@ -34,6 +34,8 @@ type DB interface {
 // belong to the caller. Methods with a lock parameter hold the lock until the
 // transaction ends.
 type Tx interface {
+	WatchHistory(context.Context, string, string) (map[string]bool, error)
+	PutCatalog(context.Context, ports.CatalogEntry) error
 	// Savepoint undoes what fn did if it fails, and returns its error as rowErr. A
 	// failure of the transaction itself is err; nothing may follow it.
 	Savepoint(ctx context.Context, fn func() error) (rowErr, err error)
@@ -301,6 +303,16 @@ func announce(ctx context.Context, tx Tx, after staging.Intent, now time.Time, s
 	fx, err := ports.BuildEffects(spec.fn, stored, spec.rule)
 	if err != nil {
 		return staging.Intent{}, err
+	}
+	if finalize := fx.WithWatchHistory; finalize != nil {
+		seen, readErr := tx.WatchHistory(ctx, stored.TenantID, stored.ActionID)
+		// Never abort the business decision on an alert history read error.
+		if readErr == nil {
+			fx, err = ports.BuildEffects(func(staging.Intent) (ports.Effects, error) { return finalize(seen) }, stored, spec.rule)
+			if err != nil {
+				return staging.Intent{}, err
+			}
+		}
 	}
 	for _, ev := range fx.Audit {
 		if err := checkEvent(ev); err != nil {

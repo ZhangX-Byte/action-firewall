@@ -23,7 +23,7 @@ import type {
   StatsResponse,
   TenantWatchView,
   TimelineResponse,
-  WaitingActions,
+  Scenario, GateInput, WaitingActions,
   WatchReleaseItem,
   WatchReplayReport,
   WatchRuleSummary,
@@ -127,6 +127,10 @@ export const api = {
     const query = new URLSearchParams({view, q, tool_name, state, offset: String(offset), limit: '40', include: 'action'});
     return request<{total: number; items: IntentSummary[]; counts: QueueCounts}>('/api/v1/intents?' + query, token, {signal});
   },
+  scenarios: (token: string, signal?: AbortSignal) => request<{items: Scenario[]; can_edit: boolean; can_create_action: boolean}>('/api/v1/scenarios', token, { signal }),
+  saveScenario: (token: string, input: Scenario) => request<Scenario>('/api/v1/scenarios' + (input.id ? '/' + encodeURIComponent(input.id) : ''), token, {method: 'POST', body: JSON.stringify(input)}),
+  renameGate: (token:string,tool:string,name:string,revision:number) => request<ActionInfo>('/api/v1/actions/'+encodeURIComponent(tool)+'/rename',token,{method:'POST',body:JSON.stringify({name,revision})}),
+  createGate: (token: string, input: GateInput) => request<{tool: string}>('/api/v1/actions', token, {method: 'POST', body: JSON.stringify(input)}),
   actions: (token: string, signal?: AbortSignal) => request<{ items: ActionSummary[] }>('/api/v1/actions', token, { signal }),
   action: (token: string, tool: string, signal?: AbortSignal) => request<ActionInfo>('/api/v1/actions/' + encodeURIComponent(tool), token, { signal }),
   listIntents: (token: string, params: { state?: string; tool_name?: string; actor_id?: string; limit?: number; offset?: number } = {}) => {

@@ -1,9 +1,8 @@
 import { ArrowUpRight, Check, ChevronRight } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
-import { demoLaunch } from '../demoLaunch';
 
-export function Accounts({ onSelect, workspace }: { workspace?: string; onSelect: (id: string, workspace: string) => void }) {
+export function Accounts({ onSelect }: { onSelect: (id: string, workspace: string) => void }) {
   const { t, roleLabel, workspaceFull } = useI18n();
   const { demo, loading, meta } = useAuth();
   const c = t.console;
@@ -15,10 +14,8 @@ export function Accounts({ onSelect, workspace }: { workspace?: string; onSelect
     platform_admin: [roleLabel('platform_admin', 'Admin'), c.admin],
     com_auditor: [roleLabel('com_auditor', 'Auditor'), c.read],
   };
-  const preferred = demoLaunch(location.hash)?.workspace;
-  const workspaces = [...(demo?.workspaces || [])].sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred));
   return <div className="accounts">
-    {workspaces.filter(ws => !workspace || ws.id === workspace).map(ws => <section key={ws.id}>
+    {demo?.workspaces?.map(ws => <section key={ws.id}>
       <h3>{workspaceFull(ws.id, ws.label)}</h3>
       {demo?.roles.filter(role => role.workspace === ws.id).sort((a,b) => Number(b.id === 'user_bob') - Number(a.id === 'user_bob')).map(role => {
         const [name, scope] = roles[role.id] || [role.label, role.id];

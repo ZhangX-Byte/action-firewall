@@ -10,6 +10,7 @@ import { BrandMark } from './components/art';
 import { Layout } from './components/Layout';
 import { Note } from './components/ui';
 
+const Scenarios = lazy(() => import('./pages/Scenarios').then(module => ({ default: module.Scenarios })));
 const Actions = lazy(() => import('./pages/Actions').then(module => ({ default: module.Actions })));
 const Alerts = lazy(() => import('./pages/Alerts').then(module => ({ default: module.Alerts })));
 const Audit = lazy(() => import('./pages/Audit').then(module => ({ default: module.Audit })));
@@ -121,6 +122,7 @@ function AppRoutes() {
       <Route element={<Layout />}>
         <Route index element={<Navigate to="/inbox" replace />} />
         <Route path="/overview" element={<Overview />} />
+        <Route path="/scenarios" element={<Scenarios />} />
         <Route path="/actions" element={<Actions />} />
         <Route path="/actions/:tool" element={<Actions />} />
         <Route path="/inbox" element={<Inbox />} />

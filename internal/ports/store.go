@@ -151,6 +151,7 @@ func ReconcileDelay(queries uint32) (time.Duration, bool) {
 // action may be committed although the call returns an error, and is then among the
 // returned rows.
 type Store interface {
+	Catalog
 	Reader
 	UsageReader
 	AttemptReader

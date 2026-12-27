@@ -195,9 +195,13 @@ func (s *Service) stage(ctx context.Context, req request, known *factSheet, wait
 			if factsAvailable {
 				watchFacts = factMap
 			}
+			initial, err := s.initialDecision(req.reg, eval, now)
+			if err != nil {
+				return initial, err
+			}
 			watchEngine, fromRelease := s.activeWatchFor(tc.TenantID, req.reg)
 			watchOnline = fromRelease
-			watchRes = s.evaluateWatches(ctx, watchEngine, watchpkg.EvaluationInput{
+			watchRes = s.evaluateWatches(ctx, watchEngine, watchpkg.EvaluationInput{State: string(initial.State),
 				Envelope:           req.env,
 				Arguments:          req.args,
 				Facts:              watchFacts,
@@ -207,7 +211,7 @@ func (s *Service) stage(ctx context.Context, req request, known *factSheet, wait
 				Usage:              dc.Usage,
 				Inspection:         eval.Inspection,
 			})
-			return s.initialDecision(req.reg, eval, now)
+			return initial, nil
 		},
 		Effects: j.effects(func(after staging.Intent) effect {
 			details := map[string]any{

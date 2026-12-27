@@ -356,3 +356,15 @@ func (t *tx) UpdateMessage(_ context.Context, m lifecycle.Message) error {
 	put(t, t.messages, m.ID, cloneMessage(m))
 	return nil
 }
+
+func (t *tx) WatchHistory(_ context.Context, tenant, id string) (map[string]bool, error) {
+	seen := map[string]bool{}
+	for _, row := range t.chains[pairKey(tenant, id)] {
+		if row.EventType == "action.evaluated" || row.EventType == "watch.matched" {
+			if err := lifecycle.ReadWatchIDs(row.Payload, seen); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return seen, nil
+}

@@ -150,6 +150,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   const workspaceShort = useCallback(
     (workspaceId: string, fallback: string) => {
+      if (workspaceId === 'tenant_company') return t.workspaces.company;
       if (workspaceId === 'tenant_engineering') return t.workspaces.engineeringShort;
       if (workspaceId === 'tenant_commerce') return t.workspaces.commerceShort;
       return fallback.split(' ')[0] || fallback;
@@ -159,6 +160,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
 
   const workspaceFull = useCallback(
     (workspaceId: string, fallback: string) => {
+      if (workspaceId === 'tenant_company') return t.workspaces.company;
       if (workspaceId === 'tenant_engineering') return t.workspaces.engineeringFull;
       if (workspaceId === 'tenant_commerce') return t.workspaces.commerceFull;
       return fallback;

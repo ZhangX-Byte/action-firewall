@@ -170,7 +170,7 @@ func NewStreamableHTTPHandler(opts HTTPOptions) (http.Handler, error) {
 			return nil
 		}
 		server := mcp.NewServer(&mcp.Implementation{Name: name, Version: version}, nil)
-		registerTools(server, opts.Service, defs, func(ctx context.Context, _ *mcp.RequestExtra) (identity.Binding, error) {
+		registerTools(server, opts.Service, opts.Service.DefinitionsFor(pinned), func(ctx context.Context, _ *mcp.RequestExtra) (identity.Binding, error) {
 			// Enforce request-scoped identity; reject any cross-principal
 			// session reuse in stateful HTTP mode and never consult a
 			// default binding.

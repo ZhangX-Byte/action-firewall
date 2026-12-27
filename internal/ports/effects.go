@@ -21,6 +21,9 @@ var (
 // Effects are the rows committed together with a change of one action. If one of
 // them cannot be written, the action does not change either.
 type Effects struct {
+	// WithWatchHistory optionally finalizes new alert matches after the store
+	// reads previous hits under the intent lock. No callback may do I/O.
+	WithWatchHistory func(map[string]bool) (Effects, error)
 	// Audit events are appended to the chain of the action in this order. At least
 	// one must carry the resulting state in Event.State.
 	Audit []audit.Event

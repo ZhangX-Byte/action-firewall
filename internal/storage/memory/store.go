@@ -52,6 +52,7 @@ type slotEntry struct {
 
 // Store keeps everything behind one mutex.
 type Store struct {
+	catalog     map[string]ports.CatalogEntry
 	mu          sync.Mutex
 	slots       map[string]slotEntry
 	intents     map[string]staging.Intent
@@ -83,6 +84,7 @@ func New() *Store {
 func (s *Store) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.catalog = make(map[string]ports.CatalogEntry)
 	s.slots = make(map[string]slotEntry)
 	s.intents = make(map[string]staging.Intent)
 	s.nonces = make(map[string]string)

@@ -4,14 +4,14 @@ import type { ActivePolicy } from '../types';
 import { CopyHash } from './ui';
 
 // Where the rules in use come from. Everybody who sees the policy sees this.
-export function PolicySource({ policy, admin }: { policy: ActivePolicy; admin: boolean }) {
+export function PolicySource({ policy, admin, collapsed = false }: { policy: ActivePolicy; admin: boolean; collapsed?: boolean }) {
   const { t } = useI18n();
   const R = t.releases;
   if (!policy.source) return null; // a server before v0.6
   const published = policy.source === 'console';
   const Icon = published ? Rocket : FileText;
-  return (
-    <section aria-label={R.sourceTitle} className="card space-y-2 px-4 py-2.5 text-sm">
+  const content = (
+    <div className="space-y-2 text-sm">
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
         <h2 className="card-title">{R.sourceTitle}</h2>
         <span className="inline-flex min-w-0 items-center gap-1.5 text-slate-800">
@@ -35,6 +35,20 @@ export function PolicySource({ policy, admin }: { policy: ActivePolicy; admin: b
           <Info className="mt-0.5 h-4 w-4 shrink-0 text-slate-500" aria-hidden="true" />{R.fileIgnored}
         </p>
       )}
-    </section>
+    </div>
   );
+  if (collapsed) {
+    return (
+      <details aria-label={R.sourceTitle} className="card group overflow-hidden text-sm">
+        <summary className="cursor-pointer list-none px-4 py-2.5 font-medium text-slate-700 marker:hidden [&::-webkit-details-marker]:hidden">
+          <span className="inline-flex items-center gap-2">
+            <span className="text-xs text-slate-400 transition group-open:rotate-90">▶</span>
+            {R.sourceTitle}
+          </span>
+        </summary>
+        <div className="border-t border-border px-4 py-2.5">{content}</div>
+      </details>
+    );
+  }
+  return <section aria-label={R.sourceTitle} className="card px-4 py-2.5">{content}</section>;
 }

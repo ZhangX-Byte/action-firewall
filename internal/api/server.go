@@ -138,6 +138,7 @@ func New(opts Options) (*Server, error) {
 
 	// Authenticated console & approval APIs (/api/v1/*)
 	s.mountSignIn()
+	s.mountCatalog()
 	s.mux.Handle("GET /api/v1/meta", s.requireApprover(s.handleMeta))
 	s.mux.Handle("GET /api/v1/stats", s.requireApprover(s.handleStats))
 	s.mux.Handle("GET /api/v1/actions", s.requireApprover(s.handleActions))
@@ -1001,6 +1002,9 @@ func (s *Server) handleActivePolicies(w http.ResponseWriter, _ *http.Request, ap
 			"rule_count":     reg.Engine.Count(),
 			"rules":          reg.Engine.RuleSummaries(),
 			"yaml":           yamlStr,
+		}
+		if name, _ := reg.GateLabel(); name != "" {
+			item["display_name"] = name
 		}
 		policyView(item, reg)
 		bundleView(item, reg, approver.TenantID)

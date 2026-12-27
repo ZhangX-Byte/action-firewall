@@ -1252,3 +1252,100 @@ watches:
 			emptyRep.SampledCount, emptyRep.TotalSamples, emptyRep.Findings)
 	}
 }
+
+func TestWatchNewMatchesAfterSubmission(t *testing.T) {
+	testLaterMatches(t, memory.New())
+}
+func testLaterMatches(t *testing.T, store ports.Store) {
+	def, pol := mustDefAndPolicy(t)
+	engine, err := watch.Compile([]byte(`apiVersion: actionfirewall/v1
+kind: WatchSet
+tool: {name: execute_sql, version: "1"}
+watches:
+  - id: submitted
+    name: SQL
+    severity: warning
+    notify: [ops]
+    fields: [action.arguments.sql]
+    keywords: [update]
+  - id: rerun
+    name: Recheck
+    severity: warning
+    notify: [ops]
+    condition: 'event.stage == "recheck"'
+  - id: complete
+    name: Completion
+    severity: high
+    notify: [ops]
+    condition: 'event.state == "SUCCEEDED"'
+`), def)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var deliveries atomic.Int32
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var card struct {
+			Watch   notify.WatchNotice `json:"watch"`
+			Summary string             `json:"summary"`
+		}
+		if err := json.Unmarshal(raw, &card); err != nil || len(card.Watch.Rules) != 1 || card.Summary != "" || card.Watch.Executed != (card.Watch.Stage == "execution") {
+			t.Errorf("unexpected notification stage=%q executed=%v count=%d err=%v", card.Watch.Stage, card.Watch.Executed, len(card.Watch.Rules), err)
+		}
+		deliveries.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer receiver.Close()
+	channels, err := notify.NewRegistry(map[string]notify.ChannelConfig{"ops": {Type: "generic", URL: receiver.URL, Tenants: []string{"tenant_a"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dispatcher := notify.NewDispatcher(notify.DispatcherConfig{Registry: channels})
+	defer dispatcher.Close(context.Background())
+	svc, err := firewall.New(firewall.Config{Store: store, ChannelNotifier: dispatcher, IdempotencySecret: []byte("0123456789abcdef0123456789abcdef"), ApprovalSecret: []byte("abcdef0123456789abcdef0123456789"), CredentialSecret: []byte("fedcba9876543210fedcba9876543210")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.RegisterAction(firewall.ActionRegistration{Engine: pol, Watches: engine, Facts: watchTestFacts{env: "staging"}, Executor: &okExecutor{}}); err != nil {
+		t.Fatal(err)
+	}
+	sub, err := svc.Submit(t.Context(), firewall.SubmitRequest{
+		Binding: identity.Binding{TenantID: "tenant_a", Actor: envelope.Principal{Type: "user", ID: "alice"}},
+		Action:  envelope.UntrustedAction{IntentSummary: "synthetic private note", Tool: def.Tool, Target: envelope.TargetRef{Type: "database", ID: "stage_db"}, Arguments: json.RawMessage(`{"sql":"UPDATE orders SET total=2 WHERE id=1"}`)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := 0; round < 2; round++ {
+		alerts, err := store.AlertsForAction(t.Context(), "tenant_a", sub.ActionID, "bob")
+		if err != nil || len(alerts) != 3 {
+			t.Fatalf("sub=%+v alerts=%+v err=%v", sub, alerts, err)
+		}
+		want := map[string]string{"submitted": "submitted", "rerun": "recheck", "complete": "execution"}
+		for _, alert := range alerts {
+			if want[alert.WatchID] != alert.Stage {
+				t.Fatalf("unexpected stage %+v", alert)
+			}
+			delete(want, alert.WatchID)
+		}
+		if _, err := svc.ReconcileWatchAlerts(t.Context(), "tenant_a", 10); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report, err := svc.ReplayTenantWatch(t.Context(), firewall.WatchReplayRequest{
+		TenantID: "tenant_a", Tool: "execute_sql", Source: "history", DraftYAML: `apiVersion: actionfirewall/v1
+kind: WatchSet
+tool: {name: execute_sql, version: "1"}
+watches:
+  - id: newly-observed
+    name: Observed execution
+    severity: warning
+    condition: 'event.stage == "execution" && event.state == "SUCCEEDED"'
+`})
+	if err != nil || report.ReplayedSamples != 1 || report.AlertsAdded != 1 || report.AlertsRemoved != 3 {
+		t.Fatalf("history replay added=%d removed=%d samples=%d err=%v", report.AlertsAdded, report.AlertsRemoved, report.ReplayedSamples, err)
+	}
+	if got := deliveries.Load(); got != 3 {
+		t.Fatalf("expected exactly three local deliveries after replay, got %d", got)
+	}
+}

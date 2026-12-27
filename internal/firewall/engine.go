@@ -413,7 +413,7 @@ func (s *Service) refuse(ctx context.Context, it staging.Intent, r recheck) (Sub
 	}
 	j := s.journal(now)
 	in.Effects = j.effects(func(after staging.Intent) effect {
-		fx := effect{events: append(s.reevaluated(it, after, r, now), withEvaluation(s.event(after, eventType, now, r.explain(after)), r.eval))}
+		fx := effect{recheck: &r, events: append(s.reevaluated(it, after, r, now), withEvaluation(s.event(after, eventType, now, r.explain(after)), r.eval))}
 		if after.State == staging.PendingApproval {
 			fx.messages = s.approvalMessage(after)
 		} else {
@@ -496,7 +496,7 @@ func (s *Service) begin(ctx context.Context, it staging.Intent, r recheck) (exec
 		PolicySeq: r.reg.seq, NewVersion: r.newVersion(), Slots: slots,
 		Effects: run.begun.effects(func(after staging.Intent) effect {
 			return effect{
-				events:  append(s.reevaluated(it, after, r, now), withEvaluation(s.event(after, "recheck.allowed", now, r.explain(after)), r.eval)),
+				recheck: &r, events: append(s.reevaluated(it, after, r, now), withEvaluation(s.event(after, "recheck.allowed", now, r.explain(after)), r.eval)),
 				attempt: &ports.AttemptChange{Start: &ports.AttemptStart{WorkerID: s.workerID, CredentialExpiresAt: run.credentialExpires}},
 			}
 		}),

@@ -543,3 +543,24 @@ func tenantIDs(ctx context.Context, q querier) ([]string, error) {
 	}
 	return out, rows.Err()
 }
+
+// WatchHistory reads only this locked intent's sealed match evidence. Delivery
+// may still be queued, so action_alerts is not a reliable deduplication source.
+func (t tx) WatchHistory(ctx context.Context, tenant, id string) (map[string]bool, error) {
+	rows, err := t.QueryContext(ctx, "SELECT payload FROM audit_events WHERE tenant_id=? AND action_id=? AND event_type IN ('action.evaluated','watch.matched')", tenant, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[string]bool{}
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		if err := lifecycle.ReadWatchIDs(raw, seen); err != nil {
+			return nil, err
+		}
+	}
+	return seen, rows.Err()
+}

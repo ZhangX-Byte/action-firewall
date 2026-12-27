@@ -133,7 +133,7 @@ func TestMCPConfiguredStdio(t *testing.T) {
 				}
 				id := result["action_id"].(string)
 				status := call("get_action_status", map[string]any{"action_id": id})
-				intent, err := rt.store.GetIntent(ctx, demobackend.WorkspaceEngineering, id)
+				intent, err := rt.store.GetIntent(ctx, demobackend.WorkspaceCompany, id)
 				if err != nil || intent.ActorID != "user_alice" || string(intent.State) != tc.state || status["state"] != tc.state {
 					t.Fatalf("state mismatch for %s: %v %s %v", id, err, intent.State, status["state"])
 				}

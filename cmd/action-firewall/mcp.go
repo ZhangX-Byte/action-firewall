@@ -82,7 +82,7 @@ func runMCP(args []string, stdin io.Reader, out io.Writer) error {
 
 	token := os.Getenv("AF_CALLER_TOKEN")
 	if options.Demo {
-		token = demoTokEngCallerAlice
+		token = companyToken(demoTokEngCallerAlice)
 	} else if token == "" || strings.ContainsAny(token, " \r\n\t") || strings.HasPrefix(token, "${") {
 		return errors.New("set AF_CALLER_TOKEN to the caller token without the Bearer prefix")
 	}

@@ -154,6 +154,9 @@ func (s *Store) ListReleases(_ context.Context, f ports.ReleaseFilter) ([]releas
 	defer s.mu.Unlock()
 	out := []release.Release{}
 	for _, r := range s.policies.releases {
+		if g, ok := s.catalog["gate:"+r.ToolName]; ok && f.TenantID != "" && g.Tenant != f.TenantID {
+			continue
+		}
 		if (f.ToolName == "" || r.ToolName == f.ToolName) && (f.State == "" || r.State == f.State) {
 			r = cloneRelease(r)
 			r.Policy, r.Report = "", ""

@@ -90,15 +90,25 @@ func (b *Backend) SnapshotFor(tenantID string) Ledger {
 	if tenantID == "" {
 		tenantID = b.comTenant
 	}
+	s := Ledger{TenantID: tenantID, Round: b.round}
 	switch tenantID {
+	case b.companyTenant:
+		s.Workspace = WorkspaceCompany
 	case b.engTenant:
-		s := Ledger{TenantID: b.engTenant, Workspace: WorkspaceEngineering, Round: b.round}
+		s.Workspace = WorkspaceEngineering
+	case b.comTenant:
+		s.Workspace = WorkspaceCommerce
+	default:
+		return Ledger{}
+	}
+	prefix := key(tenantID, "")
+	if tenantID != b.comTenant {
 		for k, d := range b.databases {
-			if !strings.HasPrefix(k, key(b.engTenant, "")) {
+			if !strings.HasPrefix(k, prefix) {
 				continue
 			}
 			s.Databases = append(s.Databases, DatabaseView{
-				ID:                   strings.TrimPrefix(k, key(b.engTenant, "")),
+				ID:                   strings.TrimPrefix(k, prefix),
 				Environment:          d.Environment,
 				EstimatedRows:        d.EstimatedRows,
 				RowEstimateAvailable: d.RowEstimateAvailable,
@@ -107,11 +117,11 @@ func (b *Backend) SnapshotFor(tenantID string) Ledger {
 			})
 		}
 		for k, pr := range b.pullRequests {
-			if !strings.HasPrefix(k, key(b.engTenant, "")) {
+			if !strings.HasPrefix(k, prefix) {
 				continue
 			}
 			s.PullRequests = append(s.PullRequests, PullRequestView{
-				ID:                   strings.TrimPrefix(k, key(b.engTenant, "")),
+				ID:                   strings.TrimPrefix(k, prefix),
 				Title:                pr.Title,
 				BaseBranch:           pr.BaseBranch,
 				HeadSHA:              pr.HeadSHA,
@@ -125,12 +135,10 @@ func (b *Backend) SnapshotFor(tenantID string) Ledger {
 		}
 		sort.Slice(s.Databases, func(i, j int) bool { return s.Databases[i].ID < s.Databases[j].ID })
 		sort.Slice(s.PullRequests, func(i, j int) bool { return s.PullRequests[i].ID < s.PullRequests[j].ID })
-		return s
-
-	case b.comTenant:
-		s := Ledger{TenantID: b.comTenant, Workspace: WorkspaceCommerce, Round: b.round}
+	}
+	if tenantID != b.engTenant {
 		for k, o := range b.orders {
-			if !strings.HasPrefix(k, key(b.comTenant, "")) {
+			if !strings.HasPrefix(k, prefix) {
 				continue
 			}
 			status := "PAID"
@@ -140,33 +148,31 @@ func (b *Backend) SnapshotFor(tenantID string) Ledger {
 				status = "PARTIALLY_REFUNDED"
 			}
 			s.Orders = append(s.Orders, OrderView{
-				ID: strings.TrimPrefix(k, key(b.comTenant, "")), Currency: o.Currency, Paid: o.PaidAmount * 100,
+				ID: strings.TrimPrefix(k, prefix), Currency: o.Currency, Paid: o.PaidAmount * 100,
 				Refunded: o.RefundedAmount * 100, Remaining: (o.PaidAmount - o.RefundedAmount) * 100, Status: status, Version: o.Version,
 			})
 		}
 		for k, p := range b.payees {
-			if !strings.HasPrefix(k, key(b.comTenant, "")) {
+			if !strings.HasPrefix(k, prefix) {
 				continue
 			}
 			s.Payees = append(s.Payees, PayeeView{
-				ID: strings.TrimPrefix(k, key(b.comTenant, "")), Currency: p.Currency,
+				ID: strings.TrimPrefix(k, prefix), Currency: p.Currency,
 				Legacy: p.LegacyAvailableMinor, New: p.NewAvailableMinor, Version: p.Version,
 			})
 		}
 		sort.Slice(s.Orders, func(i, j int) bool { return s.Orders[i].ID < s.Orders[j].ID })
 		sort.Slice(s.Payees, func(i, j int) bool { return s.Payees[i].ID < s.Payees[j].ID })
-		return s
-
-	default:
-		return Ledger{}
 	}
+	return s
 }
 
-// ActiveTenants returns the active round-scoped tenant IDs for both workspaces.
+// ActiveTenants returns the active round-scoped tenant IDs for all workspaces.
 func (b *Backend) ActiveTenants() map[string]string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return map[string]string{
+		WorkspaceCompany:     b.companyTenant,
 		WorkspaceEngineering: b.engTenant,
 		WorkspaceCommerce:    b.comTenant,
 	}
@@ -197,12 +203,14 @@ func (b *Backend) handleRound(w http.ResponseWriter, _ *http.Request) {
 	b.mu.Lock()
 	com := b.comTenant
 	eng := b.engTenant
+	company := b.companyTenant
 	round := b.round
 	b.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tenant_id": com,
 		"round":     round,
 		"tenants": map[string]string{
+			WorkspaceCompany:     company,
 			WorkspaceEngineering: eng,
 			WorkspaceCommerce:    com,
 		},

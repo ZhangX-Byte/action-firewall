@@ -10,7 +10,19 @@ window.AF_PREVIEWS = {
         "rules": [
           "deny-checks-failed"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "1": [
@@ -21,7 +33,19 @@ window.AF_PREVIEWS = {
         "rules": [
           "deny-checks-failed"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 301,
@@ -31,7 +55,19 @@ window.AF_PREVIEWS = {
           "deny-checks-failed",
           "approve-large-ai-change"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "10": [
@@ -44,7 +80,19 @@ window.AF_PREVIEWS = {
           "quarantine-high-frequency-merges",
           "approve-sensitive-path"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "11": [
@@ -57,7 +105,33 @@ window.AF_PREVIEWS = {
           "quarantine-high-frequency-merges",
           "approve-sensitive-path"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          },
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 301,
@@ -69,7 +143,33 @@ window.AF_PREVIEWS = {
           "approve-sensitive-path",
           "approve-large-ai-change"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          },
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "12": [
@@ -81,7 +181,19 @@ window.AF_PREVIEWS = {
           "quarantine-high-frequency-merges",
           "allow-small-green-pr"
         ],
-        "exitCode": 11
+        "exitCode": 11,
+        "primary": "quarantine-high-frequency-merges",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "13": [
@@ -93,7 +205,19 @@ window.AF_PREVIEWS = {
           "quarantine-high-frequency-merges",
           "allow-small-green-pr"
         ],
-        "exitCode": 11
+        "exitCode": 11,
+        "primary": "quarantine-high-frequency-merges",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 301,
@@ -104,7 +228,19 @@ window.AF_PREVIEWS = {
           "approve-large-ai-change",
           "allow-small-green-pr"
         ],
-        "exitCode": 11
+        "exitCode": 11,
+        "primary": "quarantine-high-frequency-merges",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "14": [
@@ -117,7 +253,19 @@ window.AF_PREVIEWS = {
           "approve-sensitive-path",
           "allow-small-green-pr"
         ],
-        "exitCode": 11
+        "exitCode": 11,
+        "primary": "quarantine-high-frequency-merges",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "15": [
@@ -130,7 +278,33 @@ window.AF_PREVIEWS = {
           "approve-sensitive-path",
           "allow-small-green-pr"
         ],
-        "exitCode": 11
+        "exitCode": 11,
+        "primary": "quarantine-high-frequency-merges",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          },
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 301,
@@ -142,7 +316,33 @@ window.AF_PREVIEWS = {
           "approve-large-ai-change",
           "allow-small-green-pr"
         ],
-        "exitCode": 11
+        "exitCode": 11,
+        "primary": "quarantine-high-frequency-merges",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          },
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "2": [
@@ -154,7 +354,19 @@ window.AF_PREVIEWS = {
           "deny-checks-failed",
           "approve-sensitive-path"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "3": [
@@ -166,7 +378,33 @@ window.AF_PREVIEWS = {
           "deny-checks-failed",
           "approve-sensitive-path"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          },
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 301,
@@ -177,7 +415,33 @@ window.AF_PREVIEWS = {
           "approve-sensitive-path",
           "approve-large-ai-change"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          },
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "4": [
@@ -188,7 +452,19 @@ window.AF_PREVIEWS = {
         "rules": [
           "allow-small-green-pr"
         ],
-        "exitCode": 0
+        "exitCode": 0,
+        "primary": "allow-small-green-pr",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "5": [
@@ -199,7 +475,19 @@ window.AF_PREVIEWS = {
         "rules": [
           "allow-small-green-pr"
         ],
-        "exitCode": 0
+        "exitCode": 0,
+        "primary": "allow-small-green-pr",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 301,
@@ -209,7 +497,22 @@ window.AF_PREVIEWS = {
           "approve-large-ai-change",
           "allow-small-green-pr"
         ],
-        "exitCode": 10
+        "exitCode": 10,
+        "primary": "approve-large-ai-change",
+        "routes": [
+          "tech_lead"
+        ],
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "6": [
@@ -221,7 +524,22 @@ window.AF_PREVIEWS = {
           "approve-sensitive-path",
           "allow-small-green-pr"
         ],
-        "exitCode": 10
+        "exitCode": 10,
+        "primary": "approve-sensitive-path",
+        "routes": [
+          "code_owner"
+        ],
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "7": [
@@ -233,7 +551,36 @@ window.AF_PREVIEWS = {
           "approve-sensitive-path",
           "allow-small-green-pr"
         ],
-        "exitCode": 10
+        "exitCode": 10,
+        "primary": "approve-sensitive-path",
+        "routes": [
+          "code_owner"
+        ],
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          },
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 301,
@@ -244,7 +591,37 @@ window.AF_PREVIEWS = {
           "approve-large-ai-change",
           "allow-small-green-pr"
         ],
-        "exitCode": 10
+        "exitCode": 10,
+        "primary": "approve-sensitive-path",
+        "routes": [
+          "code_owner",
+          "tech_lead"
+        ],
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-sensitive-ai-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          },
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "8": [
@@ -256,7 +633,19 @@ window.AF_PREVIEWS = {
           "deny-checks-failed",
           "quarantine-high-frequency-merges"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ],
     "9": [
@@ -268,7 +657,19 @@ window.AF_PREVIEWS = {
           "deny-checks-failed",
           "quarantine-high-frequency-merges"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 301,
@@ -279,7 +680,19 @@ window.AF_PREVIEWS = {
           "quarantine-high-frequency-merges",
           "approve-large-ai-change"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-checks-failed",
+        "notify": [
+          "team-ci-alerts"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-hotfix-pr",
+            "channels": [
+              "team-ci-alerts"
+            ]
+          }
+        ]
       }
     ]
   },
@@ -293,7 +706,16 @@ window.AF_PREVIEWS = {
           "refund-owner-check",
           "refund-small-amount"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "refund-owner-check",
+        "withKeyword": [
+          {
+            "id": "watch-escalation-keywords",
+            "channels": [
+              "security-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 501,
@@ -303,7 +725,16 @@ window.AF_PREVIEWS = {
           "refund-owner-check",
           "refund-amount-approval"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "refund-owner-check",
+        "withKeyword": [
+          {
+            "id": "watch-escalation-keywords",
+            "channels": [
+              "security-alerts"
+            ]
+          }
+        ]
       }
     ],
     "1": [
@@ -314,7 +745,16 @@ window.AF_PREVIEWS = {
         "rules": [
           "refund-small-amount"
         ],
-        "exitCode": 0
+        "exitCode": 0,
+        "primary": "refund-small-amount",
+        "withKeyword": [
+          {
+            "id": "watch-escalation-keywords",
+            "channels": [
+              "security-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 501,
@@ -323,7 +763,19 @@ window.AF_PREVIEWS = {
         "rules": [
           "refund-amount-approval"
         ],
-        "exitCode": 10
+        "exitCode": 10,
+        "primary": "refund-amount-approval",
+        "routes": [
+          "finance"
+        ],
+        "withKeyword": [
+          {
+            "id": "watch-escalation-keywords",
+            "channels": [
+              "security-alerts"
+            ]
+          }
+        ]
       }
     ],
     "2": [
@@ -335,7 +787,16 @@ window.AF_PREVIEWS = {
           "refund-owner-check",
           "refund-frequency-limit"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "refund-owner-check",
+        "withKeyword": [
+          {
+            "id": "watch-escalation-keywords",
+            "channels": [
+              "security-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 501,
@@ -346,7 +807,16 @@ window.AF_PREVIEWS = {
           "refund-frequency-limit",
           "refund-amount-approval"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "refund-owner-check",
+        "withKeyword": [
+          {
+            "id": "watch-escalation-keywords",
+            "channels": [
+              "security-alerts"
+            ]
+          }
+        ]
       }
     ],
     "3": [
@@ -357,7 +827,16 @@ window.AF_PREVIEWS = {
         "rules": [
           "refund-frequency-limit"
         ],
-        "exitCode": 11
+        "exitCode": 11,
+        "primary": "refund-frequency-limit",
+        "withKeyword": [
+          {
+            "id": "watch-escalation-keywords",
+            "channels": [
+              "security-alerts"
+            ]
+          }
+        ]
       },
       {
         "from": 501,
@@ -367,7 +846,16 @@ window.AF_PREVIEWS = {
           "refund-frequency-limit",
           "refund-amount-approval"
         ],
-        "exitCode": 11
+        "exitCode": 11,
+        "primary": "refund-frequency-limit",
+        "withKeyword": [
+          {
+            "id": "watch-escalation-keywords",
+            "channels": [
+              "security-alerts"
+            ]
+          }
+        ]
       }
     ]
   },
@@ -384,7 +872,16 @@ window.AF_PREVIEWS = {
             "settlement-exceeds-available",
             "settlement-allow"
           ],
-          "exitCode": 12
+          "exitCode": 12,
+          "primary": "settlement-exceeds-available",
+          "watches": [
+            {
+              "id": "watch-large-settlement",
+              "channels": [
+                "finance-alerts"
+              ]
+            }
+          ]
         },
         {
           "from": 150,
@@ -393,7 +890,16 @@ window.AF_PREVIEWS = {
           "rules": [
             "settlement-allow"
           ],
-          "exitCode": 0
+          "exitCode": 0,
+          "primary": "settlement-allow",
+          "watches": [
+            {
+              "id": "watch-large-settlement",
+              "channels": [
+                "finance-alerts"
+              ]
+            }
+          ]
         },
         {
           "from": 210,
@@ -403,7 +909,16 @@ window.AF_PREVIEWS = {
             "settlement-exceeds-available",
             "settlement-allow"
           ],
-          "exitCode": 12
+          "exitCode": 12,
+          "primary": "settlement-exceeds-available",
+          "watches": [
+            {
+              "id": "watch-large-settlement",
+              "channels": [
+                "finance-alerts"
+              ]
+            }
+          ]
         }
       ]
     },
@@ -419,7 +934,16 @@ window.AF_PREVIEWS = {
             "settlement-exceeds-available",
             "settlement-allow"
           ],
-          "exitCode": 12
+          "exitCode": 12,
+          "primary": "settlement-exceeds-available",
+          "watches": [
+            {
+              "id": "watch-large-settlement",
+              "channels": [
+                "finance-alerts"
+              ]
+            }
+          ]
         },
         {
           "from": 150,
@@ -428,7 +952,16 @@ window.AF_PREVIEWS = {
           "rules": [
             "settlement-allow"
           ],
-          "exitCode": 0
+          "exitCode": 0,
+          "primary": "settlement-allow",
+          "watches": [
+            {
+              "id": "watch-large-settlement",
+              "channels": [
+                "finance-alerts"
+              ]
+            }
+          ]
         }
       ]
     }
@@ -444,7 +977,19 @@ window.AF_PREVIEWS = {
           "deny-unknown-or-ambiguous-sql",
           "allow-staging-small-write-with-notify"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-unknown-or-ambiguous-sql",
+        "notify": [
+          "team-db-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-destructive-sql",
+            "channels": [
+              "security-alerts"
+            ]
+          }
+        ]
       },
       "sql": "WITH d AS (DELETE FROM orders RETURNING *) SELECT * FROM d",
       "target": "staging_orders_db"
@@ -459,7 +1004,19 @@ window.AF_PREVIEWS = {
           "deny-unknown-or-ambiguous-sql",
           "approve-prod-write-or-large-impact"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-unknown-or-ambiguous-sql",
+        "notify": [
+          "team-db-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-prod-db-write",
+            "channels": [
+              "team-db-alerts"
+            ]
+          }
+        ]
       },
       "sql": "SELECT * FROM orders WHERE id = 1 FOR UPDATE",
       "target": "prod_orders_db"
@@ -473,7 +1030,25 @@ window.AF_PREVIEWS = {
         "rules": [
           "approve-prod-write-or-large-impact"
         ],
-        "exitCode": 10
+        "exitCode": 10,
+        "primary": "approve-prod-write-or-large-impact",
+        "routes": [
+          "tech_lead"
+        ],
+        "notify": [
+          "team-db-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-prod-db-write",
+            "channels": [
+              "team-db-alerts"
+            ]
+          },
+          {
+            "id": "watch-batch-archive"
+          }
+        ]
       },
       "sql": "UPDATE orders SET status = 'reconciled' WHERE batch_id = 99",
       "target": "prod_orders_db"
@@ -487,7 +1062,16 @@ window.AF_PREVIEWS = {
         "rules": [
           "allow-staging-small-write-with-notify"
         ],
-        "exitCode": 0
+        "exitCode": 0,
+        "primary": "allow-staging-small-write-with-notify",
+        "notify": [
+          "team-db-alerts"
+        ],
+        "watches": [
+          {
+            "id": "watch-batch-archive"
+          }
+        ]
       },
       "sql": "UPDATE orders SET status = 'archived' WHERE id = 42",
       "target": "staging_orders_db"
@@ -502,7 +1086,11 @@ window.AF_PREVIEWS = {
           "deny-unscoped-write",
           "allow-staging-small-write-with-notify"
         ],
-        "exitCode": 12
+        "exitCode": 12,
+        "primary": "deny-unscoped-write",
+        "notify": [
+          "team-db-alerts"
+        ]
       },
       "sql": "UPDATE orders SET status = (SELECT s FROM states WHERE id = 1)",
       "target": "staging_orders_db"

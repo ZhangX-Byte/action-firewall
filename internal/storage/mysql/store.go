@@ -95,7 +95,14 @@ FROM watch_releases wr, watch_heads wh, watch_activations wa, action_alerts aa F
 	if err != nil {
 		return fmt.Errorf("check watch schema: %w", err)
 	}
-	return watchRows.Close()
+	if err := watchRows.Close(); err != nil {
+		return err
+	}
+	rows, err = s.db.QueryContext(ctx, "SELECT item_id,revision,payload FROM console_catalog LIMIT 0")
+	if err != nil {
+		return fmt.Errorf("check catalog schema: %w", err)
+	}
+	return rows.Close()
 }
 
 // ApplyMigration executes a migration file statement by statement on one

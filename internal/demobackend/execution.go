@@ -140,7 +140,7 @@ func (b *Backend) handleExecute(w http.ResponseWriter, r *http.Request) {
 	entry := Execution{TenantID: req.TenantID, ActionID: req.ActionID, AttemptID: req.AttemptID,
 		IdempotencyKey: req.IdempotencyKey, Tool: req.Tool.Name, TargetID: req.Target.ID}
 	b.mu.Lock()
-	if req.TenantID != b.comTenant && req.TenantID != b.engTenant {
+	if req.TenantID != b.comTenant && req.TenantID != b.engTenant && req.TenantID != b.companyTenant {
 		b.mu.Unlock()
 		http.Error(w, "inactive demo round", http.StatusForbidden)
 		return
@@ -156,7 +156,7 @@ func (b *Backend) handleExecute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "one-time execution credential replayed", http.StatusForbidden)
 		return
 	}
-	round, fault, timeout := b.round, b.faults[req.Target.ID], b.simulateTimeout[req.Target.ID]
+	round, fault, timeout := b.round, b.faults[req.Target.ID], b.simulateTimeout[key(req.TenantID, req.Target.ID)] || b.simulateTimeout[req.Target.ID]
 	settle := func(result executor.QueryStatus, detail json.RawMessage) {
 		b.attempts[attemptKey] = attempt{idempotencyKey: req.IdempotencyKey, actionHash: req.ActionHash, result: result, detail: detail}
 	}
@@ -265,7 +265,7 @@ func (b *Backend) handleQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if req.TenantID != b.comTenant && req.TenantID != b.engTenant {
+	if req.TenantID != b.comTenant && req.TenantID != b.engTenant && req.TenantID != b.companyTenant {
 		http.Error(w, "inactive demo round", http.StatusForbidden)
 		return
 	}

@@ -112,16 +112,35 @@ export interface PolicyResult {
 
 export type QueueView = 'actionable_by_me' | 'waiting_others' | 'quarantined' | 'unknown' | 'all';
 export type QueueCounts = Record<QueueView, number>;
+export interface IntegrationStatus {
+  configured: boolean;
+  protocol?: string;
+  supports_query?: boolean;
+}
+
 export interface ActionSummary {
   tool: string; tool_version: string; description?: string; target_type: string;
   loaded: boolean; rule_count: number; policy_version?: string;
   watch_version?: string; watch_count?: number;
+  origin?: 'bundle' | 'file' | 'local_gate';
+  can_release?: boolean;
+  can_edit?: boolean; revision?: number;
+  key_arguments?: string[];
+  policy_source?: 'console' | 'file';
+  approval_routes?: string[];
+  executor_status?: IntegrationStatus;
+  facts_status?: IntegrationStatus;
 }
 export interface ActionInfo extends ActionSummary {
   arguments: { required?: string[]; properties: Record<string, { type: string; minimum?: number; maximum?: number; enum?: string[]; max_length?: number }> };
   facts: string[]; rules: RuleSummary[];
   public_watches?: PublicWatchRuleSummary[];
   distinct_approvers: boolean; allow_self_approval?: boolean; approval_ttl?: string;
+  policy_seq?: number;
+  release_id?: string;
+  has_limits?: boolean;
+  has_inspector?: boolean;
+  notify_channels?: string[];
 }
 
 export interface IntentSummary {
@@ -334,6 +353,7 @@ export interface InspectSettings {
 }
 
 export interface ActivePolicy extends PolicyMeta {
+  display_name?: string;
   rules: RuleSummary[];
   yaml: string;
   // Since v0.6. seq is that of the latest activation, 0 before the first one.
@@ -840,4 +860,18 @@ export interface WatchReplayReport {
   cases?: WatchAlertDiffCase[];
   report_hash: string;
   report_signature?: string;
+}
+
+export interface Scenario {
+  id?: string;
+  revision?: number;
+  name: string;
+  description: string;
+  tools: string[];
+}
+export interface GateInput {
+  name: string;
+  key: string;
+  target_type: string;
+  fields: {name: string; type: string; required: boolean; key: boolean}[];
 }

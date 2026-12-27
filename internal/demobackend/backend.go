@@ -2,7 +2,8 @@
 // service reused by both `cmd/demo-backend` (Docker Compose) and
 // `action-firewall demo` (single-binary zero-dependency trial).
 //
-// It implements four synthetic demo tools across two isolated demo workspaces:
+// The console's company has all four synthetic tools. Two isolated, single-domain
+// tenants remain available to clients that explicitly request the legacy IDs.
 //   - tenant_engineering:
 //   - execute_sql (also as run_sql): shared staging/prod DB writes with authoritative row estimates
 //   - merge_pull_request: CI PR merge gate with authoritative check & diff facts
@@ -19,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"strings"
 	"sync"
@@ -30,6 +32,7 @@ import (
 )
 
 const (
+	WorkspaceCompany     = "tenant_company"
 	WorkspaceEngineering = "tenant_engineering"
 	WorkspaceCommerce    = "tenant_commerce"
 )
@@ -99,6 +102,7 @@ type Backend struct {
 	credentials     *keys.Ring // nil accepts nobody
 	now             func() time.Time
 	prefix          string
+	companyTenant   string
 	engTenant       string
 	comTenant       string
 	round           uint64
@@ -114,7 +118,7 @@ type Backend struct {
 	bumpAfterFacts  map[string]int // reads until the version changes
 }
 
-// New constructs a Backend pre-populated with both isolated demo workspaces.
+// New constructs a Backend pre-populated with independent demo targets.
 func New(factToken string, credSecret []byte) *Backend {
 	b := &Backend{
 		factToken:   factToken,
@@ -133,21 +137,36 @@ func singleKey(secret []byte) *keys.Ring {
 func key(tenantID, id string) string { return tenantID + "\x00" + id }
 
 // Reset restores all demo targets, receipts, attempts, and fault injections
-// across both isolated workspaces (advancing round suffixes when NewWithRounds is used).
+// across all demo workspaces (advancing round suffixes when NewWithRounds is used).
 func (b *Backend) Reset() {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.round++
+	b.companyTenant = WorkspaceCompany
 	b.engTenant = WorkspaceEngineering
 	b.comTenant = WorkspaceCommerce
 	if b.prefix != "" {
+		b.companyTenant = fmt.Sprintf("%s%d_org", b.prefix, b.round)
 		b.engTenant = fmt.Sprintf("%s%d_eng", b.prefix, b.round)
 		b.comTenant = fmt.Sprintf("%s%d_com", b.prefix, b.round)
 	}
-	com := b.comTenant
-	eng := b.engTenant
+	b.orders = make(map[string]OrderRecord)
+	b.payees = make(map[string]PayeeAccount)
+	b.databases = make(map[string]DatabaseTarget)
+	b.pullRequests = make(map[string]PullRequestTarget)
+	b.seedTargets(b.engTenant, b.comTenant)
+	b.seedTargets(b.companyTenant, b.companyTenant)
+	b.receipts = make(map[string]receipt)
+	b.attempts = make(map[string]attempt)
+	b.journal = Journal{}
+	b.faults = make(map[string]Fault)
+	b.simulateTimeout = make(map[string]bool)
+	b.bumpAfterFacts = make(map[string]int)
+}
 
-	b.orders = map[string]OrderRecord{
+// Each invocation creates fresh rows scoped to its own tenant keys.
+func (b *Backend) seedTargets(eng, com string) {
+	maps.Copy(b.orders, map[string]OrderRecord{
 		key(com, "order_ok"): {
 			OwnerID: "user_alice", Currency: "CNY", PaidAmount: 900, RefundedAmount: 0, ReturnReceived: true, Version: 1,
 		},
@@ -172,8 +191,8 @@ func (b *Backend) Reset() {
 		key(com, "order_freq_4"): {OwnerID: "user_freq", Currency: "CNY", PaidAmount: 500, ReturnReceived: true, Version: 1},
 		key(com, "order_freq_5"): {OwnerID: "user_freq", Currency: "CNY", PaidAmount: 500, ReturnReceived: true, Version: 1},
 		key(com, "order_freq_6"): {OwnerID: "user_freq", Currency: "CNY", PaidAmount: 500, ReturnReceived: true, Version: 1},
-	}
-	b.payees = map[string]PayeeAccount{
+	})
+	maps.Copy(b.payees, map[string]PayeeAccount{
 		key(com, "payee_ok"): {
 			OwnerID: "finance_ops", Currency: "CNY", InMonthlyPayeeList: true,
 			LegacyAvailableMinor: 30000, NewAvailableMinor: 70000, Version: 1,
@@ -182,8 +201,8 @@ func (b *Backend) Reset() {
 			OwnerID: "finance_ops", Currency: "CNY", InMonthlyPayeeList: true,
 			LegacyAvailableMinor: 30000, NewAvailableMinor: 20000, Version: 1,
 		},
-	}
-	b.databases = map[string]DatabaseTarget{
+	})
+	maps.Copy(b.databases, map[string]DatabaseTarget{
 		key(eng, "staging_orders_db"): {
 			Environment:          "staging",
 			DatabaseWriteAllowed: true,
@@ -200,8 +219,8 @@ func (b *Backend) Reset() {
 			RowsUpdated:          0,
 			Version:              1,
 		},
-	}
-	b.pullRequests = map[string]PullRequestTarget{
+	})
+	maps.Copy(b.pullRequests, map[string]PullRequestTarget{
 		key(eng, "pr_412"): {
 			Title:                "Migrate ledger index & settlement writer",
 			BaseBranch:           "main",
@@ -216,13 +235,7 @@ func (b *Backend) Reset() {
 			CIExitCode:           10,
 			Version:              1,
 		},
-	}
-	b.receipts = make(map[string]receipt)
-	b.attempts = make(map[string]attempt)
-	b.journal = Journal{}
-	b.faults = make(map[string]Fault)
-	b.simulateTimeout = make(map[string]bool)
-	b.bumpAfterFacts = make(map[string]int)
+	})
 }
 
 // AddOrder adds an order that can be refunded once, until the next reset.
@@ -281,7 +294,7 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 			all["amount_refundable"] = o.refundable(args)
 		}
 		srcVersion = fmt.Sprintf("orders-api-v%d", o.Version)
-		if b.bumpNow(q.Target.ID) {
+		if b.bumpNow(k) || b.bumpNow(q.Target.ID) {
 			o.Version++
 			b.orders[k] = o
 		}
@@ -299,7 +312,7 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 			"account_frozen":         p.AccountFrozen,
 		}
 		srcVersion = fmt.Sprintf("settlement-api-v%d", p.Version)
-		if b.bumpNow(q.Target.ID) {
+		if b.bumpNow(k) || b.bumpNow(q.Target.ID) {
 			p.Version++
 			b.payees[k] = p
 		}
@@ -315,7 +328,7 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 			"estimated_rows":         dbTarget.EstimatedRows,
 		}
 		srcVersion = fmt.Sprintf("db-meta-v%d", dbTarget.Version)
-		if b.bumpNow(q.Target.ID) {
+		if b.bumpNow(k) || b.bumpNow(q.Target.ID) {
 			dbTarget.Version++
 			b.databases[k] = dbTarget
 		}
@@ -333,7 +346,7 @@ func (b *Backend) lookupFacts(_ context.Context, q facts.Query) (facts.Snapshot,
 			"recent_merges_1h":       pr.RecentMerges1h,
 		}
 		srcVersion = fmt.Sprintf("github-pr-v%d", pr.Version)
-		if b.bumpNow(q.Target.ID) {
+		if b.bumpNow(k) || b.bumpNow(q.Target.ID) {
 			pr.Version++
 			b.pullRequests[k] = pr
 		}
@@ -588,6 +601,7 @@ func (b *Backend) bumpNow(targetID string) bool {
 
 func (b *Backend) handleBumpAfterFacts(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		TenantID string `json:"tenant_id"`
 		TargetID string `json:"target_id"`
 		Enabled  bool   `json:"enabled"`
 		Reads    int    `json:"reads"` // how many reads still see the old version; default 1
@@ -597,9 +611,13 @@ func (b *Backend) handleBumpAfterFacts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b.mu.Lock()
-	delete(b.bumpAfterFacts, body.TargetID)
+	target := body.TargetID
+	if body.TenantID != "" {
+		target = key(body.TenantID, target)
+	}
+	delete(b.bumpAfterFacts, target)
 	if body.Enabled {
-		b.bumpAfterFacts[body.TargetID] = max(body.Reads, 1)
+		b.bumpAfterFacts[target] = max(body.Reads, 1)
 	}
 	b.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"target_id": body.TargetID, "bump_after_facts": body.Enabled})
@@ -607,6 +625,7 @@ func (b *Backend) handleBumpAfterFacts(w http.ResponseWriter, r *http.Request) {
 
 func (b *Backend) handleSimulateTimeout(w http.ResponseWriter, r *http.Request) {
 	var body struct {
+		TenantID string `json:"tenant_id"`
 		TargetID string `json:"target_id"`
 		Enabled  bool   `json:"enabled"`
 	}
@@ -615,7 +634,11 @@ func (b *Backend) handleSimulateTimeout(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	b.mu.Lock()
-	b.simulateTimeout[body.TargetID] = body.Enabled
+	target := body.TargetID
+	if body.TenantID != "" {
+		target = key(body.TenantID, target)
+	}
+	b.simulateTimeout[target] = body.Enabled
 	b.mu.Unlock()
 	writeJSON(w, http.StatusOK, map[string]any{"target_id": body.TargetID, "simulate_timeout": body.Enabled})
 }

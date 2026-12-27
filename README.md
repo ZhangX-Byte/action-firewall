@@ -12,7 +12,7 @@ its own homework before touching real money or production state.
 
 ## Quickstart
 
-**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)**. Choose an identity to open the Inbox. Each workspace starts with five requests submitted through Action Firewall. Switch accounts in the top bar to see which approvals each person can give.
+**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)**. Choose an identity to open the Inbox. The demo company starts with ten requests across two business scenarios. Switch accounts in the top bar to see which approvals each person can give.
 
 The live demo runs the Go engine and synthetic backend in a dedicated WebAssembly worker per tab (with **EN / 中文 / 日本語 / 한국어** UI switching). It uses in-memory storage and in-process request handling. Refreshing, closing the tab or leaving it idle for 20 minutes clears the session. Use sample data only. For HTTP and MCP clients, run the local demo below.
 
@@ -26,9 +26,20 @@ action-firewall demo
 # Open http://127.0.0.1:8080
 ```
 
+On Windows PowerShell, use the Windows AMD64 release package:
+
+```powershell
+$installer = Join-Path $env:TEMP 'action-firewall-install.ps1'
+Invoke-WebRequest https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.ps1 -OutFile $installer
+& $installer
+Remove-Item $installer
+# Open a new PowerShell window, then run:
+action-firewall demo
+```
+
 > **Note:** `action-firewall demo` uses a thread-safe in-memory store and a local loopback demo backend—ideal for evaluating the full workflow in seconds, **not for production**. Production deployments must use `action-firewall serve` backed by MySQL 8.0+ (fully verified on MySQL 8.4).
 >
-> Installing from source via `go install` only embeds the minimal placeholder HTML (so `go test ./...` stays Node-free). For the full Web Console in a single binary, use `scripts/install.sh` or download a prebuilt archive from GitHub Releases.
+> Installing from source via `go install` only embeds the minimal placeholder HTML (so `go test ./...` stays Node-free). For the full Web Console in a single binary, use `scripts/install.sh` on macOS/Linux, `scripts/install.ps1` on Windows, or download a prebuilt archive from GitHub Releases.
 
 #### Connect a coding tool over MCP
 
@@ -41,7 +52,7 @@ action-firewall mcp configure codex --demo --apply
 
 Omit `--apply` to preview the change. Restart the client and look for
 `action_firewall`. The client starts a stdio bridge to the running gateway.
-Requests show up in the same Engineering Inbox. This requires a build with
+Requests show up in the demo company’s Inbox. This requires a build with
 `mcp configure`. The v1.1.0 release supports direct Streamable HTTP.
 
 [Setup for Codex, Claude Code, Cursor, Antigravity, WorkBuddy Code and OpenCode](docs/mcp.md)
@@ -55,7 +66,15 @@ Stop the demo with `Ctrl+C`, then run the following command to remove the binary
 curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/uninstall.sh | sh
 ```
 
-The script checks `/usr/local/bin` and `$HOME/.local/bin`. If both contain a copy or you used a custom directory, replace the final `| sh` with `| INSTALL_DIR="/path/to/bin" sh` to select the directory. The script never invokes `sudo`.
+On Windows PowerShell:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/uninstall.ps1 -OutFile "$env:TEMP\action-firewall-uninstall.ps1"
+& "$env:TEMP\action-firewall-uninstall.ps1"
+Remove-Item "$env:TEMP\action-firewall-uninstall.ps1"
+```
+
+The macOS/Linux script checks `/usr/local/bin` and `$HOME/.local/bin`. Set `INSTALL_DIR` to use a custom Unix directory. On Windows, set `$env:INSTALL_DIR` before running `scripts/install.ps1` to choose a custom directory. Neither script invokes `sudo`.
 
 ### Option 2: Full Stack with MySQL 8.0+ (Docker Compose, verified on MySQL 8.4)
 
@@ -67,19 +86,20 @@ downstream backend.
 docker compose up --build
 ```
 
-Open **http://127.0.0.1:8080**. The console uses the same Inbox in production and in both demo workspaces.
+Open **http://127.0.0.1:8080**. The demo company uses one Inbox for both scenarios. Your approval routes determine which requests you can act on.
 
-- **Engineering (`tenant_engineering`)** — Alice can see her SQL and pull requests under *Waiting on others*. Bob can review them.
-- **Payments & Finance (`tenant_commerce`)** — the ¥680 refund requires Finance. The ¥5,200 refund requires both Finance and Security. Switching accounts never grants an approval.
+- **Engineering & Operations** — Alice can see her SQL and pull requests under *Waiting on others*. Bob can review them.
+- **Payments & Finance** — the ¥680 refund requires Finance. The ¥5,200 refund requires both Finance and Security. Switching accounts never grants an approval.
 
-The demo bar offers **Generate request** to submit additional synthetic requests through `/v1/actions/submit`. **Reset data** starts a fresh round for both workspaces and submits the initial requests again. Compose preserves previous MySQL rows and audit records under their original demo tenant. Restarting only the firewall keeps the current round. Replacing the in-memory demo backend starts a new one. Browser demos are isolated per tab.
+The demo bar offers **Generate request** to submit additional synthetic requests through `/v1/actions/submit`. **Reset data** restores the two original scenarios in a fresh round and submits the ten initial requests again. Compose preserves previous MySQL rows and audit records under their original demo tenant. Restarting only the firewall keeps the current round. Replacing the in-memory demo backend starts a new one. Browser demos are isolated per tab.
 
 Explore the console (available in **EN / 中文 / 日本語 / 한국어**):
 
 - **Overview (`/overview`)** — real-time intent counts, CEL P95 latency, and auto-refreshing intent table.
 - **Inbox (`/inbox`, the default page)** — search for a request, see who can act, approve or reject `PENDING_APPROVAL`, hand an approval over, review/release `QUARANTINED`, and reconcile `UNKNOWN`.
-- **Alerts (`/alerts`)** — inspect non-blocking Watch alerts triggered at submission, see per-channel delivery states (`NOTIFIED`, `PARTIAL`, `FAILED`, `SUPPRESSED`, `PREVIEW`, `NONE`), and track personal unread `High` / `Critical` alerts.
+- **Alerts (`/alerts`)** — inspect non-blocking Watch alerts from submission through resolution, see per-channel delivery states (`NOTIFIED`, `PARTIAL`, `FAILED`, `SUPPRESSED`, `PREVIEW`, `NONE`), and track personal unread `High` / `Critical` alerts.
 - **Delegations (`/delegations`)** — let somebody stand in for you, see [Approvals](docs/approvals.md).
+- **Scenarios (`/scenarios`)** — group actions by business process. Bob and the platform admin can edit the groups and create local admission checks. Each action keeps the same rules across all its scenarios. External writes require a deployed action bundle.
 - **Actions (`/actions`)** — inspect loaded tools, parameters, facts, approval settings, active rules, Watch summaries, and request history.
 - **Policies (`/policies`)** — switch between **Decision Rules** and **Watch Rules** (with a zero-YAML Visual Watch Builder, 8-metric Dual-Track Replay Diff, and tenant-scoped `watch_admin` publishing). Policy admins publish decision rules here, see [Changing rules](#changing-rules).
 - **Activity log (`/audit`)** — follow the hash-chained, token-redacted events of an action and export JSONL/CSV. Policy admins also see the events of the installation itself.

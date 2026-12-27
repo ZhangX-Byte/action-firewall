@@ -61,11 +61,11 @@ the target to `prod_orders_db` and use
 `UPDATE orders SET status = 'reconciled' WHERE batch_id = 99`.
 The response should be `PENDING_APPROVAL` with `executed: false`. Ask the client
 to call `get_action_status` with the returned `action_id`. In the
-[local Inbox](http://127.0.0.1:8080/inbox), choose Bob in Engineering to review
+[local Inbox](http://127.0.0.1:8080/inbox), choose Bob in the demo company to review
 Alice's request. Check the same ID again after approval.
 
 The client launches `action-firewall mcp stdio --demo` over pipes. It uses
-Alice's synthetic Engineering identity even when `AF_CALLER_TOKEN` is set.
+Alice's synthetic identity in the demo company even when `AF_CALLER_TOKEN` is set.
 For a different demo port, add `--url http://127.0.0.1:18090/mcp` to the
 configuration command and start `demo --addr 127.0.0.1:18090`. The browser
 WASM demo has no external listener. Closing the local demo discards its data.
@@ -106,6 +106,13 @@ invalid settings or a symlinked file stop the update. If your client rewrites
 the entry, review it in the client's settings before removing it manually.
 
 ## Direct HTTP
+
+For the local **Demo Company** only, use `http://127.0.0.1:8080/mcp` and the
+public synthetic caller value `company-demo-eng-caller-alice-0123`. This is
+Alice's demo identity, also used by `mcp stdio --demo`. Older demos with
+separate workspaces use `demo-eng-caller-alice-0123` for Engineering. Those
+credentials remain scoped to their original workspace. Keep these public
+values out of production configurations.
 
 A client with native Streamable HTTP support can connect directly to
 `https://af.example.com/mcp` with an `Authorization: Bearer …` header. Use

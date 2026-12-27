@@ -161,6 +161,8 @@ type FieldSpec struct {
 
 // EvaluationInput holds the submission-time snapshot inspected by Watch rules.
 type EvaluationInput struct {
+	Stage              Stage
+	State              string
 	Envelope           envelope.ActionEnvelope
 	Arguments          map[string]any // normalized arguments, if already decoded
 	Facts              map[string]any

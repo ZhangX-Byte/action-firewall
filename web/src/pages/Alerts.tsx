@@ -1,10 +1,11 @@
 import { ArrowUpRight, CheckCheck, ChevronDown, ChevronRight, Search } from 'lucide-react';
+import { useCatalog } from '../i18n/catalog';
 import { Fragment, useCallback, useEffect, useRef, useState } from 'react';
 import { useNavigate, useOutletContext, useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import { ToolTile } from '../components/art';
-import { formatTime, Note, PageHead, StatusBadge, Tabs } from '../components/ui';
+import { formatTime, Note, PageHead, Tabs } from '../components/ui';
 import { AlertDeliveryBadge, WatchSeverityBadge } from '../components/WatchBuilder';
 import { fill, useI18n } from '../i18n';
 import { explainError } from '../i18n/explain';
@@ -173,6 +174,7 @@ export function Alerts() {
   const { token, meta } = useAuth();
   const { t } = useI18n();
   const { tool: toolWord } = useWords();
+  const cat = useCatalog();
   const W = t.watches;
   const c = t.console;
   const navigate = useNavigate();
@@ -388,7 +390,7 @@ export function Alerts() {
   return (
     <div className="space-y-4">
       <PageHead title={W.alertsTitle}>
-        <p className="text-sm text-slate-600">{W.alertsSubtitle}</p>
+        <p className="text-sm text-slate-600">{cat('lifecycle')}</p>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
@@ -483,8 +485,7 @@ export function Alerts() {
               <tr>
                 <th>{W.colWatch}</th>
                 <th>{W.colTarget}</th>
-                <th>{W.colAtAlert}</th>
-                <th>{W.colCurrentState}</th>
+                <th>{cat('event')}</th>
                 <th>{W.colDelivery}</th>
                 <th>{W.colTime}</th>
                 <th className="text-right"> </th>
@@ -552,17 +553,7 @@ export function Alerts() {
                         </div>
                       </td>
 
-                      <td>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <StatusBadge value={alert.decision_at_alert} />
-                          <StatusBadge value={alert.state_at_alert} />
-                        </div>
-                      </td>
-
-                      <td>
-                        {alert.current_state ? <StatusBadge value={alert.current_state} /> : <span className="text-slate-400">—</span>}
-                      </td>
-
+                      <td className="font-mono text-xs">{(['submitted','review','recheck','execution','resolution'] as const).map(stage=>stage===alert.stage ? cat(stage) : null)}</td>
                       <td>
                         <AlertDeliveryBadge status={alert.notify_status} />
                       </td>
@@ -595,7 +586,7 @@ export function Alerts() {
 
                     {isOpen && hasDeliveries && (
                       <tr className="bg-[#fafafa]">
-                        <td colSpan={7} className="px-10 py-2.5">
+                        <td colSpan={6} className="px-10 py-2.5">
                           <div className="space-y-1.5 text-xs">
                             <div className="font-semibold text-slate-700">{W.channelDeliveries}</div>
                             <div className="flex flex-wrap gap-2">

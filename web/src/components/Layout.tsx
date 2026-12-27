@@ -1,8 +1,10 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Bell, Blocks, ChevronDown, FileClock, House, Inbox, LogOut, PanelLeft, SlidersHorizontal, UserCheck } from 'lucide-react';
+import { Layers, Bell, ChevronDown, FileClock, House, Inbox, LogOut, PanelLeft, UserCheck } from 'lucide-react';
 import { useAuth } from '../AuthContext';
 import { LangToggle, useI18n } from '../i18n';
+import { useCatalog } from '../i18n/catalog';
+import { useGovernance } from '../i18n/governance';
 import { api } from '../api';
 import { Accounts } from './Accounts';
 import { DemoBar } from './DemoBar';
@@ -11,7 +13,9 @@ import { Note } from './ui';
 
 export function Layout() {
   const { token, meta, switchDemoRole, logout, error } = useAuth();
+  const catalog = useCatalog();
   const { t, roleLabel, workspaceFull } = useI18n();
+  const G = useGovernance().delegationUx;
   const c = t.console;
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -50,7 +54,8 @@ export function Layout() {
   const identity = demo ? roleLabel(approver.approver_id, approver.approver_id) : approver.approver_id;
   const sections = [
     { title: c.workspace, links: [['/overview', t.nav.overview, House], ['/inbox', c.inbox, Inbox], ['/alerts', c.alerts, Bell]] },
-    { title: c.manage, links: [['/actions', c.actions, Blocks], ['/policies', c.policies, SlidersHorizontal], ['/delegations', c.delegations, UserCheck]] },
+    { title: catalog('business'), links: [['/scenarios', catalog('scenarios'), Layers]] },
+    { title: catalog('team'), links: [['/delegations', c.delegations, UserCheck]] },
     { title: c.audit, links: [['/audit', c.records, FileClock]] },
   ] as const;
 
@@ -70,6 +75,20 @@ export function Layout() {
           <div className="break-all px-3 py-2"><b>{approver.approver_id}</b><small>{approver.tenant_id}</small>
             {!demo && <small>{approver.issuer ? 'OIDC · ' + approver.issuer : t.login.tokenLabel}</small>}
           </div>
+          <button
+            type="button"
+            className="flex w-full items-center gap-2.5 rounded-[5px] border-t border-border px-3 py-2 text-left text-[13px] font-medium text-slate-800 hover:bg-[#f4f4f5]"
+            onClick={() => {
+              setMenu(false);
+              navigate('/delegations');
+            }}
+          >
+            <UserCheck size={15} className="shrink-0 text-slate-500" aria-hidden="true" />
+            <span className="min-w-0">
+              <span className="block">{G.accountDelegationsLink}</span>
+              <small>{G.accountDelegationsHint}</small>
+            </span>
+          </button>
           {demo && <Accounts onSelect={(id, workspace) => {
             setMenu(false);
             if (workspace !== meta.demo_workspace) navigate('/inbox', {replace:true});
@@ -82,7 +101,7 @@ export function Layout() {
     {mobile && <button className="nav-shade" onClick={() => setMobile(false)} aria-label={c.close}/>}
     <nav aria-label={c.menu} className="rail">
       {sections.map(({title,links}) => <section key={title}><h2>{title}</h2>
-        {links.map(([path, label, Icon]) => <NavLink title={label} aria-label={label} to={path} key={path} onClick={() => setMobile(false)}>
+        {links.map(([path, label, Icon]) => <NavLink className={({isActive}) => isActive || (path === '/scenarios' && /^\/(actions|policies)(\/|$)/.test(pathname)) ? 'active' : ''} title={label} aria-label={label} to={path} key={path} onClick={() => setMobile(false)}>
           <Icon strokeWidth={1.7} size={17}/><span>{label}</span>
           {path === '/inbox' && badge !== undefined && <b>{badge}</b>}
           {path === '/alerts' && alertBadge !== undefined && <b>{alertBadge}</b>}

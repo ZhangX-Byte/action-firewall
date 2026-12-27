@@ -8,6 +8,7 @@ import { PersonField, useApprovers } from '../components/People';
 import { formatTime, Note, PageHead, Section } from '../components/ui';
 import { fill, useI18n } from '../i18n';
 import { explainError } from '../i18n/explain';
+import { useGovernance } from '../i18n/governance';
 import { usePeople } from '../i18n/people';
 import { useWords } from '../i18n/words';
 import type { DelegationView } from '../types';
@@ -66,6 +67,7 @@ function NewDelegation({ routes, disabled, onCreate }: {
   const { meta } = useAuth();
   const { route: routeWord } = useWords();
   const D = usePeople().delegations;
+  const G = useGovernance().delegationUx;
   const known = useApprovers();
   const [chosen, setChosen] = useState('');
   const [person, setPerson] = useState('');
@@ -107,7 +109,21 @@ function NewDelegation({ routes, disabled, onCreate }: {
         </div>
         <button type="submit" disabled={disabled || !person.trim() || !reason.trim() || Number.isNaN(at)} className="btn-primary justify-self-start xl:mt-[1.625rem]">{D.create}</button>
       </div>
-      {person.trim() && !Number.isNaN(at) && <Note>{fill(D.summary, { person: person.trim(), route: routeWord(route), time: formatTime(new Date(at).toISOString()) })}</Note>}
+      {person.trim() && !Number.isNaN(at) && (
+        <Note>
+          <p className="font-medium text-slate-900">
+            {fill(reason.trim() ? G.plainSentence : G.plainSentenceNoReason, {
+              person: person.trim(),
+              route: routeWord(route),
+              time: formatTime(new Date(at).toISOString()),
+              reason: reason.trim(),
+            })}
+          </p>
+          <p className="mt-1 text-xs text-slate-600">
+            {fill(D.summary, { person: person.trim(), route: routeWord(route), time: formatTime(new Date(at).toISOString()) })}
+          </p>
+        </Note>
+      )}
     </form>
   );
 }

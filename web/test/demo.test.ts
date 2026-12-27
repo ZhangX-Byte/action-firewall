@@ -43,21 +43,21 @@ test('only label a decisive rule when the recorded reason matches a hit', () => 
 
 test('site links select a known scenario only, without accepting identity or arbitrary input', () => {
   const launch = demoLaunch('#/playground?scenario=settlement_partial_allow&role=admin&amount=999&tenant_id=b');
-  assert.deepEqual(launch, { workspace: 'tenant_commerce', id: 'settlement_partial_allow' });
+  assert.deepEqual(launch, { tool: 'settle_payee_balance', id: 'settlement_partial_allow' });
   assert.equal(demoLaunch('#/playground?scenario=__proto__'), undefined);
-  assert.deepEqual(demoLaunch('#/inbox?scenario=pending_approval&role=platform_admin'), {id:'pending_approval',workspace:'tenant_commerce'});
+  assert.deepEqual(demoLaunch('#/inbox?scenario=pending_approval&role=platform_admin'), {id:'pending_approval',tool:'refund_order'});
   assert.equal(demoLaunch('#/inbox?scenario=reset'), undefined);
   assert.equal(demoLaunch('#/audit?scenario=pending_approval'), undefined);
 });
 
-test('all request templates have localized labels and a single source workspace', () => {
+test('all request templates have localized labels and a single business action', () => {
   for (const language of [en,zh,ja,ko]) {
     const labels = sampleLabels(language.samples.scenarios);
     assert.deepEqual(Object.keys(labels).sort(),Object.keys(scenarios).sort());
     for (const [id, title] of Object.entries(labels)) {
       const launch=demoLaunch('#/inbox?scenario='+id);
       assert.ok(title && launch);
-      assert.equal(launch.workspace,scenarios[launch.id].workspace);
+      assert.equal(launch.tool,scenarios[launch.id].tool);
       assert.ok(scenarios[launch.id].target);
     }
   }

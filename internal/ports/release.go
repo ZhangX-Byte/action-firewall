@@ -221,6 +221,7 @@ type Activated struct {
 }
 
 type ReleaseFilter struct {
+	TenantID string // Exclude other tenants' local gates.
 	ToolName string // empty: every tool
 	State    release.State
 	Limit    int
