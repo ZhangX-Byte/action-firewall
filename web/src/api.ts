@@ -1,7 +1,7 @@
 import { isLive, liveRequest } from './live';
 import { present, type Grant } from './session';
 import type {
-  ActivePolicy, ActionSummary, ActionInfo, QueueCounts, QueueView, DemoRole,
+  ActivePolicy, ActionSummary, ActionInfo, QueueCounts, QueueOverview, QueueView, DemoRole,
   AlertCounts, AlertNotifyStatus, AlertPage,
   DelegationView,
   DemoRun,
@@ -123,8 +123,11 @@ export const api = {
   meta: (token: string) => request<MetaResponse>('/api/v1/meta', token),
   stats: (token: string) => request<StatsResponse>('/api/v1/stats', token),
   queueCounts: (token: string, signal?: AbortSignal) => request<QueueCounts>('/api/v1/intents/counts', token, { signal }),
-  queue: (token: string, view: QueueView, q: string, tool_name: string, offset: number, signal?: AbortSignal, state = '') => {
+  overview: (token: string, signal?: AbortSignal) =>
+    request<QueueOverview>('/api/v1/intents?view=attention&overview=1&include=action&limit=40', token, {signal}),
+  queue: (token: string, view: QueueView, q: string, tool_name: string, offset: number, signal?: AbortSignal, state = '', scenarioId = '') => {
     const query = new URLSearchParams({view, q, tool_name, state, offset: String(offset), limit: '40', include: 'action'});
+    if (scenarioId) query.set('scenario_id', scenarioId);
     return request<{total: number; items: IntentSummary[]; counts: QueueCounts}>('/api/v1/intents?' + query, token, {signal});
   },
   scenarios: (token: string, signal?: AbortSignal) => request<{items: Scenario[]; can_edit: boolean; can_create_action: boolean}>('/api/v1/scenarios', token, { signal }),

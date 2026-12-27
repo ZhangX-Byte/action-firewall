@@ -29,13 +29,20 @@ func (s *Store) Queue(ctx context.Context, f ports.QueueFilter) (ports.QueuePage
 		if it.TenantID != f.TenantID || f.ToolName != "" && it.ToolName != f.ToolName || f.ActorID != "" && it.ActorID != f.ActorID || f.State != "" && it.State != f.State {
 			continue
 		}
+		if f.ScenarioTools != nil && !f.ScenarioTools[it.ToolName] {
+			continue
+		}
 		if search != "" && !strings.Contains(strings.ToLower(it.ActionID), search) && !strings.Contains(strings.ToLower(it.ActorID), search) {
 			var e envelope.ActionEnvelope
 			if json.Unmarshal(it.ActionPayload, &e) != nil || !strings.Contains(strings.ToLower(e.Action.Target.ID), search) && !strings.Contains(strings.ToLower(e.RequestID), search) {
 				continue
 			}
 		}
-		page.CountState(it.State, 1)
+		tool := ""
+		if f.Overview {
+			tool = it.ToolName
+		}
+		page.CountState(tool, it.State, 1)
 		view := ""
 		switch it.State {
 		case staging.PendingApproval:
@@ -44,9 +51,24 @@ func (s *Store) Queue(ctx context.Context, f ports.QueueFilter) (ports.QueuePage
 			view = ports.QuarantineQueue
 		case staging.Unknown:
 			view = ports.UnknownQueue
+		case staging.Succeeded, staging.Failed, staging.Rejected, staging.Expired:
+			if f.Overview {
+				page.Recent = append(page.Recent, it)
+			}
 		}
-		if !f.CountsOnly && (f.View == ports.AllQueue || view == f.View) {
+		if !f.CountsOnly && (f.View == ports.AllQueue || view == f.View ||
+			f.View == ports.AttentionQueue && view != "" ||
+			f.View == ports.ExceptionsQueue && (view == ports.QuarantineQueue || view == ports.UnknownQueue)) {
 			page.Items = append(page.Items, it)
+		}
+	}
+	if f.Overview {
+		slices.SortFunc(page.Recent, func(a, b staging.Intent) int {
+			return cmp.Or(b.UpdatedAt.Compare(a.UpdatedAt), cmp.Compare(b.ActionID, a.ActionID))
+		})
+		page.Recent = page.Recent[:min(len(page.Recent), ports.RecentLimit)]
+		for i, it := range page.Recent {
+			page.Recent[i] = cloneIntent(it)
 		}
 	}
 	slices.SortFunc(page.Items, func(a, b staging.Intent) int {

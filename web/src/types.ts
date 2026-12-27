@@ -124,8 +124,18 @@ export interface PolicyResult {
   cel_cost: number;
 }
 
-export type QueueView = 'actionable_by_me' | 'waiting_others' | 'quarantined' | 'unknown' | 'all';
-export type QueueCounts = Record<QueueView, number>;
+export type QueueTab = 'actionable_by_me' | 'waiting_others' | 'quarantined' | 'unknown' | 'all';
+export type QueueView = QueueTab | 'attention' | 'exceptions';
+export type QueueCounts = Record<QueueTab, number>;
+
+export interface QueueOverview {
+  counts: QueueCounts;
+  total: number;
+  items: IntentSummary[];
+  open_by_tool: Record<string, number>;
+  by_state: Record<string, number>;
+  recent: IntentSummary[];
+}
 export interface IntegrationStatus {
   configured: boolean;
   protocol?: string;

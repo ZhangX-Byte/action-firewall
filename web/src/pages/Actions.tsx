@@ -1,6 +1,6 @@
-import { ArrowLeft, ArrowUpRight, CheckCircle2, ChevronRight, Database, FileCode2, FileText, Lock, Search, Server, ShieldCheck } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { ArrowLeft, ArrowUpRight, CheckCircle2, ChevronRight, Database, FileCode2, FileText, Layers, Lock, Search, Server, ShieldCheck } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useMemberLabels } from '../components/MemberApprovals';
 import { useCatalog } from '../i18n/catalog';
 import { NewAction, useCatalogError } from '../components/GateForm';
@@ -13,7 +13,8 @@ import { fill, useI18n } from '../i18n';
 import { explainError } from '../i18n/explain';
 import { useGovernance } from '../i18n/governance';
 import { useWords } from '../i18n/words';
-import type { ActionInfo, ActionSummary, IntegrationStatus, IntentSummary } from '../types';
+import type { ActionInfo, ActionSummary, IntegrationStatus, IntentSummary, Scenario } from '../types';
+import { scenarioTitlesForTool } from './Scenarios';
 
 function Loaded({ ok }: { ok: boolean }) {
   const { t } = useI18n();
@@ -71,20 +72,28 @@ function Catalog() {
   const navigate = useNavigate();
   const { t } = useI18n();
   const c = t.console;
-  const G = useGovernance().actions;
+  const gov = useGovernance();
+  const G = gov.actions;
+  const SX = gov.scenarioUx;
   const { tool, route } = useWords();
   const { plan } = useMemberLabels();
-  const { token } = useAuth();
+  const { token, meta } = useAuth();
   const [items, setItems] = useState<ActionSummary[]>();
+  const [scenarios, setScenarios] = useState<Scenario[] | null>();
   const [q, setQ] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
     const ctrl = new AbortController();
     setError('');
-    api.actions(token, ctrl.signal).then(
-      (r) => {
-        if (!ctrl.signal.aborted) setItems(r.items);
+    Promise.all([
+      api.actions(token, ctrl.signal),
+      api.scenarios(token, ctrl.signal).catch(() => null),
+    ]).then(
+      ([r, sc]) => {
+        if (ctrl.signal.aborted) return;
+        setItems(r.items);
+        setScenarios(sc?.items ?? null);
       },
       (e) => {
         if (!ctrl.signal.aborted) setError(explainError(e, t, c.error));
@@ -93,17 +102,35 @@ function Catalog() {
     return () => ctrl.abort();
   }, [token, t, c.error]);
 
+  const scenariosByTool = useMemo(() => {
+    const map = new Map<string, string[]>();
+    if (!items || !scenarios) return map;
+    for (const a of items) {
+      map.set(a.tool, scenarioTitlesForTool(a.tool, scenarios, !!meta?.demo_mode, cat));
+    }
+    return map;
+  }, [items, scenarios, meta?.demo_mode, cat]);
+
   const query = q.trim().toLowerCase();
   const rows = items?.filter((a) =>
-    [a.tool, tool(a.tool), a.target_type, a.description || '', ...(a.approval_routes || [])]
-      .some((x) => x.toLowerCase().includes(query)),
+    [
+      a.tool,
+      tool(a.tool),
+      a.target_type,
+      a.description || '',
+      ...(a.approval_routes || []),
+      ...(scenariosByTool.get(a.tool) || []),
+    ].some((x) => x.toLowerCase().includes(query)),
   );
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 space-y-1">
-          <Link to="/scenarios" className="btn-link"><ArrowLeft size={14} className="mr-1"/>{cat('scenarios')}</Link>
+          <Link to="/scenarios" className="btn-link">
+            <Layers size={14} className="mr-1" aria-hidden="true" />
+            {scenarios && scenarios.length === 0 ? SX.groupByScenarioLink : cat('scenarios')}
+          </Link>
           <h1 className="page-title">{c.actions}</h1>
           <p className="text-sm text-slate-600">{cat('catalog')}</p>
         </div>
@@ -118,10 +145,19 @@ function Catalog() {
               onChange={(e) => setQ(e.target.value)}
             />
           </label>
-          <NewAction onCreated={id => navigate('/actions/'+id)} />
+          {(meta?.approver.policy_admin || (meta?.demo_mode && meta.approver.can_manage)) && (
+            <NewAction
+              scenarios={scenarios}
+              disabled={scenarios === undefined}
+              onCreated={(id, _, failed) => navigate('/actions/' + encodeURIComponent(id), {
+                state: failed ? { attachFailedFor: id } : null,
+              })}
+            />
+          )}
         </div>
       </div>
 
+      {scenarios === null && <Note kind="warn">{cat('scenarioUnavailable')}</Note>}
       {error ? (
         <Note kind="err">{error}</Note>
       ) : (
@@ -135,7 +171,7 @@ function Catalog() {
               <thead className="table-head">
                 <tr>
                   <th>{G.colAction}</th>
-                  <th>{G.colSource}</th>
+                  <th>{SX.colSourceAndScenario}</th>
                   <th>{G.colRules}</th>
                   <th>{G.colApprovals}</th>
                   <th>{G.colIntegrations}</th>
@@ -148,6 +184,7 @@ function Catalog() {
                   const routes = [...(a.approval_routes || []).map(route), ...(a.approval_steps || []).map(plan)];
                   const detailHref = '/actions/' + encodeURIComponent(a.tool);
                   const name = a.origin === 'local_gate' && a.description ? a.description : tool(a.tool);
+                  const toolScenarios = scenariosByTool.get(a.tool) || [];
                   return (
                     <tr key={a.tool} className="hover:bg-[#fafafa]">
                       <td className="action-name">
@@ -170,8 +207,27 @@ function Catalog() {
                         </Link>
                       </td>
                       <td className="action-origin">
-                        <span className="compact-label">{G.colSource}</span>
-                        <OriginBadge origin={a.origin} policySource={a.policy_source} />
+                        <span className="compact-label">{SX.colSourceAndScenario}</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <OriginBadge origin={a.origin} policySource={a.policy_source} />
+                          {scenarios === null ? (
+                            <span className="text-xs text-slate-500">{cat('scenarioUnavailable')}</span>
+                          ) : toolScenarios.length > 0 ? (
+                            toolScenarios.map((scTitle) => (
+                              <span
+                                key={scTitle}
+                                className="inline-flex items-center gap-1 whitespace-nowrap rounded-[4px] border border-border bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700"
+                              >
+                                <Layers size={11} className="text-slate-400" aria-hidden="true" />
+                                {scTitle}
+                              </span>
+                            ))
+                          ) : (
+                            <span className="inline-flex items-center whitespace-nowrap rounded-[4px] border border-dashed border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-500">
+                              {SX.standaloneBadge}
+                            </span>
+                          )}
+                        </div>
                       </td>
                       <td className="action-rules">
                         <div className="space-y-1 text-xs">
@@ -309,9 +365,12 @@ function History({ name }: { name: string }) {
 }
 
 function Definition({ name }: { name: string }) {
-  const { token } = useAuth();
+  const { state } = useLocation();
+  const { token, meta } = useAuth();
   const { t } = useI18n();
-  const G = useGovernance().actions;
+  const gov = useGovernance();
+  const G = gov.actions;
+  const SX = gov.scenarioUx;
   const { ui, tool, route, reason, targetType } = useWords();
   const { plan } = useMemberLabels();
   const c = t.console;
@@ -319,6 +378,7 @@ function Definition({ name }: { name: string }) {
   const [tab, setTab] = useState<(typeof tabs)[number]>('summary');
   const cat = useCatalog();
   const [data, setData] = useState<ActionInfo>();
+  const [scenarios, setScenarios] = useState<Scenario[] | null>(null);
   const [label,setLabel] = useState<string>();
   const [saving,setSaving] = useState(false);
   const [saveError,setSaveError] = useState('');
@@ -328,9 +388,14 @@ function Definition({ name }: { name: string }) {
   useEffect(() => {
     const ctrl = new AbortController();
     setError('');
-    api.action(token, name, ctrl.signal).then(
-      (r) => {
-        if (!ctrl.signal.aborted) setData(r);
+    Promise.all([
+      api.action(token, name, ctrl.signal),
+      api.scenarios(token, ctrl.signal).catch(() => null),
+    ]).then(
+      ([r, sc]) => {
+        if (ctrl.signal.aborted) return;
+        setData(r);
+        setScenarios(sc?.items ?? null);
       },
       (e) => {
         if (!ctrl.signal.aborted) setError(explainError(e, t, c.error));
@@ -338,6 +403,11 @@ function Definition({ name }: { name: string }) {
     );
     return () => ctrl.abort();
   }, [name, token, t, c.error]);
+
+  const toolScenarios = useMemo(
+    () => scenarioTitlesForTool(name, scenarios ?? [], !!meta?.demo_mode, cat),
+    [name, scenarios, meta?.demo_mode, cat],
+  );
 
   if (error) return <Note kind="err">{error}</Note>;
   if (!data) return <p className="empty">…</p>;
@@ -352,11 +422,20 @@ function Definition({ name }: { name: string }) {
 
   return (
     <div className="space-y-4">
-      <div className="flex items-center gap-2">
-        <Link to="/scenarios" className="btn-link"><ArrowLeft size={14} className="mr-1"/>{cat('scenarios')}</Link>
+      <div className="flex flex-wrap items-center gap-2">
+        <Link to="/actions" className="btn-link"><ArrowLeft size={14} className="mr-1"/>{cat('allActions')}</Link>
         <ChevronRight size={13} className="text-slate-400"/>
-        <Link to="/actions" className="btn-link">{cat('allActions')}</Link>
+        <Link to="/scenarios" className="btn-link">
+          {scenarios?.length === 0 ? SX.groupByScenarioLink : cat('scenarios')}
+        </Link>
       </div>
+
+      {state?.attachFailedFor === name && toolScenarios.length === 0 && (
+        <Note kind="err">
+          {cat('attachFailed')} <Link className="btn-link" to="/scenarios">{cat('scenarios')} →</Link>
+        </Note>
+      )}
+      {scenarios === null && <Note kind="warn">{cat('scenarioUnavailable')}</Note>}
 
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="flex min-w-0 items-start gap-3">
@@ -428,9 +507,34 @@ function Definition({ name }: { name: string }) {
                   <dt className="text-slate-500">{targetType(data.target_type)}</dt>
                   <dd className="font-mono text-xs text-slate-900">{data.target_type}</dd>
                 </div>
-                <div className="flex flex-wrap items-baseline justify-between gap-2 py-2.5">
-                  <dt className="text-slate-500">{G.colSource}</dt>
-                  <dd><OriginBadge origin={data.origin} policySource={data.policy_source} /></dd>
+                <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                  <dt className="text-slate-500">{SX.colSourceAndScenario}</dt>
+                  <dd className="flex flex-wrap items-center justify-end gap-1.5">
+                    <OriginBadge origin={data.origin} policySource={data.policy_source} />
+                    {scenarios === null ? (
+                      <span className="text-xs text-slate-500">{cat('scenarioUnavailable')}</span>
+                    ) : toolScenarios.length > 0 ? (
+                      toolScenarios.map((scTitle) => (
+                        <Link
+                          key={scTitle}
+                          to="/scenarios"
+                          className="inline-flex items-center gap-1 whitespace-nowrap rounded-[4px] border border-border bg-[#fafafa] px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:border-slate-400 hover:text-slate-900"
+                        >
+                          <Layers size={11} className="text-slate-400" aria-hidden="true" />
+                          {scTitle}
+                        </Link>
+                      ))
+                    ) : (
+                      <Link
+                        to="/scenarios"
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-[4px] border border-dashed border-slate-300 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:border-slate-400 hover:text-slate-900"
+                        title={SX.groupByScenarioLink}
+                      >
+                        <Layers size={11} className="text-slate-400" aria-hidden="true" />
+                        {SX.standaloneBadge}
+                      </Link>
+                    )}
+                  </dd>
                 </div>
                 <div className="flex flex-wrap items-center justify-between gap-2 py-2.5">
                   <dt className="text-slate-500">{G.policyVersionLabel}</dt>

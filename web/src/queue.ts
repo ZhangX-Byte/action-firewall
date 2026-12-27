@@ -1,5 +1,11 @@
 import type { AuditEvent, IntentSummary, PolicyHit, PolicyResult, QueueCounts, QueueView } from './types';
 
+export function queueTotal(counts: QueueCounts, view: QueueView): number {
+  if (view === 'exceptions') return counts.quarantined + counts.unknown;
+  if (view === 'attention') return counts.actionable_by_me + counts.waiting_others + counts.quarantined + counts.unknown;
+  return counts[view];
+}
+
 // Only applies on first entry, never during polling or after choosing a filter.
 export function initialQueue(counts: QueueCounts): QueueView {
   if (counts.actionable_by_me || !counts.all) return 'actionable_by_me';

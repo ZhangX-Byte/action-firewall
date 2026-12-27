@@ -1,11 +1,78 @@
 package api
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestScenarioQueueOverview(t *testing.T) {
+	onBothStores(t, func(t *testing.T, r *opsRig) {
+		const base = "/api/v1/intents?view="
+		const overview = base + "attention&overview=1&include=action"
+		r.waiting("old_review", "900")
+		r.as("bob", "GET", overview, "", 200, "old_review")
+		r.facts.risk = true
+		r.now = r.now.Add(time.Second)
+		r.submit(t, "old_hold", "10", 200)
+		r.facts.risk = false
+
+		// A second, unconfigured gate produces more than a page of terminal
+		// records. Neither pending counts nor filters can depend on that page.
+		var gate struct{ Tool string }
+		body := r.as("ann", "POST", "/api/v1/actions", `{"name":"Build","key":"build","target_type":"build","fields":[{"name":"num","type":"string","required":true,"key":true}]}`, 201, "tool")
+		if err := json.Unmarshal([]byte(body), &gate); err != nil {
+			t.Fatal(err)
+		}
+		for i := 0; i < 41; i++ {
+			r.now = r.now.Add(time.Second)
+			req := fmt.Sprintf(`{"tool":{"name":%q},"target":{"type":"build","id":"build_%d"},"arguments":{"num":"%d"}}`, gate.Tool, i, i)
+			res := r.do("POST", "/v1/actions/submit", errCaller, req)
+			if res.Code != 200 || !strings.Contains(res.Body.String(), "REJECTED") {
+				t.Fatal(res.Code, res.Body.String())
+			}
+		}
+		var snapshot struct {
+			Total         int
+			Items, Recent []intentSummary
+			Open          map[string]int `json:"open_by_tool"`
+			States        map[string]int `json:"by_state"`
+		}
+		body = r.as("bob", "GET", overview+"&limit=1", "", 200, "build_40")
+		if err := json.Unmarshal([]byte(body), &snapshot); err != nil {
+			t.Fatal(err)
+		}
+		if snapshot.Total != 2 || len(snapshot.Items) != 1 || len(snapshot.Recent) != 8 || snapshot.Open["update_limit"] != 2 || snapshot.States["REJECTED"] != 41 {
+			t.Fatal(body)
+		}
+		r.as("bob", "GET", base+"exceptions", "", 200, `"total":1`)
+		r.as("bob", "GET", base+"attention&tool_name=update_limit", "", 200, `"total":2`)
+		r.as("bob", "GET", overview+"&limit=1&offset=1", "", 200, "old_review")
+		r.as("other", "GET", overview, "", 200, `"open_by_tool":{}`)
+		r.as("absent", "GET", overview, "", 401, "")
+		create := func(tools string) string {
+			body := r.as("ann", "POST", "/api/v1/scenarios", `{"name":"QA","tools":`+tools+`}`, 201, "revision")
+			var sc scenario
+			if err := json.Unmarshal([]byte(body), &sc); err != nil {
+				t.Fatal(err)
+			}
+			return sc.ID
+		}
+		empty := create("[]")
+		sc := create(`["update_limit"]`)
+		r.as("bob", "GET", base+"all&scenario_id="+empty, "", 200, `"total":0`)
+		r.as("bob", "GET", base+"all&scenario_id="+sc+"&include=action&limit=1&offset=1", "", 200, "old_")
+		r.as("bob", "GET", base+"all&scenario_id="+sc+"&q=review", "", 200, `"total":1`)
+		r.as("bob", "GET", base+"actionable_by_me&scenario_id="+sc, "", 200, `"total":1`)
+		r.as("erin", "GET", base+"waiting_others&scenario_id="+sc, "", 200, `"total":1`)
+		r.as("bob", "GET", base+"all&scenario_id=__unassigned__&offset=40", "", 200, `"total":41`)
+		r.as("bob", "GET", base+"all&scenario_id="+sc+"&tool_name="+gate.Tool, "", 200, `"total":0`)
+		r.as("other", "GET", base+"all&scenario_id="+sc, "", 404, "not_found")
+		r.as("bob", "GET", "/api/v1/intents/counts?scenario_id="+sc, "", 200, `"all":2`)
+	})
+}
 
 func TestPersonalQueue(t *testing.T) {
 	onBothStores(t, func(t *testing.T, r *opsRig) {

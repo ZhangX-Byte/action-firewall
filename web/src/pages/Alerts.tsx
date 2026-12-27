@@ -187,7 +187,7 @@ export function Alerts() {
 
   const [severity, setSeverity] = useState<WatchSeverity | 'all'>('all');
   const [deliveryStatus, setDeliveryStatus] = useState<AlertNotifyStatus | ''>('');
-  const [unreadOnly, setUnreadOnly] = useState(false);
+  const unreadOnly = searchParams.get('unread_only') === '1';
   const [queryInput, setQueryInput] = useState(actionFilter);
   const [query, setQuery] = useState(actionFilter);
 
@@ -411,7 +411,10 @@ export function Alerts() {
             aria-pressed={unreadOnly}
             onClick={() => {
               setOffset(0);
-              setUnreadOnly((v) => !v);
+              const next = new URLSearchParams(searchParams);
+              if (unreadOnly) next.delete('unread_only');
+              else next.set('unread_only', '1');
+              setSearchParams(next, { replace: true });
             }}
             className={unreadOnly ? 'btn-primary' : 'btn-quiet'}
           >
@@ -469,7 +472,9 @@ export function Alerts() {
             onChange={(e) => {
               setQueryInput(e.target.value);
               if (actionFilter && e.target.value === '') {
-                setSearchParams({}, { replace: true });
+                const next = new URLSearchParams(searchParams);
+                next.delete('action_id');
+                setSearchParams(next, { replace: true });
               }
             }}
           />

@@ -6,3 +6,4 @@ import './signin.test';
 import './demo.test';
 import './watches.test';
 import './policyBuilder.test';
+import './overview.test';

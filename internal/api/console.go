@@ -42,7 +42,7 @@ func publicDemoRoles(roles []DemoRole) []DemoRole {
 func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request, a identity.ApproverIdentity) {
 	q := r.URL.Query()
 	view := cmp.Or(q.Get("view"), ports.AllQueue)
-	if _, valid := ports.NewQueuePage().Counts[view]; !valid || len(q.Get("q")) > 512 {
+	if _, valid := ports.NewQueuePage().Total(view); !valid || len(q.Get("q")) > 512 {
 		writeJSON(w, 400, map[string]string{"error": "invalid_queue_filter"})
 		return
 	}
@@ -59,6 +59,14 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request, a identity.
 		CanApprove: func(it staging.Intent, g []staging.ApprovalGrant, assigned []staging.Reassignment) bool {
 			return slices.ContainsFunc(s.opts.Service.RouteReviews(it, g, assigned, who), mayApproveRoute)
 		}}
+	f.Overview = !f.CountsOnly && view == ports.AttentionQueue && q.Get("overview") == "1"
+	if id := q.Get("scenario_id"); id != "" {
+		f.ScenarioTools, err = s.scenarioTools(r.Context(), a.TenantID, id)
+		if err != nil {
+			writeStoreError(w, r, err)
+			return
+		}
+	}
 	page, err := s.opts.Service.Store().Queue(r.Context(), f)
 	if err != nil {
 		writeStoreError(w, r, err)
@@ -80,7 +88,18 @@ func (s *Server) handleQueue(w http.ResponseWriter, r *http.Request, a identity.
 		}
 		items = append(items, item)
 	}
-	writeJSON(w, 200, map[string]any{"total": page.Counts[view], "counts": page.Counts, "items": items})
+	total, _ := page.Total(view)
+	result := map[string]any{"total": total, "counts": page.Counts, "items": items}
+	if f.Overview {
+		recent := make([]intentSummary, 0, len(page.Recent))
+		for _, it := range page.Recent {
+			recent = append(recent, listed(r, it))
+		}
+		result["recent"] = recent
+		result["open_by_tool"] = page.OpenByTool
+		result["by_state"] = page.ByState
+	}
+	writeJSON(w, 200, result)
 }
 
 func mayApproveRoute(r firewall.RouteReview) bool { return r.Own || len(r.Lent) > 0 }

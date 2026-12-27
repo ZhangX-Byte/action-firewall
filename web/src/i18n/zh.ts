@@ -27,7 +27,7 @@ export const zh: Messages = {
     confirmReset: "重置企业数据并恢复两个初始场景？",
     otherTeam: "切换工作区",
     close: "关闭",
-    mine: "待我处理",
+    mine: "待我审批",
     waiting: "等待他人",
     held: "隔离复核",
     all: "全部请求",

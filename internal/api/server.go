@@ -34,7 +34,7 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 )
 
-const Version = "1.4.0"
+const Version = "1.5.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -602,7 +602,7 @@ func (s *Server) handleListIntents(w http.ResponseWriter, r *http.Request, appro
 	q := r.URL.Query()
 	limit, _ := strconv.Atoi(q.Get("limit"))
 	offset, _ := strconv.Atoi(q.Get("offset"))
-	if q.Has("view") || q.Has("q") {
+	if q.Has("view") || q.Has("q") || q.Has("scenario_id") {
 		s.handleQueue(w, r, approver)
 		return
 	}

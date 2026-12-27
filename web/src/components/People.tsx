@@ -106,14 +106,14 @@ export function useApprovers(route?: string, wanted = true): KnownApprovers | un
   return known?.route === route ? known : undefined;
 }
 
-export function HandOver({ intent, routes, disabled, onSend }: {
-  intent: IntentSummary; routes: RouteView[]; disabled: boolean; onSend: (body: { route_id: string; assign_to: string; reason: string }) => void;
+export function HandOver({ intent, routes, disabled, defaultOpen, bare, onSend }: {
+  intent: IntentSummary; routes: RouteView[]; disabled: boolean; defaultOpen?: boolean; bare?: boolean; onSend: (body: { route_id: string; assign_to: string; reason: string }) => void;
 }) {
   const { meta } = useAuth();
   const { route: routeWord } = useWords();
   const H = usePeople().handOver;
   const G = useGovernance().delegationUx;
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(Boolean(defaultOpen || bare));
   const [chosen, setChosen] = useState('');
   const [person, setPerson] = useState('');
   const [reason, setReason] = useState('');
@@ -124,64 +124,70 @@ export function HandOver({ intent, routes, disabled, onSend }: {
   const exclude = [intent.actor_id, intent.subject_id, route.assigned_to, ...(meta?.approver.policy_admin ? [] : [meta?.approver.approver_id])];
   const trimmedPerson = person.trim();
   const inDirectory = Boolean(trimmedPerson && known?.approvers.some((name) => samePerson(name, trimmedPerson)));
-  return (
-    <Section title={H.title} onToggle={setOpen}>
-      <form
-        className="space-y-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          onSend({ route_id: route.route_id, assign_to: trimmedPerson, reason: reason.trim() });
-        }}
-      >
-        <p className="text-slate-600">{H.hint}</p>
-        {intent.expires_at && (
-          <p className="flex items-center gap-1.5 rounded-[5px] border border-border bg-[#fafafa] px-3 py-2 text-xs text-slate-700">
-            <Clock size={13} className="shrink-0 text-slate-500" aria-hidden="true" />
-            <span>{fill(G.handOverDeadline, { time: formatTime(intent.expires_at) })}</span>
-          </p>
-        )}
-        {routes.length > 1 && (
-          <div>
-            <label className="label" htmlFor="hand-route">{H.route}</label>
-            <select id="hand-route" value={route.route_id} onChange={(e) => { setChosen(e.target.value); setPerson(''); }} className="input">
-              {routes.map((r) => <option key={r.route_id} value={r.route_id}>{routeWord(r.route_id)}</option>)}
-            </select>
+  const form = (
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSend({ route_id: route.route_id, assign_to: trimmedPerson, reason: reason.trim() });
+      }}
+    >
+      <p className="text-slate-600">{H.hint}</p>
+      {intent.expires_at && (
+        <p className="flex items-center gap-1.5 rounded-[5px] border border-border bg-[#fafafa] px-3 py-2 text-xs text-slate-700">
+          <Clock size={13} className="shrink-0 text-slate-500" aria-hidden="true" />
+          <span>{fill(G.handOverDeadline, { time: formatTime(intent.expires_at) })}</span>
+        </p>
+      )}
+      {routes.length > 1 && (
+        <div>
+          <label className="label" htmlFor="hand-route">{H.route}</label>
+          <select id="hand-route" value={route.route_id} onChange={(e) => { setChosen(e.target.value); setPerson(''); }} className="input">
+            {routes.map((r) => <option key={r.route_id} value={r.route_id}>{routeWord(r.route_id)}</option>)}
+          </select>
+        </div>
+      )}
+      <div>
+        <label className="label" htmlFor="hand-person">{H.person}</label>
+        <PersonField id="hand-person" known={known} exclude={exclude} value={person} onChange={setPerson} />
+        {trimmedPerson && (
+          <div className="mt-2 space-y-1 rounded-[5px] border border-border bg-[#fafafa] px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
+              <span>{G.handOverAccountId}</span>
+              <code className="font-mono font-semibold text-slate-900">{trimmedPerson}</code>
+            </div>
+            {known && (
+              <p className={`flex items-start gap-1.5 ${inDirectory ? 'text-emerald-800' : 'text-amber-800'}`}>
+                {inDirectory ? (
+                  <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />
+                ) : (
+                  <Info size={13} className="mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
+                )}
+                <span>
+                  {inDirectory
+                    ? G.handOverRightVerified
+                    : known.complete
+                      ? G.handOverRightMissing
+                      : G.handOverRightUnverified}
+                </span>
+              </p>
+            )}
           </div>
         )}
-        <div>
-          <label className="label" htmlFor="hand-person">{H.person}</label>
-          <PersonField id="hand-person" known={known} exclude={exclude} value={person} onChange={setPerson} />
-          {trimmedPerson && (
-            <div className="mt-2 space-y-1 rounded-[5px] border border-border bg-[#fafafa] px-3 py-2 text-xs">
-              <div className="flex flex-wrap items-center gap-1.5 text-slate-700">
-                <span>{G.handOverAccountId}</span>
-                <code className="font-mono font-semibold text-slate-900">{trimmedPerson}</code>
-              </div>
-              {known && (
-                <p className={`flex items-start gap-1.5 ${inDirectory ? 'text-emerald-800' : 'text-amber-800'}`}>
-                  {inDirectory ? (
-                    <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-600" aria-hidden="true" />
-                  ) : (
-                    <Info size={13} className="mt-0.5 shrink-0 text-amber-600" aria-hidden="true" />
-                  )}
-                  <span>
-                    {inDirectory
-                      ? G.handOverRightVerified
-                      : known.complete
-                        ? G.handOverRightMissing
-                        : G.handOverRightUnverified}
-                  </span>
-                </p>
-              )}
-            </div>
-          )}
-        </div>
-        <div>
-          <label className="label" htmlFor="hand-reason">{H.reason}</label>
-          <input id="hand-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={H.reasonPlaceholder} maxLength={512} className="input" />
-        </div>
-        <button type="submit" disabled={disabled || !trimmedPerson || !reason.trim()} className="btn-primary">{H.button}</button>
-      </form>
+      </div>
+      <div>
+        <label className="label" htmlFor="hand-reason">{H.reason}</label>
+        <input id="hand-reason" value={reason} onChange={(e) => setReason(e.target.value)} placeholder={H.reasonPlaceholder} maxLength={512} className="input" />
+      </div>
+      <button type="submit" disabled={disabled || !trimmedPerson || !reason.trim()} className="btn-primary">{H.button}</button>
+    </form>
+  );
+  if (bare) {
+    return <div className="panel p-3.5">{form}</div>;
+  }
+  return (
+    <Section title={H.title} open={defaultOpen || undefined} onToggle={setOpen}>
+      {form}
     </Section>
   );
 }

@@ -23,6 +23,9 @@ func (s *Store) Queue(ctx context.Context, f ports.QueueFilter) (ports.QueuePage
 	if !inASCII(string(f.State), f.ToolName) {
 		return page, nil
 	}
+	if f.ScenarioTools != nil && len(f.ScenarioTools) == 0 {
+		return page, nil
+	}
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return page, err
@@ -30,6 +33,12 @@ func (s *Store) Queue(ctx context.Context, f ports.QueueFilter) (ports.QueuePage
 	defer tx.Rollback()
 	where := "tenant_id = ?"
 	args := []any{f.TenantID}
+	if f.ScenarioTools != nil {
+		where += " AND tool_name IN (" + placeholdersForQueue(len(f.ScenarioTools)) + ")"
+		for name := range f.ScenarioTools {
+			args = append(args, name)
+		}
+	}
 	for _, field := range []struct{ name, v string }{{"tool_name", f.ToolName}, {"state", string(f.State)}, {"actor_id", f.ActorID}} {
 		if field.v != "" {
 			where += " AND " + field.name + " = ?"
@@ -44,7 +53,13 @@ func (s *Store) Queue(ctx context.Context, f ports.QueueFilter) (ports.QueuePage
 		}
 		where += " AND (" + strings.Join(terms, " OR ") + ")"
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT state,COUNT(*) FROM action_intents WHERE "+where+" GROUP BY state", args...)
+	// Only the overview needs a breakdown by tool. Keep ordinary queue reads
+	// grouped by state and use the same snapshot for the two overview lists.
+	group, toolColumn := "state", "''"
+	if f.Overview {
+		group, toolColumn = "state,tool_name", "tool_name"
+	}
+	rows, err := tx.QueryContext(ctx, "SELECT state,"+toolColumn+",COUNT(*) FROM action_intents WHERE "+where+" GROUP BY "+group, args...)
 	if err != nil {
 		return page, err
 	}
@@ -52,29 +67,43 @@ func (s *Store) Queue(ctx context.Context, f ports.QueueFilter) (ports.QueuePage
 	var pending int64
 	for rows.Next() {
 		var st staging.State
+		var tool string
 		var n int64
-		if err := rows.Scan(&st, &n); err != nil {
+		if err := rows.Scan(&st, &tool, &n); err != nil {
 			return page, err
 		}
-		page.CountState(st, n)
+		page.CountState(tool, st, n)
 		if st == staging.PendingApproval {
-			pending = n
+			pending += n
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return page, err
 	}
 	limit, offset := columns.ListLimit(f.Limit), max(f.Offset, 0)
+	if f.Overview {
+		rows, err := tx.QueryContext(ctx, "SELECT "+intentColumns+" FROM action_intents WHERE "+where+
+			" AND state IN ('SUCCEEDED','FAILED','REJECTED','EXPIRED') ORDER BY updated_at DESC,action_id DESC LIMIT ?", append(args, ports.RecentLimit)...)
+		page.Recent, err = collect(rows, err, "recent activity", scanIntent)
+		if err != nil {
+			return page, err
+		}
+	}
 	const order = " ORDER BY created_at DESC,action_id DESC"
 	// For non-personal views pagination is independent of route access.
 	// Mark just the pending IDs on this page for the batched review read.
-	if !f.CountsOnly && f.View != ports.Mine && f.View != ports.Others && page.Counts[f.View] > int64(offset) {
+	total, _ := page.Total(f.View)
+	if !f.CountsOnly && f.View != ports.Mine && f.View != ports.Others && total > int64(offset) {
 		clause := where
 		switch f.View {
 		case ports.QuarantineQueue:
 			clause += " AND state='QUARANTINED'"
 		case ports.UnknownQueue:
 			clause += " AND state='UNKNOWN'"
+		case ports.AttentionQueue:
+			clause += " AND state IN ('PENDING_APPROVAL','QUARANTINED','UNKNOWN')"
+		case ports.ExceptionsQueue:
+			clause += " AND state IN ('QUARANTINED','UNKNOWN')"
 		}
 		rows, err := tx.QueryContext(ctx, "SELECT "+intentColumns+" FROM action_intents WHERE "+clause+order+" LIMIT ? OFFSET ?", append(args, limit, offset)...)
 		page.Items, err = collect(rows, err, "queue page", scanIntent)

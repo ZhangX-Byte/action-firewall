@@ -27,7 +27,7 @@ export const ko: Messages = {
     confirmReset: "기업 데이터를 초기화하고 두 기본 시나리오를 복원할까요?",
     otherTeam: "작업 공간 전환",
     close: "닫기",
-    mine: "내가 처리할 항목",
+    mine: "내 승인 대기",
     waiting: "다른 사용자 대기",
     held: "격리 검토",
     all: "모든 요청",

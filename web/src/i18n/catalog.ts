@@ -1,6 +1,10 @@
+import { useCallback } from 'react';
 import { useI18n } from '.';
 
 const copy = {
+  scenarioUnavailable: ['Scenario data unavailable', '场景信息暂时不可用', 'シナリオ情報を取得できません', '시나리오 정보를 불러올 수 없습니다'],
+  viewDetails: ['View details', '查看详情', '詳細を見る', '상세 보기'],
+  attention: ['All pending', '全部待处理', '対応待ち一覧', '처리 대기 전체'],
   business: ['Business', '业务管理', '業務管理', '업무 관리'],
   team: ['Team', '团队', 'チーム', '팀'],
   members: ['Workspace members', '工作区成员', 'ワークスペースのメンバー', '워크스페이스 멤버'],
@@ -40,10 +44,10 @@ const copy = {
   engineering: ['Engineering & Operations', '研发与运维', '開発・運用', '개발 및 운영'],
   payments: ['Payments & Finance', '交易与财务', '決済・経理', '결제 및 재무'],
   attachFailed: [
-    'The action was created. Refresh and link it in Edit scenario.',
-    '业务动作已创建，但关联未保存。请刷新后在「编辑场景」中勾选该动作。',
-    '作成したアクションを再読み込み後に「シナリオを編集」で関連付けてください。',
-    '작업을 생성했습니다. 새로고침 후 시나리오 편집에서 연결하세요.',
+    'The action was created but could not be added to the selected scenario. Try again in Scenarios.',
+    '业务动作已创建，未能加入所选场景。请在「业务场景」中重新归组。',
+    'アクションは作成されましたが、選択したシナリオに追加できませんでした。「業務シナリオ」から再度追加してください。',
+    '작업은 생성했지만 선택한 시나리오에 추가하지 못했습니다. 업무 시나리오에서 다시 추가하세요.',
   ],
   rename: ['Rename action', '修改动作名称', 'アクション名の変更', '작업 이름 변경'],
   saveName: ['Save name', '保存名称', '名前を保存', '이름 저장'],
@@ -171,5 +175,5 @@ const copy = {
 
 export function useCatalog() {
   const i = { en: 0, zh: 1, ja: 2, ko: 3 }[useI18n().lang];
-  return (key: keyof typeof copy) => copy[key][i];
+  return useCallback((key: keyof typeof copy) => copy[key][i], [i]);
 }

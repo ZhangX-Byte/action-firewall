@@ -1,15 +1,42 @@
 import { ArrowUpRight, Bell, Blocks, History, Layers, Pencil, Plus, ShieldCheck, SlidersHorizontal } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import { ToolTile } from '../components/art';
-import { NewAction, useCatalogError } from '../components/GateForm';
+import { localizeScenarioTitle, NewAction, useCatalogError } from '../components/GateForm';
 import { Note } from '../components/ui';
 import { useI18n } from '../i18n';
 import { useCatalog } from '../i18n/catalog';
+import { useGovernance } from '../i18n/governance';
 import { useWords } from '../i18n/words';
 import type { ActionSummary, Scenario } from '../types';
+
+export function ungroupedActionsOf(scenarios: Scenario[], actions: ActionSummary[]): ActionSummary[] {
+  const assigned = new Set<string>();
+  for (const sc of scenarios) {
+    for (const tool of sc.tools) {
+      assigned.add(tool);
+    }
+  }
+  return actions.filter((a) => !assigned.has(a.tool));
+}
+
+export function scenarioTitlesForTool(
+  toolName: string,
+  scenarios: Scenario[],
+  demoMode: boolean,
+  cat: ReturnType<typeof useCatalog>,
+): string[] {
+  const titles: string[] = [];
+  for (const sc of scenarios) {
+    if (sc.tools.includes(toolName)) {
+      const title = localizeScenarioTitle(sc, demoMode, cat);
+      if (!titles.includes(title)) titles.push(title);
+    }
+  }
+  return titles;
+}
 
 export function Scenarios() {
   const { token } = useAuth();
@@ -19,6 +46,7 @@ export function Scenarios() {
 function Workspace() {
   const { token, meta } = useAuth();
   const c = useCatalog();
+  const SX = useGovernance().scenarioUx;
   const { t } = useI18n();
   const { tool } = useWords();
   const explain = useCatalogError();
@@ -46,16 +74,15 @@ function Workspace() {
     return () => ctrl.abort();
   }, [token, refresh]);
 
-  const byTool = new Map(actions.map(a => [a.tool, a]));
+  const byTool = useMemo(() => new Map(actions.map((a) => [a.tool, a])), [actions]);
+  const ungrouped = useMemo(() => ungroupedActionsOf(data?.items || [], actions), [data?.items, actions]);
+
   const label = (id: string) => {
     const action = byTool.get(id);
     return action?.origin === 'local_gate' && action.description ? action.description : tool(id);
   };
-  const title = (item: Scenario) => {
-    if (meta?.demo_mode && item.id?.startsWith('sc_demo_eng_') && item.name === 'Engineering & Operations') return c('engineering');
-    if (meta?.demo_mode && item.id?.startsWith('sc_demo_pay_') && item.name === 'Payments & Finance') return c('payments');
-    return item.name;
-  };
+  const title = (item: Scenario) => localizeScenarioTitle(item, !!meta?.demo_mode, c);
+
   function edit(item: Scenario) {
     setError(undefined);
     setDraft({ ...item, name: title(item) });
@@ -83,27 +110,46 @@ function Workspace() {
     }
   }
 
-  async function attach(item: Scenario, id: string) {
+  async function assignToScenario(item: Scenario, id: string) {
+    if (saving || item.tools.includes(id)) return;
     setSaving(true);
     setError(undefined);
     try {
       await api.saveScenario(token, { ...item, tools: [...item.tools, id] });
-    } catch {
-      // Creation succeeded independently. Never silently overwrite another editor.
-      setUnlinked(id);
+      if (unlinked === id) setUnlinked('');
+    } catch (err) {
+      setError(err);
     } finally {
-      reload(n => n + 1);
+      reload((n) => n + 1);
       setSaving(false);
     }
   }
 
+  const handleActionCreated = (id: string, _attachedScenarioId?: string, attachFailed?: boolean) => {
+    if (attachFailed) setUnlinked(id);
+    reload((n) => n + 1);
+  };
+
+  const canAssignUngrouped = Boolean(data?.can_edit && data.items.length > 0);
+
   return (
     <div className="space-y-5">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="page-title">{c('scenarios')}</h1>
+      <header className="flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 space-y-1">
+          <h1 className="page-title">{c('scenarios')}</h1>
+          <p className="text-sm text-slate-600">{SX.pageSubtitle}</p>
+        </div>
         <div className="flex flex-wrap items-center gap-2">
           <Link className="btn-quiet" to="/actions"><Blocks size={15}/>{c('allActions')}</Link>
           <Link className="btn-quiet" to="/policies"><SlidersHorizontal size={15}/>{c('allRules')}</Link>
+          {data?.can_create_action && (
+            <NewAction
+              quiet
+              disabled={saving}
+              scenarios={data.items}
+              onCreated={handleActionCreated}
+            />
+          )}
           {data?.can_edit && (
             <button className="btn-primary" disabled={saving} onClick={() => edit({name:'', description:'', tools:[]})}>
               <Plus size={15} />{c('create')}
@@ -115,12 +161,38 @@ function Workspace() {
       {!!error && !draft && <Note kind="err">{explain(error)}</Note>}
       {unlinked && <Note kind="err">{label(unlinked)} · {c('attachFailed')}</Note>}
       {!data && !error ? <p className="empty">…</p> : null}
+
       {data?.items.length === 0 && (
-        <div className="card flex min-h-60 flex-col items-center justify-center gap-3">
-          <Layers size={28} className="text-slate-400" />
-          <span className="text-sm">{c('noScenario')}</span>
-        </div>
+        actions.length > 0 ? (
+          <section className="card flex flex-wrap items-start justify-between gap-4 bg-[#fafafa] p-4" aria-label={SX.zeroScenarioBestPracticeTitle}>
+            <div className="flex min-w-0 flex-1 basis-64 items-start gap-3">
+              <Layers size={18} className="mt-0.5 shrink-0 text-slate-600" aria-hidden="true" />
+              <div className="min-w-0 space-y-1">
+                <h2 className="text-sm font-semibold text-slate-900">{SX.zeroScenarioBestPracticeTitle}</h2>
+                <p className="text-xs leading-5 text-slate-600">{SX.zeroScenarioBestPracticeBody}</p>
+              </div>
+            </div>
+            {data.can_edit && (
+              <button
+                type="button"
+                className="btn-quiet shrink-0 bg-white"
+                disabled={saving}
+                onClick={() => edit({ name: '', description: '', tools: [] })}
+              >
+                <Plus size={15} />
+                {SX.createFirstScenarioBtn}
+              </button>
+            )}
+          </section>
+        ) : (
+          <div className="card flex min-h-60 flex-col items-center justify-center gap-3 p-6 text-center">
+            <Layers size={28} className="text-slate-400" />
+            <span className="text-sm font-medium text-slate-800">{c('noScenario')}</span>
+            <p className="max-w-lg text-xs leading-5 text-slate-500">{SX.zeroScenarioBestPracticeBody}</p>
+          </div>
+        )
       )}
+
       {data?.items.map(item => (
         <section key={item.id} className="scenario-group" aria-label={title(item)}>
           <header>
@@ -162,10 +234,83 @@ function Workspace() {
           {!item.tools.length && <p className="px-5 py-4 text-sm text-slate-500">{c('none')}</p>}
           {data.can_create_action &&
             <footer>
-              <NewAction key={item.revision} inline disabled={saving} onCreated={id => void attach(item,id)}/>
+              <NewAction
+                key={`${item.id}-${item.revision}`}
+                inline
+                disabled={saving}
+                scenarios={data.items}
+                defaultScenarioId={item.id}
+                onCreated={handleActionCreated}
+              />
             </footer>}
         </section>
       ))}
+
+      {data && ungrouped.length > 0 && (
+        <section className="scenario-group" aria-label={SX.ungroupedTitle}>
+          <header>
+            <div className="min-w-0">
+              <h2>{SX.ungroupedTitle} <span>{ungrouped.length}</span></h2>
+              <p className="mt-1 break-words text-[13px] text-slate-600">{SX.ungroupedSubtitle}</p>
+            </div>
+          </header>
+          {ungrouped.map((action) => {
+            const id = action.tool;
+            const key = encodeURIComponent(id);
+            return (
+              <div key={id} className={'scenario-action' + (canAssignUngrouped ? ' with-assign' : '')}>
+                <Link className="group flex min-w-0 items-center gap-3" to={'/actions/' + key}>
+                  <ToolTile tool={id} className="h-9 w-9 shrink-0" />
+                  <span className="min-w-0">
+                    <b className="block break-words font-medium group-hover:underline">{label(id)}</b>
+                    <code className="block truncate text-xs text-slate-500" title={id}>{id}</code>
+                  </span>
+                  <ArrowUpRight className="shrink-0 text-slate-400 group-hover:text-slate-800" size={14} />
+                </Link>
+                <Link className="scenario-link" to={'/policies?tool=' + key}>
+                  <ShieldCheck size={15} />{c('rules')}<b>{action.loaded ? action.rule_count : '–'}</b>
+                </Link>
+                <Link className="scenario-link" to={'/policies?tool=' + key + '&track=watches'}>
+                  <Bell size={15} />{c('watches')}<b>{action.watch_count ?? '–'}</b>
+                </Link>
+                <Link className="scenario-link" to={'/inbox?view=all&tool_name=' + key}>
+                  <History size={15} />{t.console.history}
+                </Link>
+                {canAssignUngrouped && (
+                  <select
+                    aria-label={`${SX.assignToScenarioPlaceholder} · ${label(id)}`}
+                    disabled={saving}
+                    value=""
+                    onChange={(e) => {
+                      const target = data.items.find((sc) => sc.id === e.target.value);
+                      if (target) void assignToScenario(target, id);
+                    }}
+                    className="input !mt-0 !min-h-[1.875rem] w-full max-w-[13rem] !py-1 text-xs"
+                  >
+                    <option value="">{SX.assignToScenarioPlaceholder}</option>
+                    {data.items.map((sc) => (
+                      <option key={sc.id} value={sc.id}>
+                        {title(sc)}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            );
+          })}
+          {data.can_create_action && (
+            <footer>
+              <NewAction
+                inline
+                disabled={saving}
+                scenarios={data.items}
+                defaultScenarioId=""
+                onCreated={handleActionCreated}
+              />
+            </footer>
+          )}
+        </section>
+      )}
       <dialog ref={dialog} className="m-auto w-[min(36rem,94vw)] rounded-lg border border-border bg-white p-0 text-slate-900 backdrop:bg-black/25"
         aria-labelledby="scenario-title" onCancel={e => {if (saving) e.preventDefault()}}
         onClose={() => {setError(undefined);setDraft(undefined)}}>

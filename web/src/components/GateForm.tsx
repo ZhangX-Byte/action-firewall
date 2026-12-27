@@ -1,11 +1,12 @@
 import { Plus, Trash2 } from 'lucide-react';
-import { useRef, useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { api, ApiError } from '../api';
 import { useAuth } from '../AuthContext';
 import { useI18n } from '../i18n';
 import { useCatalog } from '../i18n/catalog';
 import { explainError } from '../i18n/explain';
-import type { GateInput } from '../types';
+import { useGovernance } from '../i18n/governance';
+import type { GateInput, Scenario } from '../types';
 import { Note } from './ui';
 
 export function useCatalogError() {
@@ -19,22 +20,59 @@ export function useCatalogError() {
         : explainError(error, t, t.console.error);
 }
 
-export function NewAction({ onCreated, inline, disabled }: { onCreated: (tool: string) => void; inline?: boolean; disabled?: boolean }) {
+export function localizeScenarioTitle(item: Scenario, demoMode: boolean, cat: ReturnType<typeof useCatalog>): string {
+  if (demoMode && item.id?.startsWith('sc_demo_eng_') && item.name === 'Engineering & Operations') return cat('engineering');
+  if (demoMode && item.id?.startsWith('sc_demo_pay_') && item.name === 'Payments & Finance') return cat('payments');
+  return item.name;
+}
+
+const initialGate = (): GateInput => ({
+  name: '',
+  key: '',
+  target_type: '',
+  fields: [{ name: 'request_id', type: 'string', required: true, key: true }],
+});
+
+export function NewAction({
+  onCreated,
+  inline,
+  quiet,
+  disabled,
+  scenarios,
+  defaultScenarioId = '',
+}: {
+  onCreated: (tool: string, attachedScenarioId?: string, attachFailed?: boolean) => void;
+  inline?: boolean;
+  quiet?: boolean;
+  disabled?: boolean;
+  scenarios?: Scenario[] | null;
+  defaultScenarioId?: string;
+}) {
   const { token, meta } = useAuth();
   const c = useCatalog();
+  const SX = useGovernance().scenarioUx;
   const explain = useCatalogError();
   const dialog = useRef<HTMLDialogElement>(null);
-  const [gate, setGate] = useState<GateInput>({
-    name: '',
-    key: '',
-    target_type: '',
-    fields: [{ name: 'request_id', type: 'string', required: true, key: true }],
-  });
+  const [gate, setGate] = useState<GateInput>(initialGate);
+  const selectorId = useId();
+  const [selectedScenarioId, setSelectedScenarioId] = useState(defaultScenarioId);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const canCreate = meta?.approver.policy_admin || (meta?.demo_mode && meta.approver.can_manage);
+
+  const openModal = () => {
+    setError('');
+    setSelectedScenarioId(defaultScenarioId);
+    dialog.current?.showModal();
+  };
+
+  const closeModal = () => {
+    dialog.current?.close();
+  };
+
   const change = (index: number, patch: Partial<GateInput['fields'][number]>) =>
     setGate({ ...gate, fields: gate.fields.map((f, i) => (i === index ? { ...f, ...patch } : f)) });
+
   async function save(e: FormEvent) {
     e.preventDefault();
     if (saving || !canCreate) return;
@@ -46,17 +84,39 @@ export function NewAction({ onCreated, inline, disabled }: { onCreated: (tool: s
     setError('');
     try {
       const { tool } = await api.createGate(token, gate);
-      dialog.current?.close();
-      onCreated(tool);
+      let attachedId: string | undefined;
+      let attachFailed = false;
+
+      if (selectedScenarioId) {
+        const target = scenarios?.find((s) => s.id === selectedScenarioId);
+        if (!target) {
+          attachFailed = true;
+        } else if (!target.tools.includes(tool)) {
+          try {
+            await api.saveScenario(token, { ...target, tools: [...target.tools, tool] });
+            attachedId = selectedScenarioId;
+          } catch {
+            // Creation succeeded independently; never silently overwrite concurrent scenario edits.
+            attachFailed = true;
+          }
+        }
+      }
+
+      setGate(initialGate());
+      closeModal();
+      onCreated(tool, attachedId, attachFailed);
     } catch (err) {
       setError(explain(err));
     } finally {
       setSaving(false);
     }
   }
+
+  const buttonClass = inline ? 'scenario-link' : quiet ? 'btn-quiet' : 'btn-primary';
+
   return (
     <>
-      <button type="button" disabled={disabled} className={inline ? 'scenario-link' : 'btn-primary'} onClick={() => dialog.current?.showModal()}>
+      <button type="button" disabled={disabled} className={buttonClass} onClick={openModal}>
         <Plus size={15} />
         {c('newAction')}
       </button>
@@ -77,6 +137,32 @@ export function NewAction({ onCreated, inline, disabled }: { onCreated: (tool: s
             <Note kind="info">{meta?.demo_mode ? c('demoAdmin') : c('admin')}</Note>
           ) : (
             <fieldset disabled={saving} className="space-y-3">
+              <div className="rounded-[5px] border border-border bg-[#fafafa] p-3">
+                <label className="block text-xs font-semibold text-slate-800" htmlFor={selectorId}>
+                  {SX.optionalScenarioLabel}
+                </label>
+                {scenarios && scenarios.length > 0 ? (
+                  <>
+                    <select
+                      id={selectorId}
+                      value={selectedScenarioId}
+                      onChange={(e) => setSelectedScenarioId(e.target.value)}
+                      className="input mt-1.5 bg-white text-sm"
+                    >
+                      <option value="">{SX.noScenarioOption}</option>
+                      {scenarios.map((sc) => (
+                        <option key={sc.id} value={sc.id}>
+                          {localizeScenarioTitle(sc, !!meta?.demo_mode, c)}
+                        </option>
+                      ))}
+                    </select>
+                    <p className="mt-1.5 text-xs leading-5 text-slate-500">{SX.scenarioBestPracticeHint}</p>
+                  </>
+                ) : (
+                  <p className="mt-1 text-xs leading-5 text-slate-600">{scenarios ? SX.noScenariosYetHint : c('scenarioUnavailable')}</p>
+                )}
+              </div>
+
               <label className="block">
                 {c('name')}
                 <input
@@ -183,7 +269,7 @@ export function NewAction({ onCreated, inline, disabled }: { onCreated: (tool: s
           )}
           {error && <Note kind="err">{error}</Note>}
           <div className="flex justify-end gap-2 border-t border-border pt-4">
-            <button type="button" disabled={saving} className="btn-quiet" onClick={() => dialog.current?.close()}>
+            <button type="button" disabled={saving} className="btn-quiet" onClick={closeModal}>
               {c('cancel')}
             </button>
             {canCreate && (

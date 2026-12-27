@@ -70,23 +70,56 @@ func (s *Server) mountCatalog() {
 }
 
 func (s *Server) listScenarios(w http.ResponseWriter, r *http.Request, a identity.ApproverIdentity) {
-	entries, err := s.opts.Service.Store().CatalogEntries(r.Context(), a.TenantID, "scenario")
+	items, err := s.workspaceScenarios(r.Context(), a.TenantID)
 	if err != nil {
 		writeStoreError(w, r, err)
 		return
 	}
+	writeJSON(w, 200, map[string]any{"items": items, "can_edit": a.CanManage || a.PolicyAdmin, "can_create_action": s.canCreateGate(a)})
+}
+
+func (s *Server) workspaceScenarios(ctx context.Context, tenant string) ([]scenario, error) {
+	entries, err := s.opts.Service.Store().CatalogEntries(ctx, tenant, "scenario")
+	if err != nil {
+		return nil, err
+	}
 	items := []scenario{}
-	visible := s.visibleTools(a.TenantID)
+	visible := s.visibleTools(tenant)
 	for _, e := range entries {
 		var item scenario
 		if err := json.Unmarshal([]byte(e.Payload), &item); err != nil {
-			writeStoreError(w, r, err)
-			return
+			return nil, err
 		}
 		item.Tools = slices.DeleteFunc(item.Tools, func(t string) bool { return !visible[t] })
 		items = append(items, item)
 	}
-	writeJSON(w, 200, map[string]any{"items": items, "can_edit": a.CanManage || a.PolicyAdmin, "can_create_action": s.canCreateGate(a)})
+	return items, nil
+}
+
+func (s *Server) scenarioTools(ctx context.Context, tenant, id string) (map[string]bool, error) {
+	items, err := s.workspaceScenarios(ctx, tenant)
+	if err != nil {
+		return nil, err
+	}
+	if id == "__unassigned__" {
+		tools := s.visibleTools(tenant)
+		for _, item := range items {
+			for _, tool := range item.Tools {
+				delete(tools, tool)
+			}
+		}
+		return tools, nil
+	}
+	for _, item := range items {
+		if item.ID == id {
+			tools := make(map[string]bool, len(item.Tools))
+			for _, tool := range item.Tools {
+				tools[tool] = true
+			}
+			return tools, nil
+		}
+	}
+	return nil, ports.ErrNotFound
 }
 func (s *Server) visibleTools(tenant string) map[string]bool {
 	tools := map[string]bool{}

@@ -1,8 +1,8 @@
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Layers, Bell, ChevronDown, FileClock, House, Inbox, LogOut, PanelLeft, Users, UserCheck } from 'lucide-react';
+import { Blocks, Layers, Bell, ChevronDown, FileClock, House, Inbox, LogOut, PanelLeft, SlidersHorizontal, Users, UserCheck } from 'lucide-react';
 import { useAuth } from '../AuthContext';
-import { LangToggle, useI18n } from '../i18n';
+import { fill, LangToggle, useI18n } from '../i18n';
 import { useCatalog } from '../i18n/catalog';
 import { useGovernance } from '../i18n/governance';
 import { api } from '../api';
@@ -15,7 +15,7 @@ export function Layout() {
   const { token, meta, switchDemoRole, logout, error } = useAuth();
   const catalog = useCatalog();
   const { t, roleLabel, workspaceFull } = useI18n();
-  const G = useGovernance().delegationUx;
+  const { delegationUx: G, overview } = useGovernance();
   const c = t.console;
   const navigate = useNavigate();
   const { pathname } = useLocation();
@@ -54,7 +54,14 @@ export function Layout() {
   const identity = demo ? roleLabel(approver.approver_id, approver.approver_id) : approver.approver_id;
   const sections = [
     { title: c.workspace, links: [['/overview', t.nav.overview, House], ['/inbox', c.inbox, Inbox], ['/alerts', c.alerts, Bell]] },
-    { title: catalog('business'), links: [['/scenarios', catalog('scenarios'), Layers]] },
+    {
+      title: catalog('business'),
+      links: [
+        ['/scenarios', catalog('scenarios'), Layers],
+        ['/actions', c.actions, Blocks],
+        ['/policies', c.policies, SlidersHorizontal],
+      ],
+    },
     { title: catalog('team'), links: [['/members', catalog('members'), Users], ['/delegations', c.delegations, UserCheck]] },
     { title: c.audit, links: [['/audit', c.records, FileClock]] },
   ] as const;
@@ -101,10 +108,12 @@ export function Layout() {
     {mobile && <button className="nav-shade" onClick={() => setMobile(false)} aria-label={c.close}/>}
     <nav aria-label={c.menu} className="rail">
       {sections.map(({title,links}) => <section key={title}><h2>{title}</h2>
-        {links.map(([path, label, Icon]) => <NavLink className={({isActive}) => isActive || (path === '/scenarios' && /^\/(actions|policies)(\/|$)/.test(pathname)) ? 'active' : ''} title={label} aria-label={label} to={path} key={path} onClick={() => setMobile(false)}>
+        {links.map(([path, label, Icon]) => <NavLink className={({isActive}) => isActive ? 'active' : ''} title={label} aria-label={label} to={path} key={path} onClick={() => setMobile(false)}>
           <Icon strokeWidth={1.7} size={17}/><span>{label}</span>
           {path === '/inbox' && badge !== undefined && <b>{badge}</b>}
-          {path === '/alerts' && alertBadge !== undefined && <b>{alertBadge}</b>}
+          {path === '/alerts' && alertBadge !== undefined && (
+            <b title={overview.cardAlerts + ' · ' + fill(overview.cardAlertsHigh, { n: alertBadge })}>{alertBadge}</b>
+          )}
         </NavLink>)}
       </section>)}
       <small className="mt-auto px-3 py-2 font-mono">v{meta.version}</small>
