@@ -88,6 +88,8 @@ jobs:
             if [ "$(curl -fsS --max-time 8 "$base/revision.txt" || true)" = "$REVISION" ]; then
               curl -fsS --max-time 30 --retry 2 "$base/" | grep -F 'rel="canonical" href="https://insight-into.life/"'
               curl -fsS --max-time 30 --retry 2 "$base/demo/" | grep -F 'src="./assets/'
+              curl -fsS --max-time 30 --retry 2 "$base/sitemap.xml" | grep -F '<loc>https://insight-into.life/zh/mcp/</loc>'
+              curl -fsS --max-time 30 --retry 2 "$base/zh/mcp/" | grep -F 'rel="canonical" href="https://insight-into.life/zh/mcp/"'
               exit 0
             fi
             sleep 15

@@ -635,6 +635,39 @@ pre {
 .footer-row .brand { font-size: 17px; }
 .footer-links { flex-wrap: wrap; gap: 8px 26px; color: var(--text); }
 .footer-links a:hover { color: var(--ink); }
+.guide-nav { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px 26px; font-size: 14px; }
+.site-footer .guide-nav { padding: 20px var(--inset); border-bottom: 1px solid var(--line); }
+.guide-nav a { color: var(--text); }
+.guide-nav a:hover, .guide-nav [aria-current], .languages [aria-current] {
+  color: var(--ink); text-decoration: underline; text-decoration-color: var(--blue); text-underline-offset: 5px;
+}
+.guide article { --pad: clamp(28px, 4vw, 58px); }
+.guide-intro, .guide-actions, .guide li {
+  padding: var(--pad) max(var(--inset), (100% - 820px) / 2);
+}
+.guide-intro { background: var(--wash); }
+.guide-intro h1 { font-size: clamp(30px, 4.2vw, 52px); margin: 32px 0 18px; letter-spacing: -.035em; line-height: 1.2; }
+.guide p { line-height: 1.82; font-size: 16px; }
+.guide li { display: grid; grid-template-columns: 44px minmax(0, 1fr); border-top: 1px solid var(--line); }
+.guide li > span { color: var(--meta); font: 14px/2 var(--mono); }
+.guide h2 { margin-bottom: .6em; font-size: clamp(20px, 2vw, 25px); letter-spacing: -.025em; }
+.guide pre { margin-top: 18px; padding: 16px; border: 1px solid var(--line); border-radius: 6px; }
+.guide-actions { display: flex; flex-wrap: wrap; gap: 18px; align-items: center; border-top: 1px solid var(--line); }
+.footer-row > button { font-size: 13px; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
+.stats-choice {
+  position: fixed; z-index: 20; right: 14px; bottom: 14px; width: min(420px, 100% - 28px);
+  padding: 16px 18px; background: var(--paper); border: 1px solid var(--edge);
+  border-radius: 7px; font-size: 14px; box-shadow: 0 4px 18px #09090b0d;
+}
+.stats-choice > div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 12px; }
+.stats-choice a { margin-right: auto; font-size: 13px; }
+.stats-choice a:hover { text-decoration: underline; }
+.stats-choice .btn { min-width: 72px; justify-content: center; }
+@media (max-width: 640px) {
+  .guide li { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .guide-nav { gap: 10px 18px; }
+  .guide-nav strong { flex-basis: 100%; }
+}
 
 /* Compact instruments use the width of their column, including in split views. */
 @container (max-width: 505px) {

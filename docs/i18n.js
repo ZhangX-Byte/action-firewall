@@ -2,8 +2,8 @@
 
 window.AF_I18N = {
   en: {
-    docTitle: 'Action Firewall – Activity logs and rules for AI actions',
-    docDesc: "Action Firewall checks requests from AI tools before they run. Use the Skill to draft rules for what to log, when to send alerts and which actions require approval or must be blocked.",
+    docTitle: 'Action Firewall – Audit, alerts and approvals for AI tools',
+    docDesc: 'Track requests from AI tools over MCP or HTTP. See what ran, get alerts and require approval for changes such as production updates and refunds.',
     skip: 'Skip to content',
     nav: {
       toggle: 'Toggle navigation',
@@ -566,8 +566,8 @@ window.AF_I18N = {
   },
 
   zh: {
-    docTitle: 'Action Firewall · AI 操作记录与执行规则',
-    docDesc: "Action Firewall 在执行前检查 AI 工具提交的请求。你可以用 Skill 起草规则，决定何时接收通知、哪些操作需要审批、哪些必须拦截。",
+    docTitle: 'Action Firewall · AI 工具的操作审计、告警与审批',
+    docDesc: '通过 MCP 或 HTTP 接入 AI 工具，查看每笔请求由谁发起、是否执行。生产库更新、订单退款等操作，可以按规则通知团队、提交审批或直接拦截。',
     skip: '跳到正文',
     nav: {
       toggle: '展开或收起导航',
@@ -1130,8 +1130,8 @@ window.AF_I18N = {
   },
 
   ja: {
-    docTitle: 'Action Firewall · AI の操作記録と実行ルール',
-    docDesc: "Action Firewall は AI ツールからのリクエストを実行前に確認します。記録や通知の条件、承認が必要な操作、拒否する操作を伝えると、Skill がルール案を作成します。",
+    docTitle: 'Action Firewall · AI ツールの操作ログ・通知・承認',
+    docDesc: 'MCP や HTTP 経由で AI ツールのリクエストを受け取り、依頼者と実行結果を記録。本番 DB の更新や返金の条件に応じて、通知、承認待ち、拒否を設定できます。',
     skip: '本文へスキップ',
     nav: {
       toggle: 'ナビゲーションを開閉',
@@ -1694,8 +1694,8 @@ window.AF_I18N = {
   },
 
   ko: {
-    docTitle: 'Action Firewall · AI 작업 기록과 실행 규칙',
-    docDesc: "Action Firewall은 AI 도구가 보낸 요청을 실행 전에 확인합니다. 어떤 작업을 기록하고 언제 알림을 받을지, 어떤 작업에 승인이 필요하고 무엇을 차단할지 알려 주면 Skill이 규칙 초안을 작성합니다.",
+    docTitle: 'Action Firewall · AI 도구의 작업 감사, 알림 및 승인',
+    docDesc: 'MCP나 HTTP로 AI 도구를 연결해 요청자와 실행 결과를 확인하세요. 운영 DB 변경이나 환불 요청에 조건을 지정해 팀에 알리거나 승인을 요청하고 실행을 차단할 수 있습니다.',
     skip: '본문으로 건너뛰기',
     nav: {
       toggle: '탐색 메뉴 열기 또는 닫기',

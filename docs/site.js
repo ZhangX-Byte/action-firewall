@@ -5,6 +5,7 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const LANG_KEY = 'action_firewall_lang';
 const HTML_LANG = { en: 'en', zh: 'zh-CN', ja: 'ja', ko: 'ko' };
 const I18N = window.AF_I18N || {};
+const siteRoot = document.documentElement.dataset.root || './';
 
 function parseLang(raw) {
   if (!raw) return null;
@@ -51,7 +52,7 @@ function lookup(dict, path) {
   return path.split('.').reduce((acc, part) => (acc && acc[part] !== undefined ? acc[part] : undefined), dict);
 }
 
-let currentLang = detectInitialLang();
+let currentLang = document.documentElement.dataset.locale || detectInitialLang();
 let activeSqlCase = 'staging_allow';
 let activeFinMode = 'refund';
 
@@ -247,7 +248,7 @@ function updateConsoleLink(panel, tone) {
       : { allow: 'allow_refund', deny: 'prompt_injection_deny', approve: 'pending_approval', quarantine: 'frequency_quarantine' }[tone];
   }
   const link = $('[data-console-link]');
-  link.href = scenario ? './demo/#/inbox?scenario=' + scenario : './demo/#/policies?tool=merge_pull_request';
+  link.href = siteRoot + 'demo/#/' + (scenario ? 'inbox?scenario=' + scenario : 'policies?tool=merge_pull_request');
   $('span', link).textContent = !scenario ? pg.openCiPolicy
     : scenario === 'ci_merge_pr_412' ? pg.ciExample : pg.footerCta;
 }
@@ -414,6 +415,7 @@ for (const card of $$('[data-code-group]')) {
       try {
         await navigator.clipboard.writeText(code.textContent);
         if (copyRequests.get(copyBtn) !== request) return;
+        if (groupName === 'install') document.dispatchEvent(new Event('af:install-copy'));
         $('use', copyBtn).setAttribute('href', '#allow');
         $('span', copyBtn).textContent = c.done;
         $('#copy-status').textContent = c.status;
@@ -493,7 +495,7 @@ function renderSkill(button) {
   const binary = source ? 'go run ./cmd/action-firewall' : 'action-firewall';
   choose(skillClients, skillClients.find(item => item.dataset.setup === key));
   choose(skillIntents, skillIntents.find(item => item.dataset.intent === skillIntent));
-  $('#skill-icon').src = $('img', button).src;
+  $('#skill-icon').src = $('img', button).getAttribute('src');
   $('#skill-client').textContent = tool;
   $('#skill-call').textContent = call;
   $('#skill-question').textContent = example.prompt;
@@ -718,7 +720,7 @@ function renderRecheck() {
   $('#order-check').textContent = paid ? copy.changedOrder : copy.unchanged;
   $('#prior-refund').textContent = paid ? '¥680' : '¥0';
   $('#new-refund').textContent = paid ? '¥0' : '¥680';
-  $('#receipt-seal').setAttribute('href', './scenes.svg#' + (paid ? 'blocked' : 'approved'));
+  $('#receipt-seal').setAttribute('href', siteRoot + 'scenes.svg#' + (paid ? 'blocked' : 'approved'));
   $('#journey-icon').setAttribute('href', paid ? '#deny' : '#allow');
   $('#journey-result').textContent = paid ? copy.stopped : copy.paidOnce;
 }
@@ -783,7 +785,8 @@ function applyLang(lang) {
   updateScrollSpy();
 }
 
-if (langSelect) {
+// Source-only previews lack the generated language routes.
+if (!document.documentElement.dataset.locale) {
   langSelect.addEventListener('change', () => {
     const next = parseLang(langSelect.value) || 'en';
     try {
@@ -796,11 +799,10 @@ if (langSelect) {
     }
     applyLang(next);
   });
+  window.addEventListener('storage', event => {
+    const next = event.key === LANG_KEY && parseLang(event.newValue);
+    if (next && next !== currentLang) applyLang(next);
+  });
 }
-
-window.addEventListener('storage', event => {
-  const next = event.key === LANG_KEY && parseLang(event.newValue);
-  if (next && next !== currentLang) applyLang(next);
-});
 
 applyLang(currentLang);

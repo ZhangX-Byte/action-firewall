@@ -10,18 +10,7 @@ cp -R docs/. "$out/"
 # Re-evaluate the landing page examples and check the exact SQL bundle shown.
 AF_SITE_PREVIEW_DIR="$out" go test -count=1 -run '^TestSitePreviews$' ./cmd/action-firewall
 test -s "$out/previews.js"
-# A new page can refer to controls that older cached scripts don't recognize.
-node - "$out" <<'JS'
-const { readFileSync, writeFileSync } = require('node:fs');
-const { createHash } = require('node:crypto');
-const dir = process.argv[2];
-const page = dir + '/index.html';
-const html = readFileSync(page, 'utf8');
-writeFileSync(page, html.replace(/(src|href)="\.\/([\w-]+\.(?:css|js))"/g, (_, attr, file) => {
-  const hash = createHash('sha256').update(readFileSync(dir + '/' + file)).digest('hex').slice(0, 16);
-  return attr + '="./' + file + '?v=' + hash + '"';
-}));
-JS
+node web/scripts/render-site.mjs "$out"
 build=$(mktemp -d)
 trap 'rm -rf "$build"' EXIT
 GOOS=js GOARCH=wasm CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o "$build/engine.wasm" ./cmd/action-firewall
@@ -47,3 +36,4 @@ mkdir "$out/demo/$VITE_LIVE_PATH"
 cp "$build/"* "$out/demo/$VITE_LIVE_PATH/"
 test -s "$out/demo/index.html"
 test -s "$out/demo/$VITE_LIVE_PATH/engine.wasm.gz"
+node web/scripts/check-site.mjs "$out"
