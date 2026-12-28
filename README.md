@@ -1,6 +1,6 @@
 # Action Firewall
 
-[Website](https://zhangx-byte.github.io/action-firewall/) · [Try Live Demo](https://zhangx-byte.github.io/action-firewall/demo/) · [Interactive playground](https://zhangx-byte.github.io/action-firewall/#playground) · [Downloads](https://github.com/ZhangX-Byte/action-firewall/releases/latest) · [Release notes](https://github.com/ZhangX-Byte/action-firewall/releases)
+[Website](https://insight-into.life/) · [Try Live Demo](https://insight-into.life/demo/) · [Interactive playground](https://insight-into.life/#playground) · [Downloads](https://github.com/ZhangX-Byte/action-firewall/releases/latest) · [Release notes](https://github.com/ZhangX-Byte/action-firewall/releases) · [GitHub Pages mirror](https://zhangx-byte.github.io/action-firewall/)
 
 Action Firewall is a Go service that checks agent tool calls against trusted
 facts and CEL policies before they can change business state.
@@ -42,7 +42,7 @@ The [setup skill](docs/skill.md) works from a checkout or the standalone
 binary. It previews changes and saves them locally after confirmation.
 Recording real requests requires routing them through a configured gateway.
 
-**[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)**. Choose an identity to open the Inbox. The demo company starts with ten requests across two business scenarios. Switch accounts in the top bar to see which approvals each person can give.
+**[Try the live console in your browser](https://insight-into.life/demo/)**. Choose an identity to open the Inbox. The demo company starts with ten requests across two business scenarios. Switch accounts in the top bar to see which approvals each person can give.
 
 The live demo runs the Go engine and synthetic backend in a dedicated WebAssembly worker per tab (with **EN / 中文 / 日本語 / 한국어** UI switching). It uses in-memory storage and in-process request handling. Refreshing, closing the tab or leaving it idle for 20 minutes clears the session. Use sample data only. For HTTP and MCP clients, run the local demo below.
 

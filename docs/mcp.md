@@ -117,7 +117,7 @@ values out of production configurations.
 A client with native Streamable HTTP support can connect directly to
 `https://af.example.com/mcp` with an `Authorization: Bearer …` header. Use
 your client's secret store or environment variable support. See the
-[per-client HTTP examples](https://zhangx-byte.github.io/action-firewall/#connect).
+[per-client HTTP examples](https://insight-into.life/#connect).
 Choose one transport per server name.
 
 ## Integration test

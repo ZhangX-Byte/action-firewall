@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build a fresh Pages artifact. Requires Go 1.25+, Node 22 and npm ci in web/.
+# Build one static site for both hosts. Requires Go 1.25+, Node 22 and npm ci in web/.
 set -eu
 cd "$(dirname "$0")/.."
 out=${1:-.local/site}
@@ -38,6 +38,11 @@ else
 fi
 export VITE_LIVE_PATH="runtime-$digest"
 (cd web && npm run build -- --mode live --base ./ --outDir "$out/demo")
+# Only the public browser demo has a canonical URL. Keep self-hosted consoles independent.
+sed '/<\/head>/i\
+    <link rel="canonical" href="https://insight-into.life/demo/">
+' "$out/demo/index.html" > "$out/demo/index.new"
+mv "$out/demo/index.new" "$out/demo/index.html"
 mkdir "$out/demo/$VITE_LIVE_PATH"
 cp "$build/"* "$out/demo/$VITE_LIVE_PATH/"
 test -s "$out/demo/index.html"

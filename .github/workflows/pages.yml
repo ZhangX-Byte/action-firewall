@@ -15,6 +15,8 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.package.outputs.revision }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -28,6 +30,19 @@ jobs:
       - run: npm ci --no-audit --no-fund
         working-directory: web
       - run: sh scripts/build-site.sh _site
+      - name: Package the same static files for the primary site's read-only sync
+        id: package
+        if: github.repository == 'ZhangX-Byte/action-firewall' && github.ref == 'refs/heads/main'
+        run: |
+          archive="$RUNNER_TEMP/site.tar"
+          tar -cf "$archive" -C _site .
+          digest=$(sha256sum "$archive" | cut -d' ' -f1)
+          size=$(stat -c %s "$archive")
+          test "$size" -le 67108864
+          mkdir _site/site-build
+          mv "$archive" "_site/site-build/$digest.tar"
+          printf '%s %s %s %s %s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$GITHUB_SHA" "$digest" "$size" > _site/site-build/current.txt
+          echo "revision=$GITHUB_SHA $GITHUB_RUN_NUMBER $GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
@@ -37,12 +52,45 @@ jobs:
     runs-on: ubuntu-latest
     needs: build
     permissions:
+      contents: read
       pages: write
       id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - name: Prevent an older run from replacing the current website
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" = "$GITHUB_SHA"
       - name: Publish website
         uses: actions/deploy-pages@v4
         id: deployment
+
+  primary:
+    name: Verify insight-into.life
+    if: github.repository == 'ZhangX-Byte/action-firewall' && github.ref == 'refs/heads/main'
+    needs: [build, deploy]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: {}
+    environment:
+      name: production-website
+      url: https://insight-into.life/
+    steps:
+      - name: Check the revision and demo after the server syncs
+        env:
+          REVISION: ${{ needs.build.outputs.revision }}
+        run: |
+          base=https://insight-into.life
+          test -n "$REVISION"
+          for attempt in {1..36}; do
+            if [ "$(curl -fsS --max-time 8 "$base/revision.txt" || true)" = "$REVISION" ]; then
+              curl -fsS --max-time 30 --retry 2 "$base/" | grep -F 'rel="canonical" href="https://insight-into.life/"'
+              curl -fsS --max-time 30 --retry 2 "$base/demo/" | grep -F 'src="./assets/'
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "::error::The primary site did not serve $GITHUB_SHA"
+          exit 1
