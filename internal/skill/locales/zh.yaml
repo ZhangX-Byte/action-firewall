@@ -1,0 +1,4 @@
+interface:
+  display_name: "Action Firewall 设置"
+  short_description: "按业务场景设置需要记录的 AI 操作，以及通知和审批条件"
+  default_prompt: "$action-firewall 帮我梳理哪些 AI 操作需要记录，哪些情况需要提醒我。"

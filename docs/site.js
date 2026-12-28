@@ -356,7 +356,9 @@ function renderFinance() {
   const legacyAmt = 450 - newAmt;
   settleNew.style.setProperty('--progress', (newAmt / 450) * 100 + '%');
   $('#settle-new-val').value = '¥' + newAmt;
-  $('#settle-legacy-val').textContent = `¥${legacyAmt} / ¥${payee.legacyMinor / 100} ${pg.availSuffix}`;
+  $('#settle-legacy-val').textContent = pg.legacyAllocation
+    .replace('{amount}', `¥${legacyAmt}`)
+    .replace('{balance}', `¥${payee.legacyMinor / 100}`);
 
   const result = verdictAt(payee.results, newAmt);
   showVerdict('refund', result, pg.settleExplain[result.tone]);
@@ -398,6 +400,7 @@ for (const card of $$('[data-code-group]')) {
   if (tabBar) setupTabs(tabBar, tab => {
     for (const panel of $$('.code-tab-panel', card)) panel.hidden = panel.id !== tab.getAttribute('aria-controls');
     if (copyBtn) resetCopyLabel(copyBtn);
+    if (groupName === 'install') renderSkill($('[data-client][aria-pressed="true"]'));
   });
 
   if (copyBtn) {
@@ -473,6 +476,45 @@ function mcpConfig(client, url, variable) {
 }
 
 const clientButtons = $$('[data-client]');
+const skillClients = $$('[data-setup]');
+const skillIntents = $$('[data-intent]');
+let skillIntent = 'notify';
+
+// These are examples of local plans. Nothing here sends a request to an AI
+// client, runs the installer or writes to a gateway.
+function renderSkill(button) {
+  const key = button.dataset.client;
+  const text = I18N[currentLang].skill;
+  const example = text[skillIntent];
+  const tool = key === 'workbuddy' ? 'WorkBuddy Code CLI' : button.textContent.trim();
+  const profile = key === 'claudecode' ? 'claude-code' : key;
+  const call = key === 'codex' ? '$action-firewall' : key === 'claudecode' ? '/action-firewall' : text.invoke;
+  const source = !$('#install-source').hidden;
+  const binary = source ? 'go run ./cmd/action-firewall' : 'action-firewall';
+  choose(skillClients, skillClients.find(item => item.dataset.setup === key));
+  choose(skillIntents, skillIntents.find(item => item.dataset.intent === skillIntent));
+  $('#skill-icon').src = $('img', button).src;
+  $('#skill-client').textContent = tool;
+  $('#skill-call').textContent = call;
+  $('#skill-question').textContent = example.prompt;
+  $('#skill-condition').textContent = example.condition;
+  $('#skill-outcome').textContent = example.result;
+  $('#skill-need').textContent = skillIntent === 'record' ? text.calendar : skillIntent === 'approve' ? text.identity : text.date;
+  $('#skill-command').textContent = `${binary} init --client ${profile} --lang ${currentLang}`;
+  $('#skill-upgrade').textContent = `${binary} skill update ${profile} --lang ${currentLang}`;
+  $('#skill-prereq').textContent = source ? text.fromRepo : text.fromCLI;
+  $('#skill-open').textContent = text.open.replace('{tool}', tool);
+  $('#skill-starter').textContent = call + ' ' + text.start;
+  for (const btn of $$('.skill-steps .copy-btn, #fit .copy-btn')) resetCopyLabel(btn);
+}
+
+for (const choice of skillIntents) choice.addEventListener('click', () => {
+  skillIntent = choice.dataset.intent;
+  renderSkill($('[data-client][aria-pressed="true"]'));
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    $('.skill-plan dl').animate([{ opacity: .45, transform: 'translateY(-3px)' }, { opacity: 1, transform: 'none' }], {duration: 220});
+  }
+});
 const modes = $$('[data-mode]');
 const transports = $$('[data-transport]');
 let connectionMode = 'local';
@@ -486,6 +528,7 @@ function renderClient(button) {
   const stdio = transport === 'stdio';
   const copy = I18N[currentLang].connect;
   choose(clientButtons, button);
+  renderSkill(button);
   choose(modes, modes.find(b => b.dataset.mode === (local ? 'local' : 'team')));
   choose(transports, transports.find(b => b.dataset.transport === transport));
   $('[data-transport="http"]').disabled = needsHttps;
@@ -528,9 +571,7 @@ for (const button of modes) button.addEventListener('click', () => {
   renderClient($('[data-client][aria-pressed="true"]'));
 });
 
-for (const link of $$('[data-setup]')) link.addEventListener('click', () => {
-  transport = 'stdio';
-  connectionMode = 'local';
+for (const link of skillClients) link.addEventListener('click', () => {
   renderClient(clientButtons.find(button => button.dataset.client === link.dataset.setup));
 });
 
@@ -648,8 +689,7 @@ playOnView(refundFlow);
    replaying never submits a request or dispatches a notification. */
 const plan = $('#deployment-plan');
 const journey = $('.refund-story');
-const privacy = $('.privacy-scene');
-for (const stage of [privacy, plan, journey]) {
+for (const stage of [plan, journey]) {
   const replay = $('.replay', stage.closest('section'));
   replay.addEventListener('click', () => replayStory(stage));
   playOnView(stage);
@@ -685,22 +725,6 @@ function renderRecheck() {
 $('#already-paid').addEventListener('change', () => {
   renderRecheck();
   replayStory(journey);
-});
-
-const sampleSQL = previews.sql.staging_allow;
-$('#privacy-target').textContent = sampleSQL.target;
-$('#privacy-destination').textContent = sampleSQL.result.notify.map(name => '#' + name).join(', ');
-$('#privacy-decision').textContent = sampleSQL.result.tone.toUpperCase();
-$('#privacy-decision').dataset.tone = sampleSQL.result.tone;
-function renderSummary() {
-  const copy = I18N[currentLang].privacy;
-  const include = $('#include-summary').checked;
-  $('#privacy-summary').textContent = include ? copy.example : copy.withheld;
-  $('#privacy-summary').classList.toggle('included', include);
-}
-$('#include-summary').addEventListener('change', () => {
-  renderSummary();
-  highlight($('#privacy-summary'));
 });
 
 // A workflow groups existing actions. Keep a single row and one set of
@@ -752,7 +776,6 @@ function applyLang(lang) {
 
   renderDeployment();
   renderRecheck();
-  renderSummary();
   renderRefundExample();
   renderClient($('[data-client][aria-pressed="true"]'));
   renderAlert();

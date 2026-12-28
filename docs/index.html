@@ -4,11 +4,11 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#ffffff">
-  <title>Action Firewall – Visible AI actions, clear execution boundaries</title>
-  <meta name="description" content="See AI actions sent through the gateway and use deterministic rules to record, notify, approve or block database, code and business-system operations.">
+  <title>Action Firewall – Activity logs and rules for AI actions</title>
+  <meta name="description" content="Action Firewall checks requests from AI tools before they run. Use the Skill to draft rules for what to log, when to send alerts and which actions require approval or must be blocked.">
   <link rel="canonical" href="https://zhangx-byte.github.io/action-firewall/">
-  <meta property="og:title" content="Action Firewall – Permissions for AI tools">
-  <meta property="og:description" content="Connect AI tools over MCP to log requests, notify your team and enforce approval rules for database changes, merges and refunds.">
+  <meta property="og:title" content="Action Firewall – Activity logs and rules for AI actions">
+  <meta property="og:description" content="Action Firewall checks requests from AI tools before they run. Use the Skill to draft rules for what to log, when to send alerts and which actions require approval or must be blocked.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://zhangx-byte.github.io/action-firewall/">
   <link rel="icon" href="./mark.svg" type="image/svg+xml">
@@ -58,12 +58,13 @@
     <div class="wrap bar">
       <a class="brand" href="#top"><img src="./mark.svg" width="25" height="28" alt=""><span>Action Firewall</span></a>
       <nav id="menu" aria-label="Main navigation" data-i18n-label="nav.main">
+        <a href="#install" data-i18n="install.nav">Install</a>
         <a href="#scale" data-i18n="nav.fit">Use cases</a>
         <a href="#watches" data-i18n="governance.eyebrow">Alerts &amp; approvals</a>
-        <a href="#custom" data-i18n="catalog.label">Workflows</a>
+        <a href="#custom" data-i18n="catalog.label">Actions</a>
         <a href="#playground" data-i18n="nav.playground">Rule preview</a>
         <a href="#connect" data-i18n="nav.connect">MCP setup</a>
-        <a href="#quickstart" data-i18n="nav.quickstart">Install</a>
+        <a href="#quickstart" data-i18n="nav.quickstart">Local demo</a>
       </nav>
       <div class="bar-actions">
         <label class="lang-switch">
@@ -76,7 +77,7 @@
           </select>
         </label>
         <a class="btn btn-ghost btn-sm" aria-label="GitHub" href="https://github.com/ZhangX-Byte/action-firewall" target="_blank" rel="noopener noreferrer"><svg><use href="#github"/></svg><span>GitHub</span></a>
-        <a class="btn btn-primary btn-sm nav-demo" href="./demo/"><span data-i18n="nav.liveDemo">Live demo</span><svg class="sm"><use href="#arrow"/></svg></a>
+        <a class="btn btn-primary btn-sm nav-demo" href="./demo/"><span data-i18n="nav.liveDemo">Browser demo</span><svg class="sm"><use href="#arrow"/></svg></a>
       </div>
       <button id="menu-toggle" type="button" aria-label="Toggle navigation" data-i18n-label="nav.toggle" aria-controls="menu" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M4 7h16M4 17h16"/></svg></button>
     </div>
@@ -86,66 +87,127 @@
     <section class="hero">
       <div class="wrap hero-grid">
         <div class="hero-copy">
-          <a class="release-pill" href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer">
-            <span class="release-ver">v1.5.0</span><span aria-hidden="true">·</span>
-            <span data-i18n="hero.releaseText">Open source · Self-hosted</span>
+          <a class="release-pill" href="#install">
+            <span class="release-ver">Action Firewall Skill</span><span aria-hidden="true">·</span>
+            <span data-i18n="hero.releaseText">Draft rules in chat</span>
           </a>
-          <h1 data-i18n-html="hero.title"><span>Make AI actions visible.</span><span>Keep execution within clear boundaries.</span></h1>
-          <p class="hero-sub" data-i18n="hero.desc">See the database, code repository and business-system actions AI sends through the gateway. Deterministic rules decide whether to record, notify, approve or block each request.</p>
+          <h1 data-i18n-html="hero.title"><span>See what AI does.</span><span>Decide what it can do.</span></h1>
+          <p class="hero-sub" data-i18n="hero.desc">Action Firewall checks requests from AI tools before they run. Use the Skill to draft rules for what to log, when to send alerts and which actions require approval or must be blocked.</p>
           <div class="hero-actions">
-            <a class="btn btn-primary btn-lg" href="./demo/"><svg class="play-icon"><use href="#play"/></svg><span data-i18n="hero.ctaDemo">Try in browser</span></a>
-            <a class="btn btn-secondary btn-lg" href="#connect"><span data-i18n="hero.connect">MCP setup</span><svg><use href="#arrow"/></svg></a>
+            <a class="btn btn-primary btn-lg" href="#install"><span data-i18n="install.cta">Install Action Firewall</span><svg><use href="#arrow"/></svg></a>
+            <a class="btn btn-secondary btn-lg" href="./demo/"><svg class="play-icon"><use href="#play"/></svg><span data-i18n="hero.ctaDemo">Try the demo</span></a>
             <a class="btn btn-ghost btn-lg" href="#deployment"><span data-i18n="hero.teams">Self-host</span><svg class="sm"><use href="#arrow"/></svg></a>
           </div>
-          <a href="#privacy" class="privacy-link"><svg><use href="#lock"/></svg><span data-i18n="privacy.short">No model required · No chat monitoring</span></a>
         </div>
-        <figure id="fit" class="request-flow" aria-labelledby="request-flow-title">
-          <figcaption class="request-flow-head">
-            <p class="eyebrow" data-i18n="hero.flowKicker">Example request</p>
-            <h2 id="request-flow-title" data-i18n="hero.flowTitle">Codex archives test order #42</h2>
-          </figcaption>
-          <div class="request-flow-track">
-            <div class="request-node request-source">
-              <span class="request-origin"><img src="./clients/codex.svg" width="18" height="18" alt=""><strong>Codex</strong><em>MCP</em></span>
-              <span class="request-node-label" data-i18n="hero.flowSourceLabel">MCP request</span>
-              <strong data-i18n="hero.flowSourceAction">execute_sql</strong>
-              <code data-i18n="hero.flowSourceDetail">UPDATE … id = 42</code>
-              <small data-i18n="hero.flowSourceMeta">user_alice · staging</small>
-            </div>
-            <span class="request-flow-line" aria-hidden="true"></span>
-            <div class="request-node request-firewall">
-              <span class="request-node-icon"><svg aria-hidden="true"><use href="#shield"/></svg></span>
-              <span class="request-node-label" data-i18n="hero.flowFirewallLabel">Action Firewall</span>
-              <strong data-i18n="hero.flowFirewallAction">Check access</strong>
-              <span class="request-checks"><span data-i18n="hero.flowCheckIdentity">User</span><span data-i18n="hero.flowCheckFacts">Env</span><span data-i18n="hero.flowCheckRules">Rows</span></span>
-            </div>
-            <span class="request-flow-line" aria-hidden="true"></span>
-            <div class="request-node request-result">
-              <span class="request-node-icon"><svg aria-hidden="true"><use href="#allow"/></svg></span>
-              <span class="request-node-label" data-i18n="hero.flowResultLabel">Result</span>
-              <strong data-i18n="hero.flowResultAction">Archived</strong>
-              <code data-i18n="hero.flowResultDetail">Logged · No sign-off</code>
-            </div>
+        <figure class="skill-preview" id="fit" aria-label="Skill example" data-i18n-label="skill.example">
+          <div class="skill-choices" role="group" aria-label="Example" data-i18n-label="skill.example">
+            <button type="button" data-intent="record" aria-pressed="false"><svg aria-hidden="true"><use href="#receipt"/></svg><span data-i18n="skill.record.tab">Record</span></button>
+            <button type="button" data-intent="notify" aria-pressed="true"><svg aria-hidden="true"><use href="#bell"/></svg><span data-i18n="skill.notify.tab">Notify</span></button>
+            <button type="button" data-intent="approve" aria-pressed="false"><svg aria-hidden="true"><use href="#approve"/></svg><span data-i18n="skill.approve.tab">Approve</span></button>
+            <button type="button" data-intent="block" aria-pressed="false"><svg aria-hidden="true"><use href="#deny"/></svg><span data-i18n="skill.block.tab">Block</span></button>
           </div>
-          <a class="request-flow-note" href="#watches"><svg aria-hidden="true"><use href="#bell"/></svg><span data-i18n="hero.flowNote">The database team gets a notification about the update.</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+          <div class="skill-request" data-code-group="skill-example">
+            <div class="code-box-head">
+              <img src="./clients/codex.svg" width="18" height="18" alt="" id="skill-icon">
+              <strong id="skill-client">Codex</strong>
+              <span data-i18n="skill.example">Example prompt</span>
+              <button type="button" class="copy-btn" data-copy-group="skill-example"><svg aria-hidden="true"><use href="#copy-icon"/></svg><span>Copy</span></button>
+            </div>
+            <pre><code><b id="skill-call">$action-firewall</b> <span id="skill-question">If AI moves an event to the weekend, alert me in the console. No approval needed.</span></code></pre>
+          </div>
+          <div class="skill-plan" aria-live="polite" aria-atomic="true">
+            <div class="skill-plan-head"><img src="./mark.svg" width="17" height="19" alt=""><strong data-i18n="skill.preview">Proposed rule</strong><span data-i18n="skill.inactive">Not active</span></div>
+            <dl>
+              <div><dt data-i18n="skill.action">Action</dt><dd data-i18n="skill.actionName">Reschedule an event</dd></div>
+              <div><dt data-i18n="skill.when">When</dt><dd id="skill-condition">New date is a Saturday or Sunday</dd></div>
+              <div><dt data-i18n="skill.effect">Rule</dt><dd id="skill-outcome">Show a console alert. No approval required.</dd></div>
+              <div><dt data-i18n="skill.need">Requirements</dt><dd id="skill-need">Calendar access and the proposed date</dd></div>
+            </dl>
+          </div>
         </figure>
       </div>
-      <div class="tool-strip">
-        <div class="wrap">
-          <div class="tool-strip-copy">
-            <p class="eyebrow" data-i18n="connect.entryLabel">MCP clients</p>
-            <p data-i18n="connect.entryDesc">Setup guides</p>
+    </section>
+
+    <section class="section" id="install" aria-labelledby="install-title">
+      <div class="wrap">
+        <div class="section-head">
+          <div>
+            <p class="eyebrow" data-i18n="install.start">Quickstart</p>
+            <h2 id="install-title" data-i18n="install.cta">Install Action Firewall</h2>
           </div>
-          <span class="tool-strip-arrow" aria-hidden="true"><svg><use href="#arrow"/></svg><code>MCP</code><svg><use href="#arrow"/></svg></span>
-          <div class="tool-strip-links">
-            <a href="#connect" data-setup="codex"><img src="./clients/codex.svg" width="20" height="20" alt="">Codex</a>
-            <a href="#connect" data-setup="claudecode"><img src="./clients/claudecode.svg" width="20" height="20" alt="">Claude Code</a>
-            <a href="#connect" data-setup="cursor"><img src="./clients/cursor.svg" width="20" height="20" alt="">Cursor</a>
-            <a href="#connect" data-setup="antigravity"><img src="./clients/antigravity.svg" width="20" height="20" alt="">Antigravity</a>
-            <a href="#connect" data-setup="workbuddy"><img src="./clients/workbuddy.svg" width="20" height="20" alt="">WorkBuddy</a>
-            <a href="#connect" data-setup="opencode"><img src="./clients/opencode.svg" width="20" height="20" alt="">OpenCode</a>
+          <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer"><span data-i18n="qs.releases">Releases &amp; checksums</span><svg class="sm"><use href="#external"/></svg></a>
+        </div>
+        <div class="code-tabs-card" data-code-group="install">
+          <div class="code-tabs-head">
+            <div class="code-modes" role="tablist" aria-labelledby="install-title">
+              <button type="button" role="tab" id="tab-install-unix" aria-controls="install-unix" aria-selected="true">macOS / Linux</button>
+              <button type="button" role="tab" id="tab-install-windows" aria-controls="install-windows" aria-selected="false" tabindex="-1">Windows</button>
+              <button type="button" role="tab" id="tab-install-source" aria-controls="install-source" aria-selected="false" tabindex="-1" data-i18n="install.source">Source</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy-group="install"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button>
+          </div>
+          <div class="code-tab-panel" id="install-unix" role="tabpanel" aria-labelledby="tab-install-unix">
+            <pre><code>curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.sh | sh</code></pre>
+            <p class="code-foot"><span data-i18n="install.unix">Run in a terminal. If prompted, add the installation directory to PATH.</span> <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/scripts/install.sh" target="_blank" rel="noopener noreferrer" data-i18n="install.script">Inspect installer</a></p>
+          </div>
+          <div class="code-tab-panel" id="install-windows" role="tabpanel" aria-labelledby="tab-install-windows" hidden>
+            <pre><code>$installer = Join-Path $env:TEMP 'action-firewall-install.ps1'
+Invoke-WebRequest https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.ps1 -OutFile $installer
+&amp; $installer
+Remove-Item -LiteralPath $installer</code></pre>
+            <p class="code-foot"><span data-i18n="install.windows">Run in PowerShell on Windows x64. Follow any PATH instructions, then open a new PowerShell window.</span> <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/scripts/install.ps1" target="_blank" rel="noopener noreferrer" data-i18n="install.script">Inspect installer</a></p>
+          </div>
+          <div class="code-tab-panel" id="install-source" role="tabpanel" aria-labelledby="tab-install-source" hidden>
+            <pre><code>git clone https://github.com/ZhangX-Byte/action-firewall.git
+cd action-firewall
+go run ./cmd/action-firewall version</code></pre>
+            <p class="code-foot" data-i18n="install.checkout">Use Go 1.25 or later. If you already have the source, run the last command from the repository root.</p>
           </div>
         </div>
+        <div class="section-head" id="skill">
+          <h3 id="skill-title" data-i18n="skill.title">Add the Skill to your AI tool</h3>
+          <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/skill.md" target="_blank" rel="noopener noreferrer"><span data-i18n="skill.guide">Skill guide</span><svg aria-hidden="true"><use href="#external"/></svg></a>
+        </div>
+        <div class="client-list" role="group" aria-label="Choose your AI tool" data-i18n-label="skill.tools">
+          <button type="button" data-setup="codex" aria-pressed="true"><img src="./clients/codex.svg" width="21" height="21" alt="">Codex</button>
+          <button type="button" data-setup="claudecode" aria-pressed="false"><img src="./clients/claudecode.svg" width="21" height="21" alt="">Claude Code</button>
+          <button type="button" data-setup="cursor" aria-pressed="false"><img src="./clients/cursor.svg" width="21" height="21" alt="">Cursor</button>
+          <button type="button" data-setup="antigravity" aria-pressed="false"><img src="./clients/antigravity.svg" width="21" height="21" alt="">Antigravity</button>
+          <button type="button" data-setup="workbuddy" aria-pressed="false"><img src="./clients/workbuddy.svg" width="21" height="21" alt="">WorkBuddy</button>
+          <button type="button" data-setup="opencode" aria-pressed="false"><img src="./clients/opencode.svg" width="21" height="21" alt="">OpenCode</button>
+        </div>
+        <div class="skill-steps">
+          <div>
+            <h4 data-i18n="skill.terminal">Run in your terminal</h4>
+            <div class="skill-line" data-code-group="skill-install">
+              <pre><code id="skill-command">action-firewall init --client codex --lang en</code></pre>
+              <button type="button" class="copy-btn" data-copy-group="skill-install"><svg aria-hidden="true"><use href="#copy-icon"/></svg><span>Copy</span></button>
+            </div>
+            <p id="skill-prereq"></p>
+            <details>
+              <summary data-i18n="skill.update">Update the Skill or change languages</summary>
+              <p data-i18n="skill.upgrade">This uses the language selected on this page. Start a new chat after updating.</p>
+              <div class="skill-line" data-code-group="skill-update">
+                <pre><code id="skill-upgrade"></code></pre>
+                <button type="button" class="copy-btn" data-copy-group="skill-update"><svg aria-hidden="true"><use href="#copy-icon"/></svg><span>Copy</span></button>
+              </div>
+            </details>
+          </div>
+          <div>
+            <h4 id="skill-open">Start a new chat in Codex</h4>
+            <div class="skill-line skill-first" data-code-group="skill-start">
+              <pre><code id="skill-starter"></code></pre>
+              <button type="button" class="copy-btn" data-copy-group="skill-start"><svg aria-hidden="true"><use href="#copy-icon"/></svg><span>Copy</span></button>
+            </div>
+            <p data-i18n="skill.offline">The Skill saves a draft locally after you confirm. To check real requests, connect your tool to the gateway and publish the rules.</p>
+            <a class="source-link" href="#connect"><span data-i18n="skill.mcp">Connect over MCP</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+          </div>
+        </div>
+        <details class="skill-scope">
+          <summary data-i18n="skill.scope">What can I configure with the Skill?</summary>
+          <p data-i18n="skill.local">Locally, you can define actions, set conditions and choose when to get alerts. You can also group related actions into a scenario. The Skill lists changes and missing information before you save. Saving leaves live rules unchanged.</p>
+          <p data-i18n="skill.connected">With the right gateway permissions, you can save scenarios, draft policies and preview alerts. New actions block requests by default. Once allowed, they return a receipt only. Issuing a voucher or a refund requires a connection to the relevant service.</p>
+        </details>
       </div>
     </section>
 
@@ -154,7 +216,7 @@
         <div class="scale-heading">
           <div>
             <p class="eyebrow" data-i18n="nav.fit">Use cases</p>
-            <h2 id="scale-title" data-i18n="scale.title">Database updates, merges and refunds</h2>
+            <h2 id="scale-title" data-i18n="scale.title">How individuals and teams use Action Firewall</h2>
           </div>
           <button type="button" id="scale-replay" class="replay"><svg aria-hidden="true"><use href="#reset"/></svg><span data-i18n="scale.replay">Replay</span></button>
         </div>
@@ -187,8 +249,8 @@
         <div class="scale-stage">
           <article class="scale-flow" id="scale-personal" role="tabpanel" aria-labelledby="stage-personal">
             <div class="scale-flow-copy">
-              <h3 data-i18n="scale.personal.title">Blocking a full-table update</h3>
-              <p data-i18n="scale.personal.desc">You asked Codex to change one order. It put the WHERE clause inside a subquery, leaving the outer UPDATE free to change every row. Action Firewall blocks the statement.</p>
+              <h3 data-i18n="scale.personal.title">Block an unintended full-table update</h3>
+              <p data-i18n="scale.personal.desc">You ask Codex to update one order. Its SQL filters a subquery but leaves the outer UPDATE without a WHERE clause. Action Firewall blocks the statement before it can change every order.</p>
               <a class="source-link" href="#playground" data-jump-tab="sql" data-jump-sql="subquery_deny" data-show-sql><span data-i18n="scale.personal.link">Inspect the SQL</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
             <figure class="scale-diagram">
@@ -204,7 +266,7 @@
               </svg>
               <figcaption>
                 <span><b><img src="./clients/codex.svg" width="16" height="16" alt="">Codex</b><small>MCP · SQL</small></span>
-                <span><b>Action Firewall</b><small data-i18n="scale.personal.check">No outer WHERE</small></span>
+                <span><b>Action Firewall</b><small data-i18n="scale.personal.check">No WHERE on UPDATE</small></span>
                 <span><b data-i18n="scale.personal.target">Demo database</b><small data-i18n="scale.personal.result">0 rows changed</small></span>
                 <span class="scale-notice">
                   <span><svg aria-hidden="true"><use href="#bell"/></svg><span data-i18n="notice.preview">Notification preview</span></span>
@@ -214,15 +276,15 @@
               </figcaption>
             </figure>
             <div class="scale-dependency">
-              <span><b data-i18n="scale.need">Local demo</b><code data-i18n="scale.personal.depMain">One binary + MCP / CLI</code></span>
+              <span><b data-i18n="scale.need">Local demo</b><code data-i18n="scale.personal.depMain">Action Firewall CLI, optionally with MCP</code></span>
               <span><b data-i18n="scale.skip">No need for</b><code>Docker / MySQL / OIDC</code></span>
             </div>
           </article>
 
           <article class="scale-flow" id="scale-team" role="tabpanel" aria-labelledby="stage-team" hidden>
             <div class="scale-flow-copy">
-              <h3 data-i18n="scale.team.title">Hotfix notifications</h3>
-              <p data-i18n="scale.team.desc">PR #418 passed CI and security checks, so it can merge automatically. The word “hotfix” in the summary triggers a message to Engineering.</p>
+              <h3 data-i18n="scale.team.title">Notify the team about a hotfix</h3>
+              <p data-i18n="scale.team.desc">Pull request #418 passes CI and security checks and can be merged. The word “hotfix” in the summary alerts Engineering without adding an approval step.</p>
               <a class="source-link" href="#playground" data-jump-tab="ci" data-jump-ci="hotfix"><span data-i18n="scale.team.link">Check the merge rules</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
             <figure class="scale-diagram">
@@ -249,7 +311,7 @@
               <figcaption>
                 <span><b>PR #418</b><small>CI · hotfix</small></span>
                 <span><b>Action Firewall</b><small data-i18n="scale.team.check">Checks passed</small></span>
-                <span><b>main</b><small data-i18n="scale.team.result">Auto-merge</small></span>
+                <span><b>main</b><small data-i18n="scale.team.result">Merge allowed</small></span>
                 <span class="scale-notice">
                   <span><svg aria-hidden="true"><use href="#bell"/></svg><span data-i18n="notice.preview">Notification preview</span></span>
                   <code id="ci-preview-channel">#team-ci-alerts</code>
@@ -258,15 +320,15 @@
               </figcaption>
             </figure>
             <div class="scale-dependency">
-              <span><b data-i18n="scale.add">Setup</b><code data-i18n="scale.team.depMain">MySQL + shared Action Bundles</code></span>
+              <span><b data-i18n="scale.add">Example setup</b><code data-i18n="scale.team.depMain">MySQL and shared action bundles</code></span>
               <span><b data-i18n="scale.optional">Optional</b><code data-i18n="scale.team.depOptional">Notification webhook</code></span>
             </div>
           </article>
 
           <article class="scale-flow" id="scale-cross" role="tabpanel" aria-labelledby="stage-cross" hidden>
             <div class="scale-flow-copy">
-              <h3 data-i18n="scale.crossTeam.title">Two approvals for a large refund</h3>
-              <p data-i18n="scale.crossTeam.desc">Support requests a ¥5,200 refund. Finance gets an alert for requests of ¥1,000 or more. Refunds of ¥5,000 or more require approval from both Finance and Security.</p>
+              <h3 data-i18n="scale.crossTeam.title">Two teams review a large refund</h3>
+              <p data-i18n="scale.crossTeam.desc">Support requests a ¥5,200 refund. In this example, Finance gets a notification at ¥1,000. At ¥5,000 and above, both Finance and Security must approve the refund.</p>
               <a class="source-link" href="./demo/#/inbox?scenario=dual_approval"><span data-i18n="scale.crossTeam.link">Open the refund example</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
             <figure class="scale-diagram">
@@ -304,14 +366,14 @@
               </figcaption>
             </figure>
             <div class="scale-dependency">
-              <span><b data-i18n="scale.add">Setup</b><code data-i18n="scale.crossTeam.depMain">Two approval routes + order checks + If-Match</code></span>
+              <span><b data-i18n="scale.add">Example setup</b><code data-i18n="scale.crossTeam.depMain">Two approvals, order checks and version matching (If-Match)</code></span>
             </div>
           </article>
 
           <article class="scale-flow" id="scale-enterprise" role="tabpanel" aria-labelledby="stage-enterprise" hidden>
             <div class="scale-flow-copy">
-              <h3 data-i18n="scale.enterprise.title">Production change history</h3>
-              <p data-i18n="scale.enterprise.desc">Alice requests a change affecting an estimated 180 rows. The database team gets a notice and Bob, the tech lead, approves it. Auditors can see the request, approval and result for their tenant.</p>
+              <h3 data-i18n="scale.enterprise.title">Trace a production change</h3>
+              <p data-i18n="scale.enterprise.desc">Alice requests an update to an estimated 180 rows in production. The database team gets a notification. Bob, the tech lead, approves the change. Auditors can see who requested it, who approved it and what happened next.</p>
               <a class="source-link" href="./demo/#/audit"><span data-i18n="scale.enterprise.link">View audit log</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
             <figure class="scale-diagram">
@@ -343,10 +405,39 @@
               </figcaption>
             </figure>
             <div class="scale-dependency">
-              <span><b data-i18n="scale.add">Setup</b><code data-i18n="scale.enterprise.depMain">OIDC sign-in + tenant isolation + delegation + hash-chained audit log</code></span>
+              <span><b data-i18n="scale.add">Example setup</b><code data-i18n="scale.enterprise.depMain">OIDC sign-in, tenant isolation, delegated approvals and audit log verification</code></span>
             </div>
           </article>
         </div>
+        <details class="scope-details">
+          <summary data-i18n="fit.title">Which actions should go through the gateway?</summary>
+          <p class="lead" data-i18n="fit.lead">Summarizing a support ticket only requires read access. A refund also requires checking the order, verifying the amount and deciding whether Finance needs to approve it.</p>
+          <div class="fit-grid">
+            <div class="fit-card fit-no">
+              <div class="fit-card-head">
+                <span class="fit-type" data-i18n="fit.noBadge">Application code</span>
+                <h3 data-i18n="fit.noTitle">Keep in your application</h3>
+              </div>
+              <ul>
+                <li data-i18n="fit.no1">Standard checkout, scheduled payments, or fixed fee splits that already follow rules in your application.</li>
+                <li data-i18n="fit.no2">Read-only work such as answering questions, searching documents, or summarizing logs.</li>
+                <li data-i18n="fit.no3">Local tasks that only read files and have no write credentials.</li>
+              </ul>
+            </div>
+            <div class="fit-card fit-yes">
+              <div class="fit-card-head">
+                <span class="fit-type" data-i18n="fit.yesBadge">Action Firewall</span>
+                <h3 data-i18n="fit.yesTitle">Check before execution</h3>
+              </div>
+              <ul>
+                <li data-i18n="fit.yes1">Database changes need an estimate of the rows affected and a second person to approve production writes.</li>
+                <li data-i18n="fit.yes2">Pull requests that need peer approval because an AI agent changed a sensitive file or submitted a large diff.</li>
+                <li data-i18n="fit.yes3">Refunds and settlements depend on several systems. A retry after a timeout could duplicate a payment.</li>
+              </ul>
+              <p class="fit-note" data-i18n="fit.note">For example, once the order is verified, refunds up to ¥500 can proceed without approval. Larger amounts go to Finance.</p>
+            </div>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -357,10 +448,10 @@
             <p class="eyebrow" data-i18n="governance.eyebrow">Alerts &amp; approvals</p>
             <h2 id="watch-title" data-i18n="governance.title">Refund approvals and chargeback alerts</h2>
           </div>
-          <p class="lead" data-i18n="governance.lead">Finance reviews refunds over ¥500. Security gets an alert whenever “chargeback” appears in the summary, even if the refund is blocked.</p>
+          <p class="lead" data-i18n="governance.lead">Finance approval is required for refunds over ¥500. A separate rule alerts Security when the summary mentions “chargeback”, regardless of the refund decision.</p>
         </div>
         <div class="story-tabs governance-tabs" role="tablist" aria-labelledby="watch-title">
-          <button type="button" id="case-allow" role="tab" aria-controls="refund-flow" aria-selected="true"><svg aria-hidden="true"><use href="#allow"/></svg><strong data-i18n="governance.allow.tab">Auto-refund</strong></button>
+          <button type="button" id="case-allow" role="tab" aria-controls="refund-flow" aria-selected="true"><svg aria-hidden="true"><use href="#allow"/></svg><strong data-i18n="governance.allow.tab">No approval needed</strong></button>
           <button type="button" id="case-review" role="tab" aria-controls="refund-flow" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#approve"/></svg><strong data-i18n="governance.approve.tab">Finance approval</strong></button>
           <button type="button" id="case-deny" role="tab" aria-controls="refund-flow" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#deny"/></svg><strong data-i18n="governance.deny.tab">Blocked refund</strong></button>
         </div>
@@ -371,7 +462,7 @@
               <h3><span data-i18n="governance.request">Refund request</span> <span id="case-amount"></span></h3>
               <code id="case-order"></code>
               <label class="toggle-row">
-                <span data-i18n="governance.keyword">Summary mentions “chargeback”</span>
+                <span data-i18n="governance.keyword">Summary includes “chargeback”</span>
                 <input id="mention-dispute" type="checkbox" role="switch" checked><i aria-hidden="true"></i>
               </label>
             </div>
@@ -384,7 +475,7 @@
               <div class="refund-path decision-path" aria-live="polite" aria-atomic="true">
                 <span class="refund-line" aria-hidden="true"></span>
                 <div class="refund-outcome">
-                  <div><svg aria-hidden="true"><use id="case-icon" href="#allow"/></svg><span data-i18n="governance.decision">Refund policy</span></div>
+                  <div><svg aria-hidden="true"><use id="case-icon" href="#allow"/></svg><span data-i18n="governance.decision">Decision</span></div>
                   <strong id="case-result"></strong>
                   <p id="case-reason"></p>
                 </div>
@@ -403,10 +494,10 @@
         <div class="governance-foot">
           <div class="governance-links">
             <a class="source-link" href="#playground" data-jump-tab="refund" data-jump-case><span data-i18n="governance.compare">Change the amount</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
-            <a class="source-link" href="./demo/#/inbox"><span data-i18n="governance.inbox">View inbox</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+            <a class="source-link" href="./demo/#/inbox"><span data-i18n="governance.inbox">Open demo inbox</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
             <a class="source-link" href="./demo/#/alerts"><span data-i18n="watches.openAlerts">View demo alerts</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
           </div>
-          <p class="scope-note"><svg><use href="#lock"/></svg><span data-i18n="governance.scope">This alert omits the original request summary.</span></p>
+          <p class="scope-note"><svg><use href="#lock"/></svg><span data-i18n="governance.scope">In this example, Security receives no copy of the request summary.</span></p>
         </div>
       </div>
     </section>
@@ -415,16 +506,16 @@
       <div class="wrap">
         <div class="section-head">
           <div>
-            <p class="eyebrow" data-i18n="catalog.label">Workflows</p>
-            <h2 id="catalog-title" data-i18n="catalog.title">Actions by workflow</h2>
+            <p class="eyebrow" data-i18n="catalog.label">Actions</p>
+            <h2 id="catalog-title" data-i18n="catalog.title">Group actions by scenario</h2>
           </div>
-          <a class="source-link" href="./demo/#/scenarios"><span data-i18n="catalog.open">Manage workflows in the demo</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+          <a class="source-link" href="./demo/#/scenarios"><span data-i18n="catalog.open">Manage scenarios in the demo</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
-        <p class="lead" data-i18n="catalog.lead">Support and Finance both handle refunds. Add the same refund action to both workflows and they share one set of approval and notification rules.</p>
+        <p class="lead" data-i18n="catalog.lead">An action is a request a tool can make, such as issuing a refund. Use it on its own or group it into scenarios like Support and Finance. Approval and notification rules stay with the action.</p>
         <div class="story-tabs catalog-tabs" role="tablist" aria-labelledby="catalog-title">
           <button type="button" role="tab" id="group-dev" aria-controls="catalog-panel" aria-selected="true"><svg aria-hidden="true"><use href="#terminal"/></svg><strong data-i18n="catalog.dev">Engineering &amp; Ops</strong></button>
           <button type="button" role="tab" id="group-payments" aria-controls="catalog-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#receipt"/></svg><strong data-i18n="catalog.payments">Payments &amp; Finance</strong></button>
-          <button type="button" role="tab" id="group-mix" aria-controls="catalog-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#layers"/></svg><strong data-i18n="catalog.mix">Custom workflow</strong></button>
+          <button type="button" role="tab" id="group-mix" aria-controls="catalog-panel" aria-selected="false" tabindex="-1"><svg aria-hidden="true"><use href="#layers"/></svg><strong data-i18n="catalog.mix">Custom scenario</strong></button>
         </div>
         <div class="catalog" id="catalog-panel" role="tabpanel" aria-labelledby="group-dev">
           <div class="catalog-picker" role="group" aria-labelledby="choose-actions" hidden>
@@ -436,7 +527,7 @@
             <small data-i18n="catalog.preview">Preview only · Changes aren’t saved</small>
           </div>
           <div class="catalog-head" aria-hidden="true">
-            <span data-i18n="catalog.action">Action</span><span data-i18n="catalog.policy">Execution rules</span><span data-i18n="catalog.alerts">Notifications</span><span></span>
+            <span data-i18n="catalog.action">Action</span><span data-i18n="catalog.policy">Execution rules</span><span data-i18n="catalog.alerts">Notification rules</span><span></span>
           </div>
           <article data-group="group-dev" data-tool="execute_sql" aria-labelledby="name-execute_sql">
             <a href="./demo/#/actions/execute_sql" class="catalog-action">
@@ -447,7 +538,7 @@
             <a href="./demo/#/policies?tool=execute_sql" class="catalog-policy">
               <svg aria-hidden="true"><use href="#approve"/></svg>
               <strong data-i18n="catalog.sqlRule">Tech lead approval</strong>
-              <small data-i18n="catalog.sqlWhy">Requesters can’t approve their own changes to production.</small>
+              <small data-i18n="catalog.sqlWhy">The requester can’t approve their own production change.</small>
             </a>
             <a href="./demo/#/policies?tool=execute_sql&amp;track=watches" class="catalog-alert">
               <svg aria-hidden="true"><use href="#bell"/></svg>
@@ -466,8 +557,8 @@
             </a>
             <a href="./demo/#/policies?tool=merge_pull_request" class="catalog-policy">
               <svg aria-hidden="true"><use href="#allow"/></svg>
-              <strong data-i18n="catalog.mergeRule">Auto-merge</strong>
-              <small data-i18n="catalog.mergeWhy">Both CI and security checks must pass.</small>
+              <strong data-i18n="catalog.mergeRule">Merge allowed</strong>
+              <small data-i18n="catalog.mergeWhy">This change passed CI and security scans and needs no manual approval.</small>
             </a>
             <a href="./demo/#/policies?tool=merge_pull_request&amp;track=watches" class="catalog-alert">
               <svg aria-hidden="true"><use href="#bell"/></svg>
@@ -487,7 +578,7 @@
             <a href="./demo/#/policies?tool=refund_order" class="catalog-policy">
               <svg aria-hidden="true"><use href="#approve"/></svg>
               <strong data-i18n="catalog.refundRule">Finance and Security approval</strong>
-              <small data-i18n="catalog.refundWhy">Finance approves amounts over ¥500. Security must also approve at ¥5,000 or more.</small>
+              <small data-i18n="catalog.refundWhy">Finance must approve refunds over ¥500. At ¥5,000 and above, Security must also approve.</small>
             </a>
             <a href="./demo/#/policies?tool=refund_order&amp;track=watches" class="catalog-alert">
               <svg aria-hidden="true"><use href="#bell"/></svg>
@@ -506,8 +597,8 @@
             </a>
             <a href="./demo/#/policies?tool=settle_payee_balance" class="catalog-policy">
               <svg aria-hidden="true"><use href="#allow"/></svg>
-              <strong data-i18n="catalog.settleRule">Settle automatically</strong>
-              <small data-i18n="catalog.settleWhy">Each ledger can cover its share of the payment.</small>
+              <strong data-i18n="catalog.settleRule">Settlement allowed</strong>
+              <small data-i18n="catalog.settleWhy">Each ledger has enough available funds to cover its share.</small>
             </a>
             <a href="./demo/#/policies?tool=settle_payee_balance&amp;track=watches" class="catalog-alert">
               <svg aria-hidden="true"><use href="#bell"/></svg>
@@ -521,13 +612,13 @@
           <p class="catalog-empty" role="status" data-i18n="catalog.empty" hidden>No actions selected</p>
         </div>
         <details class="scope-details">
-          <summary data-i18n="custom.title">New action example · Issue a voucher</summary>
-          <p class="lead" data-i18n="custom.lead">Support can request a voucher for a late delivery. Adding the action in the console lets you check the request. To issue the voucher, a developer connects the voucher service using the send_voucher bundle.</p>
+          <summary data-i18n="custom.title">Add an action to issue a voucher</summary>
+          <p class="lead" data-i18n="custom.lead">Support can request a voucher for a late delivery. Creating the action in the console lets the gateway check the request. To deliver a voucher, connect the voucher service using the send_voucher action bundle.</p>
           <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/voucher-service"><span data-i18n="custom.source">Voucher service source</span><svg><use href="#external"/></svg></a>
           <div class="steps-grid">
             <article class="step-card">
               <div class="step-meta"><span>01</span><code>definition.yaml</code></div>
-              <h3 data-i18n="custom.define">Define the request</h3><p data-i18n="custom.args">The assistant submits the customer ID, the reason for the voucher and an amount from 1 to 500.</p>
+              <h3 data-i18n="custom.define">Define the request</h3><p data-i18n="custom.args">The assistant sends a customer ID, a reason and a whole-number amount from 1 to 500.</p>
             </article>
             <article class="step-card">
               <div class="step-meta"><span>02</span><code>bundle.yaml</code></div>
@@ -547,93 +638,6 @@
       </div>
     </section>
 
-    <section id="privacy" class="section">
-      <div class="wrap">
-        <p class="eyebrow" data-i18n="privacy.label">Privacy</p>
-        <div class="scale-heading">
-          <h2 data-i18n="privacy.title">No chat monitoring</h2>
-          <button type="button" class="replay"><svg aria-hidden="true"><use href="#reset"/></svg><span data-i18n="scale.replay">Replay</span></button>
-        </div>
-        <p class="lead" data-i18n="privacy.lead">Codex sends a SQL statement and a summary over MCP to archive an order. Action Firewall checks that request without opening local files or reading your chat or terminal history.</p>
-        <div class="privacy-scene illustration">
-          <div class="privacy-client">
-            <strong><img src="./clients/codex.svg" width="18" height="18" alt="">Codex</strong>
-            <div class="private-items">
-              <span><svg><use href="#lock"/></svg><b data-i18n="privacy.excluded">Not sent in this request</b></span>
-              <span data-i18n="privacy.chat">Chat history</span>
-              <span data-i18n="privacy.files">Local files</span>
-              <span data-i18n="privacy.terminal">Terminal history</span>
-            </div>
-            <div class="submission">
-              <small data-i18n="hero.flowSourceLabel">MCP request</small>
-              <code>execute_sql</code>
-              <span data-i18n="privacy.example">Archive test order #42</span>
-            </div>
-          </div>
-          <svg class="submission-link" aria-hidden="true" viewBox="0 0 100 100" preserveAspectRatio="none">
-            <path d="M0 100H38Q50 100 50 88V12Q50 0 62 0H100" pathLength="1"/>
-          </svg>
-          <div class="privacy-server">
-            <svg class="drawing" viewBox="-95 -86 190 175" aria-hidden="true"><use href="#scale-gate"/></svg>
-            <strong>Action Firewall</strong>
-            <code id="privacy-target"></code>
-            <small><svg><use href="#database"/></svg><span data-i18n="privacy.audit">Audit log in your MySQL database</span></small>
-          </div>
-          <div class="transit" aria-hidden="true"></div>
-          <div class="privacy-message">
-            <div class="message-head"><svg aria-hidden="true"><use href="#bell"/></svg><strong data-i18n="notice.preview">Notification preview</strong></div>
-            <div class="message-body">
-              <code id="privacy-destination"></code>
-              <p><span id="privacy-decision" class="pill"></span> <code>execute_sql</code></p>
-              <code>user_alice</code>
-              <p id="privacy-summary" aria-live="polite"></p>
-            </div>
-            <label class="toggle-row">
-              <span data-i18n="privacy.include">Include redacted summary</span>
-              <input id="include-summary" type="checkbox" role="switch"><i aria-hidden="true"></i>
-            </label>
-          </div>
-        </div>
-        <details class="scope-details">
-          <summary data-i18n="privacy.more">Request data, storage and notifications</summary>
-          <div class="boundaries">
-            <article><svg aria-hidden="true"><use href="#eye"/></svg><h3 data-i18n="privacy.fields">Request scope</h3><p data-i18n="privacy.fieldsText">Only requests routed through Action Firewall are checked. If a tool can write to the database directly, restrict that access separately.</p></article>
-            <article><svg aria-hidden="true"><use href="#lock"/></svg><h3 data-i18n="privacy.data">Data storage</h3><p data-i18n="privacy.dataText">Your server checks requests against your business records and stores audit events in MySQL. The browser demo keeps its sample data in the current tab.</p></article>
-            <article><svg aria-hidden="true"><use href="#bell"/></svg><h3 data-i18n="privacy.channels">External notifications</h3><p data-i18n="privacy.channelsText">Messages can go to Feishu, WeCom, DingTalk, Slack or a webhook. Decision notices can include a redacted summary by default. For Watch alerts, you have to enable it. The preview shows selected fields.</p></article>
-          </div>
-        </details>
-        <details class="scope-details">
-          <summary data-i18n="fit.title">When to add a check</summary>
-          <p class="lead" data-i18n="fit.lead">A support assistant can summarize a complaint with read access alone. Issuing a refund also requires checking the buyer, the amount paid and who can approve it.</p>
-          <div class="fit-grid">
-            <div class="fit-card fit-no">
-              <div class="fit-card-head">
-                <span class="fit-type" data-i18n="fit.noBadge">Application code</span>
-                <h3 data-i18n="fit.noTitle">Handled by the application</h3>
-              </div>
-              <ul>
-                <li data-i18n="fit.no1">Standard checkout, scheduled payments, or fixed fee splits that already follow rules in your application.</li>
-                <li data-i18n="fit.no2">Read-only work such as answering questions, searching documents, or summarizing logs.</li>
-                <li data-i18n="fit.no3">Local tasks that only read files and have no write credentials.</li>
-              </ul>
-            </div>
-            <div class="fit-card fit-yes">
-              <div class="fit-card-head">
-                <span class="fit-type" data-i18n="fit.yesBadge">Action Firewall</span>
-                <h3 data-i18n="fit.yesTitle">Writes that need an independent check</h3>
-              </div>
-              <ul>
-                <li data-i18n="fit.yes1">Database changes need an estimate of the rows affected and a second person to approve production writes.</li>
-                <li data-i18n="fit.yes2">Pull requests that need peer approval because an AI agent changed a sensitive file or submitted a large diff.</li>
-                <li data-i18n="fit.yes3">Refunds and settlements depend on several systems. A retry after a timeout could duplicate a payment.</li>
-              </ul>
-              <p class="fit-note" data-i18n="fit.note">A verified refund up to ¥500 can go through automatically. Larger refunds need Finance approval.</p>
-            </div>
-          </div>
-        </details>
-      </div>
-    </section>
-
     <section id="playground" class="section">
       <div class="wrap">
         <div class="section-head">
@@ -641,7 +645,7 @@
             <p class="eyebrow" data-i18n="pg.eyebrow">Examples</p>
             <h2 id="pg-heading" data-i18n="pg.title">Rule preview</h2>
           </div>
-          <p class="pg-note" data-i18n="pg.lead">This preview won’t change data or send notifications.</p>
+          <p class="pg-note" data-i18n="pg.lead">Change the conditions to see the decision and who would be notified. No actions run or messages are sent.</p>
         </div>
 
         <div class="pg-shell">
@@ -649,7 +653,7 @@
             <div class="tab-bar" role="tablist" aria-labelledby="pg-heading">
               <button type="button" role="tab" class="tab-btn" id="tab-pg-sql" aria-controls="pg-sql" aria-selected="true"><svg><use href="#database"/></svg><span data-i18n="pg.tabSql">Database</span></button>
               <button type="button" role="tab" class="tab-btn" id="tab-pg-ci" aria-controls="pg-ci" aria-selected="false" tabindex="-1"><svg><use href="#git"/></svg><span data-i18n="pg.tabCi">Code merge</span></button>
-              <button type="button" role="tab" class="tab-btn" id="tab-pg-refund" aria-controls="pg-refund" aria-selected="false" tabindex="-1"><svg><use href="#receipt"/></svg><span data-i18n="pg.tabRefund">Payments</span></button>
+              <button type="button" role="tab" class="tab-btn" id="tab-pg-refund" aria-controls="pg-refund" aria-selected="false" tabindex="-1"><svg><use href="#receipt"/></svg><span data-i18n="pg.tabRefund">Refunds &amp; settlement</span></button>
             </div>
           </div>
           <div class="pg-stage">
@@ -657,12 +661,12 @@
               <h3 id="sql-heading"><img src="./clients/codex.svg" alt="" width="16" height="16">Codex · MCP</h3>
               <div class="sql-buttons" role="group" aria-labelledby="sql-heading">
                 <button type="button" class="sql-btn" data-sql-case="staging_allow" aria-pressed="true"><span data-i18n="pg.sqlCase1Title">Archive a test order</span></button>
-                <button type="button" class="sql-btn" data-sql-case="prod_approve" aria-pressed="false"><span data-i18n="pg.sqlCase5Title">Update a batch of live orders</span></button>
-                <button type="button" class="sql-btn" data-sql-case="subquery_deny" aria-pressed="false"><span data-i18n="pg.sqlCase2Title">Update orders without a filter</span></button>
+                <button type="button" class="sql-btn" data-sql-case="prod_approve" aria-pressed="false"><span data-i18n="pg.sqlCase5Title">Update production orders in bulk</span></button>
+                <button type="button" class="sql-btn" data-sql-case="subquery_deny" aria-pressed="false"><span data-i18n="pg.sqlCase2Title">UPDATE without a WHERE clause</span></button>
                 <details class="pg-more" id="sql-more">
                   <summary><span data-i18n="pg.moreSql">More examples</span><span id="sql-selection"></span></summary>
-                  <button type="button" class="sql-btn" data-sql-case="cte_deny" aria-pressed="false"><span data-i18n="pg.sqlCase3Title">Delete orders while querying</span></button>
-                  <button type="button" class="sql-btn" data-sql-case="for_update_deny" aria-pressed="false"><span data-i18n="pg.sqlCase4Title">Lock an order while reading it</span></button>
+                  <button type="button" class="sql-btn" data-sql-case="cte_deny" aria-pressed="false"><span data-i18n="pg.sqlCase3Title">Query containing a DELETE</span></button>
+                  <button type="button" class="sql-btn" data-sql-case="for_update_deny" aria-pressed="false"><span data-i18n="pg.sqlCase4Title">Lock an order with FOR UPDATE</span></button>
                 </details>
               </div>
             </div>
@@ -678,10 +682,10 @@
                   <output for="ci-lines" id="ci-lines-val">420</output>
                 </div>
                 <input id="ci-lines" type="range" min="10" max="600" value="420">
-                <div class="range-scale"><span>10</span><span data-i18n="pg.ciThreshold">AI changes over 300 lines need approval</span><span>600</span></div>
+                <div class="range-scale"><span>10</span><span data-i18n="pg.ciThreshold">AI-authored PRs over 300 lines need approval</span><span>600</span></div>
               </div>
               <label class="toggle-row"><span data-i18n="pg.ciSensitive">Changes sensitive files</span><input type="checkbox" id="ci-sensitive"><i></i></label>
-              <label class="toggle-row"><span data-i18n="pg.hotfix">Summary mentions “hotfix”</span><input type="checkbox" id="ci-hotfix"><i></i></label>
+              <label class="toggle-row"><span data-i18n="pg.hotfix">Summary includes “hotfix”</span><input type="checkbox" id="ci-hotfix"><i></i></label>
               <label class="toggle-row"><span data-i18n="pg.ciPassed">CI &amp; security scans passed</span><input type="checkbox" id="ci-passed" checked><i></i></label>
               <details class="pg-more" id="ci-more">
                 <summary data-i18n="pg.moreOptions">More conditions</summary>
@@ -711,23 +715,23 @@
                   <div class="range-scale"><span>¥1</span><span data-i18n="pg.refundThreshold">Finance approval over ¥500</span><span>¥900</span></div>
                 </div>
                 <label class="toggle-row"><span data-i18n="pg.refundOwner">Requester owns this order</span><input type="checkbox" id="refund-owner" checked><i></i></label>
-                <label class="toggle-row"><span data-i18n="pg.refundFreq">5 earlier requests in the past 10 minutes</span><input type="checkbox" id="refund-freq"><i></i></label>
-                <label class="toggle-row"><span data-i18n="governance.keyword">Summary mentions “chargeback”</span><input type="checkbox" id="refund-dispute"><i></i></label>
+                <label class="toggle-row"><span data-i18n="pg.refundFreq">Same requester made 5 refund requests in 10 minutes</span><input type="checkbox" id="refund-freq"><i></i></label>
+                <label class="toggle-row"><span data-i18n="governance.keyword">Summary includes “chargeback”</span><input type="checkbox" id="refund-dispute"><i></i></label>
               </div>
 
               <div id="fin-settlement-controls" hidden>
-                <p class="mini-desc" data-i18n="pg.settleDesc">The two ledgers split ¥450. Each share must fit the available balance on that ledger.</p>
+                <p class="mini-desc" data-i18n="pg.settleDesc">Split ¥450 between two ledgers. Neither share can exceed the available balance on its ledger.</p>
                 <div class="range-group">
                   <div class="range-head">
                     <label for="settle-new" data-i18n="pg.settleNewLabel">New ledger allocation</label>
                     <output for="settle-new" id="settle-new-val">¥300</output>
                   </div>
                   <input id="settle-new" type="range" min="0" max="450" step="10" value="300">
-                  <div class="range-scale"><span>¥0</span><span><span data-i18n="pg.settleNewLimit">New ledger available</span> <span id="settle-limit">¥700</span></span><span>¥450</span></div>
+                  <div class="range-scale"><span>¥0</span><span><span data-i18n="pg.settleNewLimit">Available balance</span> <span id="settle-limit">¥700</span></span><span>¥450</span></div>
                 </div>
-                <label class="toggle-row"><span data-i18n="pg.settleLowerBalance">Use the account with only ¥200 on the new ledger</span><input type="checkbox" id="settle-lower-balance"><i></i></label>
+                <label class="toggle-row"><span data-i18n="pg.settleLowerBalance">Set the new ledger’s available balance to ¥200</span><input type="checkbox" id="settle-lower-balance"><i></i></label>
                 <dl class="kv-grid compact-kv">
-                  <dt data-i18n="pg.settleLegacyAlloc">Legacy allocation</dt><dd id="settle-legacy-val">¥150 / ¥300 avail</dd>
+                  <dt data-i18n="pg.settleLegacyAlloc">Legacy ledger allocation</dt><dd id="settle-legacy-val">¥150 of ¥300 available</dd>
                   <dt data-i18n="pg.settleReceipt">Settlement total</dt><dd>¥450</dd>
                 </dl>
               </div>
@@ -759,7 +763,7 @@
               <pre><code id="sql-preview"></code></pre>
             </div>
             <dl class="kv-grid" id="rule-fields"></dl>
-            <p data-i18n="pg.calculation">The Go rule engine calculated these results when the site was built. The console uses preset data.</p>
+            <p data-i18n="pg.calculation">These results were calculated in advance by the rule engine. The demo console opens a preset example and won’t submit the values you entered here.</p>
           </div>
         </div>
       </div>
@@ -770,7 +774,7 @@
         <div class="section-head">
           <div>
             <p class="eyebrow" data-i18n="nav.connect">MCP setup</p>
-            <h2 id="client-heading" data-i18n="connect.title">Connect a development tool over MCP</h2>
+            <h2 id="client-heading" data-i18n="connect.title">Send requests from your AI tool over MCP</h2>
           </div>
           <div class="switch-group" id="connection-mode" role="group" aria-label="Server" data-i18n-label="connect.destination">
             <button type="button" data-mode="local" aria-pressed="true" data-i18n="connect.local">Local demo</button>
@@ -789,30 +793,21 @@
           <div class="setup-start">
             <h3><span>01</span><span id="start-label"></span></h3>
             <div id="local-setup">
-              <p data-i18n="connect.localInfo">Leave the demo running in this terminal. It stores sample data in memory, so you can run it without Docker or MySQL.</p>
+              <p data-i18n="connect.localInfo">Leave the demo running in this terminal. It keeps sample data in memory and requires neither Docker nor MySQL.</p>
               <div class="code-box" data-code-group="start">
-                <div class="code-box-head"><span>macOS / Linux</span><button type="button" class="copy-btn" data-copy-group="start"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
-                <pre><code>curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.sh | sh
-action-firewall demo</code></pre>
+                <div class="code-box-head"><span>CLI</span><button type="button" class="copy-btn" data-copy-group="start"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
+                <pre><code>action-firewall demo</code></pre>
               </div>
-              <div class="code-box" data-code-group="start-windows">
-                <div class="code-box-head"><span>Windows PowerShell</span><button type="button" class="copy-btn" data-copy-group="start-windows"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
-                <pre><code>$installer = Join-Path $env:TEMP 'action-firewall-install.ps1'
-Invoke-WebRequest https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.ps1 -OutFile $installer
-&amp; $installer
-Remove-Item -LiteralPath $installer
-# Open a new PowerShell window, then run:
-action-firewall demo</code></pre>
-              </div>
+              <a class="source-link" href="#install"><span data-i18n="install.cta">Install Action Firewall</span><svg class="sm"><use href="#arrow"/></svg></a>
               <p id="http-caller" data-i18n-html="connect.caller">For the local demo, use <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/mcp.md#direct-http" target="_blank" rel="noopener noreferrer">Alice’s demo caller token</a>. Console accounts are for review only.</p>
             </div>
             <div id="team-setup" hidden>
-              <p data-i18n-html="connect.teamInfo">Ask your administrator for a caller token and the HTTPS MCP URL. Replace <code>https://af.example.com/mcp</code> with it. Keep console credentials separate.</p>
-              <a class="source-link" href="#deployment"><span data-i18n="connect.deploy">Deploy for your team</span><svg><use href="#arrow"/></svg></a>
+              <p data-i18n-html="connect.teamInfo">Ask your administrator for a caller token and the HTTPS endpoint ending in <code>/mcp</code>. Replace <code>https://af.example.com/mcp</code> with that endpoint. Keep console credentials separate.</p>
+              <a class="source-link" href="#deployment"><span data-i18n="connect.deploy">Team server setup</span><svg><use href="#arrow"/></svg></a>
             </div>
             <p id="credential-note"></p>
             <details id="shell-setup" class="scope-details">
-              <summary data-i18n="connect.shell">Set a token in the terminal</summary>
+              <summary data-i18n="connect.shell">Set the caller token in your shell</summary>
               <p data-i18n="connect.shellHelp">In a second terminal, run this line, paste the caller token when prompted and press Enter. Input stays hidden. Start the CLI from that shell.</p>
               <div class="code-box" data-code-group="variable">
                 <div class="code-box-head"><span>bash / zsh</span><button type="button" class="copy-btn" data-copy-group="variable"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
@@ -855,11 +850,11 @@ action-firewall demo</code></pre>
         <div class="section-head">
           <div>
             <p class="eyebrow" data-i18n="cap.eyebrow">Deployment</p>
-            <h2 id="cap-heading" data-i18n="cap.title">Run on your own servers</h2>
+            <h2 id="cap-heading" data-i18n="cap.title">Run Action Firewall on your servers</h2>
           </div>
-          <a href="#deployment" class="source-link"><span data-i18n="connect.deploy">Deploy for your team</span><svg><use href="#arrow"/></svg></a>
+          <a href="#deployment" class="source-link"><span data-i18n="connect.deploy">Team server setup</span><svg><use href="#arrow"/></svg></a>
         </div>
-        <p class="lead" data-i18n="cap.lead">Reviewers can sign in with their company accounts. Each tenant sees only its own requests and audit records.</p>
+        <p class="lead" data-i18n="cap.lead">Connect your identity provider over OIDC so reviewers can sign in with company accounts. Requests and audit logs are kept separate for each tenant.</p>
         <div id="deployment-plan" class="illustration">
           <div class="diagram-caption">
             <div class="deploy-tabs" role="tablist" aria-labelledby="cap-heading">
@@ -895,7 +890,7 @@ action-firewall demo</code></pre>
                 </g>
               </svg>
               <strong>Action Firewall</strong>
-              <span data-i18n="cap.permit">Allows the update and logs the decision</span>
+              <span data-i18n="cap.permit">Allows the request and logs the decision</span>
             </div>
             <div class="transit" aria-hidden="true"></div>
             <div class="system-endpoint">
@@ -956,43 +951,43 @@ action-firewall demo</code></pre>
         </div>
         <div class="cap-grid">
           <details class="cap-cell">
-            <summary><svg aria-hidden="true"><use href="#database"/></svg><strong data-i18n="cap.c1Title">SQL checks and usage limits</strong></summary>
-            <p data-i18n="cap.c1Desc">An Action Bundle defines a tool, its rules and the services it calls. The native MySQL parser can restrict writes to specific tables. Hourly and daily limits cover concurrent requests as well.</p>
+            <summary><svg aria-hidden="true"><use href="#database"/></svg><strong data-i18n="cap.c1Title">Write permissions and usage limits</strong></summary>
+            <p data-i18n="cap.c1Desc">The server can parse MySQL statements and restrict writes to specific tables. Hourly and daily limits on request counts and amounts include concurrent requests.</p>
             <a class="source-link" href="#playground" data-jump-tab="sql" data-jump-sql="prod_approve"><span data-i18n="cap.link1">Preview a production update</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
           </details>
           <details class="cap-cell">
-            <summary><svg aria-hidden="true"><use href="#approve"/></svg><strong data-i18n="cap.c2Title">Approval rights and delegation</strong></summary>
-            <p data-i18n="cap.c2Desc">By default, requesters can’t approve their own submissions. You can require a different reviewer for each route, reassign a single request or delegate approvals for up to 14 days.</p>
+            <summary><svg aria-hidden="true"><use href="#approve"/></svg><strong data-i18n="cap.c2Title">Approvals and delegation</strong></summary>
+            <p data-i18n="cap.c2Desc">Action bundles block self-approval by default. For role-based approvals, hand one request to a colleague with the same role or delegate reviews for up to 14 days. Steps assigned by name can’t be transferred or delegated.</p>
             <a class="source-link" href="./demo/#/delegations"><span data-i18n="cap.link2">View delegations</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
           </details>
           <details class="cap-cell">
-            <summary><svg aria-hidden="true"><use href="#eye"/></svg><strong data-i18n="cap.c3Title">Test and publish rules</strong></summary>
-            <p data-i18n="cap.c3Desc">Test a draft against up to 2,000 recent requests, or use shadow mode to compare decisions on live traffic. A second policy administrator reviews the change before publication. You can roll back to an earlier version.</p>
+            <summary><svg aria-hidden="true"><use href="#eye"/></svg><strong data-i18n="cap.c3Title">Test, publish and roll back rules</strong></summary>
+            <p data-i18n="cap.c3Desc">Test a draft against up to 2,000 requests from the past seven days. Shadow mode compares the draft with active rules on live traffic. A second policy administrator must approve publication. You can roll back later.</p>
             <a class="source-link" href="./demo/#/policies"><span data-i18n="cap.link3">View policy versions</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
           </details>
           <details class="cap-cell">
-            <summary><svg aria-hidden="true"><use href="#lock"/></svg><strong data-i18n="cap.c4Title">Timeouts and duplicate requests</strong></summary>
-            <p data-i18n="cap.c4Desc">The worker checks the latest records before a write. If the call times out, it can query the service through exec/v2. An operator can also verify the outcome against a receipt.</p>
+            <summary><svg aria-hidden="true"><use href="#lock"/></svg><strong data-i18n="cap.c4Title">Check the outcome after a timeout</strong></summary>
+            <p data-i18n="cap.c4Desc">A service may have completed an action before the call timed out. If its exec/v2 query endpoint is configured, the worker can check the result. An operator can also verify and record the outcome using a receipt.</p>
             <a class="source-link" href="./demo/#/inbox?view=unknown"><span data-i18n="cap.link4">View unknown outcomes</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
           </details>
           <details class="cap-cell">
             <summary><svg aria-hidden="true"><use href="#shield"/></svg><strong data-i18n="cap.c5Title">Sign-in and audit records</strong></summary>
-            <p data-i18n="cap.c5Desc">Reviewers sign in with OIDC. Administrators can rotate service credentials and export redacted audit logs. An external copy of the audit hash lets you check the log independently.</p>
+            <p data-i18n="cap.c5Desc">Use OIDC for sign-in, rotate service credentials and export redacted audit logs. Store a copy of the audit hash externally to check for later changes to the log.</p>
             <a class="source-link" href="./demo/#/audit"><span data-i18n="cap.link5">Browse audit records</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
           </details>
           <details class="cap-cell">
             <summary><svg aria-hidden="true"><use href="#code"/></svg><strong data-i18n="cap.c6Title">Connecting existing services</strong></summary>
-            <p data-i18n="cap.c6Desc">The Go SDK uses only the standard library. For services written in other languages, the conformance command checks API compatibility. Existing 1.x clients remain supported.</p>
+            <p data-i18n="cap.c6Desc">The Go SDK uses only the standard library. For services written in other languages, run the conformance command to check that the interfaces meet the protocol requirements.</p>
             <a class="source-link" href="#integrate"><span data-i18n="cap.link6">View code examples</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
           </details>
         </div>
       </div>
       <div class="wrap proof-strip" role="list" aria-labelledby="cap-heading">
         <span role="listitem"><svg><use href="#code"/></svg><span data-i18n="hero.proofGo">Go SDK · Standard library only</span></span>
-        <span role="listitem"><svg><use href="#cpu"/></svg><span data-i18n="hero.proofNoLlm">No LLM calls</span></span>
+        <span role="listitem"><svg><use href="#cpu"/></svg><span data-i18n="hero.proofNoLlm">Rules run without an LLM</span></span>
         <span role="listitem"><svg><use href="#shield"/></svg><span data-i18n="hero.proofStable">1.x API compatibility</span></span>
         <span role="listitem"><svg><use href="#database"/></svg>MySQL 8.0+ / 8.4</span>
-        <a role="listitem" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE"><svg><use href="#license"/></svg>Apache-2.0</a>
+        <a role="listitem" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE"><svg><use href="#license"/></svg><span data-i18n="skill.license">Community License</span></a>
       </div>
     </section>
 
@@ -1000,34 +995,23 @@ action-firewall demo</code></pre>
       <div class="wrap">
         <div class="section-head">
           <div>
-            <p class="eyebrow" data-i18n="qs.eyebrow">Quickstart</p>
-            <h2 id="qs-heading" data-i18n="qs.title">Run locally</h2>
+            <p class="eyebrow" data-i18n="nav.quickstart">Local demo</p>
+            <h2 id="qs-heading" data-i18n="qs.title">Run the demo on your computer</h2>
           </div>
-          <a class="source-link" href="./demo/"><span data-i18n="qs.liveDemo">Try in browser</span><svg class="sm"><use href="#arrow"/></svg></a>
+          <a class="source-link" href="./demo/"><span data-i18n="qs.liveDemo">Open browser demo</span><svg class="sm"><use href="#arrow"/></svg></a>
         </div>
 
         <div class="code-tabs-card" data-code-group="quickstart">
           <div class="code-tabs-head">
             <div class="code-modes" role="tablist" aria-labelledby="qs-heading">
-              <button type="button" role="tab" data-tab="qs-local" id="tab-qs-local" aria-controls="qs-local" aria-selected="true" data-i18n="qs.tabLocal">macOS / Linux</button>
-              <button type="button" role="tab" data-tab="qs-windows" id="tab-qs-windows" aria-controls="qs-windows" aria-selected="false" tabindex="-1" data-i18n="qs.tabWindows">Windows PowerShell</button>
+              <button type="button" role="tab" data-tab="qs-local" id="tab-qs-local" aria-controls="qs-local" aria-selected="true">CLI</button>
               <button type="button" role="tab" data-tab="qs-docker" id="tab-qs-docker" aria-controls="qs-docker" aria-selected="false" tabindex="-1" data-i18n="qs.tabDocker">Docker Compose</button>
             </div>
             <button type="button" class="copy-btn" data-copy-group="quickstart"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button>
           </div>
           <div class="code-tab-panel" id="qs-local" role="tabpanel" aria-labelledby="tab-qs-local">
-            <pre><code>curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.sh | sh
-action-firewall demo</code></pre>
-            <p class="code-foot" data-i18n-html="qs.localFoot">Open <a href="http://127.0.0.1:8080" target="_blank" rel="noopener noreferrer">http://127.0.0.1:8080</a>. The demo runs in memory without Docker or MySQL. Press <code>Ctrl+C</code> to stop it and clear the data. <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/scripts/install.sh" target="_blank" rel="noopener noreferrer">Inspect installer</a></p>
-          </div>
-          <div class="code-tab-panel" id="qs-windows" role="tabpanel" aria-labelledby="tab-qs-windows" hidden>
-            <pre><code>$installer = Join-Path $env:TEMP 'action-firewall-install.ps1'
-Invoke-WebRequest https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/install.ps1 -OutFile $installer
-&amp; $installer
-Remove-Item -LiteralPath $installer
-# Open a new PowerShell window, then run:
-action-firewall demo</code></pre>
-            <p class="code-foot" data-i18n-html="qs.windowsFoot">Open a new PowerShell window after installation, then visit <a href="http://127.0.0.1:8080" target="_blank" rel="noopener noreferrer">http://127.0.0.1:8080</a>. The installer downloads the official Windows AMD64 release and verifies <code>checksums.txt</code>. <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/scripts/install.ps1" target="_blank" rel="noopener noreferrer">Inspect PowerShell installer</a></p>
+            <pre><code>action-firewall demo</code></pre>
+            <p class="code-foot" data-i18n-html="qs.localFoot">Open <a href="http://127.0.0.1:8080" target="_blank" rel="noopener noreferrer">http://127.0.0.1:8080</a>. The demo runs in memory without Docker or MySQL. Press <code>Ctrl+C</code> to stop it and clear the data. <a href="#install">Install Action Firewall</a></p>
           </div>
           <div class="code-tab-panel" id="qs-docker" role="tabpanel" aria-labelledby="tab-qs-docker" hidden>
             <pre><code>git clone https://github.com/ZhangX-Byte/action-firewall.git
@@ -1039,8 +1023,8 @@ docker compose up --build</code></pre>
 
         <div class="reference-list">
           <details id="deployment">
-            <summary><svg aria-hidden="true"><use href="#office"/></svg><strong data-i18n="connect.deploy">Deploy for your team</strong></summary>
-            <p data-i18n="deploy.info">Configure MySQL 8.0+ and your own service credentials. Set ACTION_FIREWALL_ACTIONS_DIR to the bundle directory. Run migrations once before starting the server. The default process includes a worker.</p>
+            <summary><svg aria-hidden="true"><use href="#office"/></svg><strong data-i18n="connect.deploy">Team server setup</strong></summary>
+            <p data-i18n="deploy.info">Configure MySQL 8.0 or later and the service credentials. Set ACTION_FIREWALL_ACTIONS_DIR to the action bundle directory. These commands check the bundles, migrate the database and start the server.</p>
             <div class="code-box" data-code-group="deploy">
               <div class="code-box-head"><span>MySQL · bash / zsh</span><button type="button" class="copy-btn" data-copy-group="deploy"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
               <pre><code>export ACTION_FIREWALL_DEMO_MODE=false
@@ -1056,7 +1040,7 @@ action-firewall bundle check "${ACTION_FIREWALL_ACTIONS_DIR:?Set ACTION_FIREWALL
             </div>
           </details>
           <details id="qs-ci">
-            <summary><svg aria-hidden="true"><use href="#git"/></svg><strong data-i18n="qs.tabCi">Check a bundle and a sample PR offline</strong></summary>
+            <summary><svg aria-hidden="true"><use href="#git"/></svg><strong data-i18n="qs.tabCi">Check an action bundle and a sample pull request offline</strong></summary>
             <p class="code-foot" data-i18n-html="qs.ciFoot">Run from the repository root with the CLI installed. The sample passes with exit code 0. <a href="#int-ci">Use real PR data</a>.</p>
             <div class="code-box" data-code-group="qs-ci">
               <div class="code-box-head"><span>CLI</span><button type="button" class="copy-btn" data-copy-group="qs-ci"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
@@ -1073,7 +1057,7 @@ action-firewall eval --ci-exit-code \
           </details>
           <details id="qs-uninstall">
             <summary><svg aria-hidden="true"><use href="#terminal"/></svg><strong data-i18n="qs.tabUninstall">Uninstall the CLI</strong></summary>
-            <p class="code-foot" data-i18n-html="qs.uninstallFoot">Stop the local demo first. Removes only the standalone binary while preserving configuration, audit logs, and MySQL data. <a href="https://github.com/ZhangX-Byte/action-firewall#uninstall-the-standalone-binary" target="_blank" rel="noopener noreferrer">Custom paths</a></p>
+            <p class="code-foot" data-i18n-html="qs.uninstallFoot">Stop the local demo first. The uninstaller removes only the CLI. Your installed Skill, local plans, configuration and audit data remain in place. <a href="https://github.com/ZhangX-Byte/action-firewall#uninstall-the-standalone-binary" target="_blank" rel="noopener noreferrer">Custom paths</a></p>
             <div class="code-box" data-code-group="qs-uninstall">
               <div class="code-box-head"><span>macOS / Linux</span><button type="button" class="copy-btn" data-copy-group="qs-uninstall"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
               <pre><code>curl -fsSL https://raw.githubusercontent.com/ZhangX-Byte/action-firewall/main/scripts/uninstall.sh | sh</code></pre>
@@ -1088,9 +1072,10 @@ Remove-Item -LiteralPath $installer</code></pre>
           </details>
         </div>
         <div class="qs-links">
+          <a href="#install"><span data-i18n="install.cta">Install Action Firewall</span><svg class="sm"><use href="#arrow"/></svg></a>
           <a href="https://github.com/ZhangX-Byte/action-firewall/releases/latest" target="_blank" rel="noopener noreferrer"><span data-i18n="qs.releases">Releases &amp; checksums</span><svg class="sm"><use href="#external"/></svg></a>
           <a href="https://github.com/ZhangX-Byte/action-firewall#readme" target="_blank" rel="noopener noreferrer"><span data-i18n="qs.docs">Read the docs</span><svg class="sm"><use href="#external"/></svg></a>
-          <a href="https://www.bilibili.com/video/BV1yjUVzUEAW/" target="_blank" rel="noopener noreferrer"><svg><use href="#play"/></svg><span data-i18n="hero.ctaVideo">Watch Video</span></a>
+          <a href="https://www.bilibili.com/video/BV1yjUVzUEAW/" target="_blank" rel="noopener noreferrer"><svg><use href="#play"/></svg><span data-i18n="hero.ctaVideo">Watch the demo</span></a>
         </div>
       </div>
     </section>
@@ -1098,8 +1083,8 @@ Remove-Item -LiteralPath $installer</code></pre>
     <section id="how" class="section">
       <div class="wrap">
         <p class="eyebrow" data-i18n="how.eyebrow">How it works</p>
-        <h2 data-i18n="how.title">Preventing duplicate refunds</h2>
-        <p class="lead" data-i18n="how.lead">A support assistant requests a ¥680 refund. Someone else might issue the refund while Finance reviews it. Action Firewall checks the order again before it sends anything to the payment service.</p>
+        <h2 data-i18n="how.title">How a second refund is prevented</h2>
+        <p class="lead" data-i18n="how.lead">Support requests a ¥680 refund. The customer may receive it through another channel while Finance reviews the request. After approval, Action Firewall checks the order again before calling the payment service.</p>
         <div class="refund-story illustration">
           <div class="diagram-caption">
             <span><svg aria-hidden="true"><use href="#receipt"/></svg><strong data-i18n="how.sample">Refund example</strong><code>order_approve</code></span>
@@ -1118,7 +1103,7 @@ Remove-Item -LiteralPath $installer</code></pre>
             </li>
             <li>
               <svg class="drawing" viewBox="-116 -102 232 219" aria-hidden="true"><use href="#scale-gate"/></svg>
-              <span><strong>Action Firewall</strong><small data-i18n="how.check">Owner verified · Over ¥500</small></span>
+              <span><strong>Action Firewall</strong><small data-i18n="how.check">Buyer verified · Over ¥500</small></span>
             </li>
             <li>
               <svg class="drawing" viewBox="-75 -63 150 141" aria-hidden="true">
@@ -1140,7 +1125,7 @@ Remove-Item -LiteralPath $installer</code></pre>
               </svg>
               <span><strong data-i18n="how.second">Order recheck</strong>
                 <small class="sequence-label">
-                  <span class="before" data-i18n="how.notYet">No refund sent</span>
+                  <span class="before" data-i18n="how.notYet">Payment service not called yet</span>
                   <span class="after" id="order-check"></span>
                 </small>
               </span>
@@ -1159,24 +1144,24 @@ Remove-Item -LiteralPath $installer</code></pre>
             <li class="step-card">
               <div class="step-meta"><span>01</span><code>OIDC / MCP / V2</code></div>
               <h3 data-i18n="how.s1Title">Identify the caller</h3>
-              <p data-i18n="how.s1Desc">Action Firewall identifies the caller and tenant from verified credentials. It rejects requests that try to supply their own identity or verification data.</p>
+              <p data-i18n="how.s1Desc">The gateway identifies the requester and tenant from the caller’s credentials. It rejects requests that supply their own identity or data that must come from the order service.</p>
             </li>
             <li class="step-card">
               <div class="step-meta"><span>02</span><code>FACTS + LIMITS + CEL</code></div>
               <h3 data-i18n="how.s2Title">Check the order and apply the rules</h3>
-              <p data-i18n="how.s2Desc">The gateway checks the buyer and amount paid with the order service, then applies the limits and CEL rules. A requester can’t refund someone else’s order, even below the automatic refund limit.</p>
+              <p data-i18n="how.s2Desc">The gateway checks the buyer and amount paid with the order service. The requester can’t refund someone else’s order, even below the approval threshold.</p>
             </li>
             <li class="step-card">
               <div class="step-meta"><span>03</span><code>WORKER + EXEC/V2</code></div>
               <h3 data-i18n="how.s3Title">Recheck before refunding</h3>
-              <p data-i18n="how.s3Desc">After Finance approves, the worker checks the order again. If it still qualifies, the worker sends the refund request with an idempotency key and the order version.</p>
+              <p data-i18n="how.s3Desc">After approval, the worker checks the order again. If the refund is still due, it sends the payment service the order version and an idempotency key to identify duplicate requests.</p>
             </li>
           </ol>
         </details>
-        <h3 class="other-outcomes" data-i18n="how.others">Policy outcomes</h3>
+        <h3 class="other-outcomes" data-i18n="how.others">Four possible decisions</h3>
         <div class="arch-outcomes">
           <a class="outcome-pill tone-allow" href="#playground" data-jump-tab="sql" data-jump-sql="staging_allow">
-            <strong>ALLOW</strong><em data-i18n="hero.outAllow">Run the action</em>
+            <strong>ALLOW</strong><em data-i18n="hero.outAllow">Allow execution</em>
           </a>
           <a class="outcome-pill tone-deny" href="#playground" data-jump-tab="sql" data-jump-sql="subquery_deny">
             <strong>DENY</strong><em data-i18n="hero.outDeny">Block request</em>
@@ -1185,7 +1170,7 @@ Remove-Item -LiteralPath $installer</code></pre>
             <strong>APPROVE</strong><em data-i18n="hero.outApprove">Require approval</em>
           </a>
           <a class="outcome-pill tone-quarantine" href="#playground" data-jump-tab="refund" data-jump-burst>
-            <strong>QUARANTINE</strong><em data-i18n="hero.outQuarantine">Hold for review</em>
+            <strong>QUARANTINE</strong><em data-i18n="hero.outQuarantine">Hold for manual review</em>
           </a>
         </div>
         <a class="arch-notice" href="#watches"><svg aria-hidden="true"><use href="#bell"/></svg><span data-i18n="how.alert">Refund notification rules</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
@@ -1200,8 +1185,8 @@ Remove-Item -LiteralPath $installer</code></pre>
       <div class="wrap">
         <div class="section-head">
           <div>
-            <p class="eyebrow" data-i18n="bp.eyebrow">Policy templates</p>
-            <h2 data-i18n="bp.title">Six example policies</h2>
+            <p class="eyebrow" data-i18n="bp.eyebrow">Rule templates</p>
+            <h2 data-i18n="bp.title">Six policies you can adapt</h2>
           </div>
           <div class="bp-links">
             <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/actions" target="_blank" rel="noopener noreferrer"><span data-i18n="bp.bundles">Example bundles</span><svg class="sm"><use href="#external"/></svg></a>
@@ -1215,13 +1200,13 @@ Remove-Item -LiteralPath $installer</code></pre>
               <svg aria-hidden="true"><use href="#database"/></svg>
               <strong data-i18n="bp.b1Title">Database updates</strong>
               <svg class="sm ext" aria-hidden="true"><use href="#external"/></svg>
-              <p data-i18n="bp.b1Desc">An update without an outer WHERE is blocked. Production writes need a tech lead’s approval.</p>
+              <p data-i18n="bp.b1Desc">Block UPDATE and DELETE without an outer WHERE clause. Production writes require a tech lead’s approval.</p>
             </a>
             <a class="bp-card" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/ci-merge-gate.yaml" target="_blank" rel="noopener noreferrer">
               <svg aria-hidden="true"><use href="#git"/></svg>
               <strong data-i18n="bp.b2Title">Pull request merges</strong>
               <svg class="sm ext" aria-hidden="true"><use href="#external"/></svg>
-              <p data-i18n="bp.b2Desc">Failed checks block the merge. A tech lead reviews AI changes over 300 lines.</p>
+              <p data-i18n="bp.b2Desc">Failed checks block a merge. Changes to sensitive files need a code owner’s approval. AI-authored PRs over 300 lines need a tech lead’s approval.</p>
             </a>
             <a class="bp-card" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/ops-data-fix.yaml" target="_blank" rel="noopener noreferrer">
               <svg aria-hidden="true"><use href="#terminal"/></svg>
@@ -1236,19 +1221,19 @@ Remove-Item -LiteralPath $installer</code></pre>
               <svg aria-hidden="true"><use href="#receipt"/></svg>
               <strong data-i18n="bp.b4Title">Order refunds</strong>
               <svg class="sm ext" aria-hidden="true"><use href="#external"/></svg>
-              <p data-i18n="bp.b4Desc">Finance reviews refunds above the amount paid. The browser example uses a fixed ¥500 limit.</p>
+              <p data-i18n="bp.b4Desc">This template requires Finance approval above the amount paid. The demo requires approval above ¥500 and blocks refunds above the amount paid.</p>
             </a>
             <a class="bp-card" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/cross-system-settlement.yaml" target="_blank" rel="noopener noreferrer">
               <svg aria-hidden="true"><use href="#layers"/></svg>
               <strong data-i18n="bp.b3Title">Settlement across two ledgers</strong>
               <svg class="sm ext" aria-hidden="true"><use href="#external"/></svg>
-              <p data-i18n="bp.b3Desc">Both shares must add up to the bank receipt. Neither can exceed the available balance.</p>
+              <p data-i18n="bp.b3Desc">The two amounts must add up to the bank receipt total. Each ledger must have enough available funds for its share.</p>
             </a>
             <a class="bp-card" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/blueprints/reconciliation-writeback.yaml" target="_blank" rel="noopener noreferrer">
               <svg aria-hidden="true"><use href="#swap"/></svg>
               <strong data-i18n="bp.b5Title">Reconciliation</strong>
               <svg class="sm ext" aria-hidden="true"><use href="#external"/></svg>
-              <p data-i18n="bp.b5Desc">Differences go to manual review. Finance approves tax adjustments even if the amounts match.</p>
+              <p data-i18n="bp.b5Desc">Pause for review if the amounts differ. Tax adjustments require Finance approval.</p>
             </a>
           </div>
         </div>
@@ -1260,7 +1245,7 @@ Remove-Item -LiteralPath $installer</code></pre>
         <div class="section-head">
           <div>
             <p class="eyebrow" data-i18n="int.eyebrow">Developers</p>
-            <h2 id="int-heading" data-i18n="int.title">Integration examples</h2>
+            <h2 id="int-heading" data-i18n="int.title">Connect your app or CI pipeline</h2>
           </div>
           <a class="source-link" href="#connect"><span data-i18n="hero.connect">MCP setup</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
         </div>
@@ -1295,7 +1280,7 @@ curl -fsS http://127.0.0.1:8080/v2/actions \
             <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/ci-gate" target="_blank" rel="noopener noreferrer"><span data-i18n="int.moreLink">View all CI templates</span><svg class="sm"><use href="#external"/></svg></a>
           </details>
           <details id="int-bundle">
-            <summary><svg aria-hidden="true"><use href="#layers"/></svg><strong data-i18n="int.tabBundle">Define a tool and its rules</strong><code>Action Bundle</code></summary>
+            <summary><svg aria-hidden="true"><use href="#layers"/></svg><strong data-i18n="int.tabBundle">Define a tool, rules and endpoints in an action bundle</strong><code>Action Bundle</code></summary>
             <p class="code-foot" data-i18n-html="int.bundleFoot">Keep <code>bundle.yaml</code>, <code>definition.yaml</code> and <code>policy.yaml</code> together. <a href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/actions/run_sql" target="_blank" rel="noopener noreferrer">examples/actions/run_sql</a> · <code>action-firewall bundle check examples/actions</code></p>
             <div class="code-box" data-code-group="int-bundle">
               <div class="code-box-head"><span>bundle.yaml</span><button type="button" class="copy-btn" data-copy-group="int-bundle"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
@@ -1303,7 +1288,7 @@ curl -fsS http://127.0.0.1:8080/v2/actions \
             </div>
           </details>
           <details id="int-sdk">
-            <summary><svg aria-hidden="true"><use href="#code"/></svg><strong data-i18n="int.provide">Provide business data for a policy check</strong><code>Go SDK</code></summary>
+            <summary><svg aria-hidden="true"><use href="#code"/></svg><strong data-i18n="int.provide">Provide business data for rule checks</strong><code>Go SDK</code></summary>
             <p class="code-foot" data-i18n-html="int.sdkFoot">The voucher service checks that the customer account is active and the reason matches a reported issue. <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/sdk.md" target="_blank" rel="noopener noreferrer">Go SDK docs</a> · <a href="https://github.com/ZhangX-Byte/action-firewall/tree/main/examples/voucher-service" target="_blank" rel="noopener noreferrer">Voucher service example →</a></p>
             <div class="code-box" data-code-group="int-sdk">
               <div class="code-box-head"><span>examples/voucher-service/main.go</span><button type="button" class="copy-btn" data-copy-group="int-sdk"><svg class="sm"><use href="#copy-icon"/></svg><span>Copy</span></button></div>
@@ -1334,13 +1319,12 @@ facts, err := sdk.FactProvider{
     <div class="wrap footer-row">
       <a class="brand" href="#top"><img src="./mark.svg" width="22" height="25" alt=""><span>Action Firewall</span></a>
       <div class="footer-links">
-        <a href="#privacy" data-i18n="privacy.label">Privacy</a>
         <a href="#how" data-i18n="nav.how">How it works</a>
-        <a href="#capabilities" data-i18n="nav.capabilities">For teams</a>
-        <a href="#blueprints" data-i18n="nav.blueprints">Blueprints</a>
+        <a href="#capabilities" data-i18n="nav.capabilities">Deployment</a>
+        <a href="#blueprints" data-i18n="nav.blueprints">Rule templates</a>
         <a href="#integrate">SDK · CI · REST</a>
         <a href="https://github.com/ZhangX-Byte/action-firewall/releases" target="_blank" rel="noopener noreferrer" data-i18n="footer.releases">Release Notes</a>
-        <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">Apache-2.0</a>
+        <a href="https://github.com/ZhangX-Byte/action-firewall/blob/main/LICENSE" target="_blank" rel="noopener noreferrer"><span data-i18n="skill.license">Community License</span></a>
         <a href="https://github.com/ZhangX-Byte/action-firewall/issues" target="_blank" rel="noopener noreferrer" data-i18n="footer.issues">Issues</a>
         <a href="https://github.com/ZhangX-Byte/action-firewall" target="_blank" rel="noopener noreferrer">GitHub<svg class="sm"><use href="#external"/></svg></a>
       </div>

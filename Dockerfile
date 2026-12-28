@@ -14,6 +14,7 @@ RUN go mod download
 COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 COPY assets.go ./
+COPY .agents/skills/action-firewall/ ./.agents/skills/action-firewall/
 COPY policies/ ./policies/
 COPY blueprints/ ./blueprints/
 COPY examples/refund-demo/action-definition.yaml ./examples/refund-demo/

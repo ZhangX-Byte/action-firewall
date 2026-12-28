@@ -10,3 +10,9 @@ import "embed"
 //
 //go:embed policies/refund.yaml blueprints/*.yaml examples/refund-demo/action-definition.yaml examples/refund-demo/cases.jsonl
 var DefaultAssets embed.FS
+
+// SkillAssets is shared by the checkout and the standalone installer. Embed
+// only the distribution files, never arbitrary local client configuration.
+//
+//go:embed .agents/skills/action-firewall/SKILL.md .agents/skills/action-firewall/agents/openai.yaml .agents/skills/action-firewall/references/*.md
+var SkillAssets embed.FS

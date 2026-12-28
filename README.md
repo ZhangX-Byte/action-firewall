@@ -29,6 +29,19 @@ separate signed commercial agreement.
 
 ## Quickstart
 
+### Set up Action Firewall with your AI assistant
+
+With a v1.6.0 build, run `action-firewall init` and choose your AI client.
+The skill uses your terminal language for setup. Choose English, Chinese,
+Japanese or Korean explicitly with `--lang en`, `zh`, `ja` or `ko`.
+Open your project and ask it to use the Action Firewall skill. Describe one
+thing you ask AI to do and what you want to see. You can start with a record
+of the action and decide later whether to add a notification or a review.
+
+The [setup skill](docs/skill.md) works from a checkout or the standalone
+binary. It previews changes and saves them locally after confirmation.
+Recording real requests requires routing them through a configured gateway.
+
 **[Try the live console in your browser](https://zhangx-byte.github.io/action-firewall/demo/)**. Choose an identity to open the Inbox. The demo company starts with ten requests across two business scenarios. Switch accounts in the top bar to see which approvals each person can give.
 
 The live demo runs the Go engine and synthetic backend in a dedicated WebAssembly worker per tab (with **EN / 中文 / 日本語 / 한국어** UI switching). It uses in-memory storage and in-process request handling. Refreshing, closing the tab or leaving it idle for 20 minutes clears the session. Use sample data only. For HTTP and MCP clients, run the local demo below.

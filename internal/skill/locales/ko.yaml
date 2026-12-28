@@ -1,0 +1,4 @@
+interface:
+  display_name: "Action Firewall 설정"
+  short_description: "업무별로 AI 작업을 정리하고 기록, 알림, 승인 규칙을 설정합니다"
+  default_prompt: "$action-firewall 어떤 AI 작업을 기록하고 언제 알림을 받을지 함께 정리해 주세요."

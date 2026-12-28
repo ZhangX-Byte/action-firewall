@@ -1,0 +1,4 @@
+interface:
+  display_name: "Action Firewall Setup"
+  short_description: "Choose which AI actions to record, flag or send for approval"
+  default_prompt: "$action-firewall Help me choose which AI actions to record and when to notify me."

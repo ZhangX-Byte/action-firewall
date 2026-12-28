@@ -47,7 +47,11 @@ var (
 	buildDate = "unknown"
 )
 
-const usage = `Usage: action-firewall demo|serve|mcp|bundle check|conformance|migrate|audit verify|policy use-file|watch|secrets rekey-slots|eval|bench|replay|version [flags]
+const usage = `Usage: action-firewall init|skill|inspect|plan|validate|apply|demo|serve|mcp|bundle check|conformance|migrate|audit verify|policy use-file|watch|secrets rekey-slots|eval|bench|replay|version [flags]
+  init     Choose where to install the bundled assistant skill. No model or gateway needed.
+  skill    List, install, update, export or remove the bundled skill.
+  inspect, plan, validate, apply
+           Preview and save project plans offline. See "action-firewall plan --help" for opt-in gateway operations.
   demo     Run the zero-dependency in-memory trial mode (no Docker/MySQL required, not for production).
   mcp      Connect an MCP client to a running gateway. See "action-firewall mcp --help".
   serve    Run the Action Firewall daemon backed by MySQL 8.4 (/healthz, /readyz, /mcp, /v1, /v2, /api/v1). With -role api or
@@ -89,6 +93,10 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 	}
 	cmd := args[0]
 	switch cmd {
+	case "skill", "init":
+		return runSkill(args, stdin, out)
+	case "inspect", "plan", "validate", "apply":
+		return runSetup(args, stdin, out)
 	case "version":
 		fmt.Fprintf(out, "action-firewall %s (commit: %s, built: %s)\n", version, commit, buildDate)
 		return nil

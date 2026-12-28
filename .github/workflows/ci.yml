@@ -139,6 +139,10 @@ jobs:
           go build -trimpath -buildvcs=false -o $binary ./cmd/action-firewall
           & $binary version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $skills = Join-Path $env:RUNNER_TEMP 'exported skills'
+          & $binary skill export $skills
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not (Test-Path (Join-Path $skills 'action-firewall/SKILL.md'))) { exit 1 }
 
   docker-build:
     name: Docker Build
@@ -157,3 +161,4 @@ jobs:
         run: |
           docker build -t action-firewall:ci .
           docker run --rm action-firewall:ci bundle check examples/actions
+          docker run --rm --network none action-firewall:ci skill export /tmp/skills

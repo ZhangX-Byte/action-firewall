@@ -1,4 +1,5 @@
 /.local/
+/.action-firewall/
 /.cache/
 /.idea/
 /bin/
