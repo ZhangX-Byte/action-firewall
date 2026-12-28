@@ -89,7 +89,6 @@ function ReadOnlyWatchSummary({ tool, token }: { tool: string; token: string }) 
   const { t } = useI18n();
   const W = t.watches;
   const [watches, setWatches] = useState<PublicWatchRuleSummary[]>([]);
-  const [watchVersion, setWatchVersion] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -99,7 +98,6 @@ function ReadOnlyWatchSummary({ tool, token }: { tool: string; token: string }) 
       (info) => {
         if (!ctrl.signal.aborted) {
           setWatches(info.public_watches || []);
-          setWatchVersion(info.watch_version || '');
         }
       },
       (e) => {
@@ -112,50 +110,49 @@ function ReadOnlyWatchSummary({ tool, token }: { tool: string; token: string }) 
   return (
     <div className="space-y-3">
       <Note kind="info">{W.readOnlyHint}</Note>
-      <WatchStageGuide />
       {error && <Note kind="err">{error}</Note>}
-      <section className="card overflow-x-auto" aria-label={W.readOnlyTitle}>
+      <section className="card overflow-hidden" aria-label={W.readOnlyTitle}>
         <div className="card-head">
           <h3 className="card-title">{W.readOnlyTitle}</h3>
-          {watchVersion && <CopyHash value={watchVersion} length={16} />}
         </div>
         {watches.length === 0 ? (
           <p className="p-6 text-center text-sm text-slate-500">{t.console.noData}</p>
         ) : (
-          <table className="w-full min-w-[38rem] text-left">
-            <thead className="table-head">
-              <tr>
-                <th>{W.colWatch}</th>
-                <th>{W.severityLabel}</th>
-                <th>{W.hasKeywords}</th>
-                <th>{W.hasCondition}</th>
-                <th>{W.hasNotify}</th>
-                <th>{W.ruleIdLabel}</th>
-              </tr>
-            </thead>
-            <tbody className="table-body">
-              {watches.map((w) => (
-                <tr key={w.id}>
-                  <td className="font-semibold text-slate-900">
-                    {w.name}
-                    {w.mandatory && (
-                      <span className="ml-2 inline-flex items-center gap-1 rounded-[4px] border border-border bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
-                        <Lock className="h-3 w-3" aria-hidden="true" />
-                        {W.mandatoryBadge}
-                      </span>
-                    )}
-                  </td>
-                  <td>
-                    <WatchSeverityBadge severity={w.severity} />
-                  </td>
-                  <td className="text-xs text-slate-700">{w.has_keywords ? t.console.yes : '—'}</td>
-                  <td className="text-xs text-slate-700">{w.has_condition ? t.console.yes : '—'}</td>
-                  <td className="text-xs text-slate-700">{w.has_notify ? t.console.yes : '—'}</td>
-                  <td className="font-mono text-xs text-slate-500">{w.id}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <div className="divide-y divide-border">
+            {watches.map((w) => (
+              <article key={w.id} className="px-4 py-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <h4 className="font-semibold text-slate-900">
+                      {w.name}
+                      {w.mandatory && (
+                        <span className="ml-2 inline-flex items-center gap-1 rounded-[4px] border border-border bg-[#fafafa] px-1.5 py-0.5 font-mono text-[10px] font-medium text-slate-600">
+                          <Lock className="h-3 w-3" aria-hidden="true" />
+                          {W.mandatoryBadge}
+                        </span>
+                      )}
+                    </h4>
+                    <p className="mt-1 text-sm text-slate-600">{W.summaryHint}</p>
+                  </div>
+                  <WatchSeverityBadge severity={w.severity} />
+                </div>
+                <dl className="mt-3 grid gap-2 text-xs sm:grid-cols-3">
+                  <div className="rounded-[4px] border border-border bg-[#fafafa] px-3 py-2">
+                    <dt className="text-slate-500">{W.hasKeywords}</dt>
+                    <dd className="mt-0.5 font-medium text-slate-900">{w.has_keywords ? t.console.yes : t.console.no}</dd>
+                  </div>
+                  <div className="rounded-[4px] border border-border bg-[#fafafa] px-3 py-2">
+                    <dt className="text-slate-500">{W.hasCondition}</dt>
+                    <dd className="mt-0.5 font-medium text-slate-900">{w.has_condition ? t.console.yes : t.console.no}</dd>
+                  </div>
+                  <div className="rounded-[4px] border border-border bg-[#fafafa] px-3 py-2">
+                    <dt className="text-slate-500">{W.hasNotify}</dt>
+                    <dd className="mt-0.5 font-medium text-slate-900">{w.has_notify ? t.console.yes : t.console.no}</dd>
+                  </div>
+                </dl>
+              </article>
+            ))}
+          </div>
         )}
       </section>
     </div>

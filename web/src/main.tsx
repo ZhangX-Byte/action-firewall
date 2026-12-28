@@ -1,7 +1,7 @@
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
-import { fill, startupMessages } from './i18n';
+import { fill, loadStartupMessages, startupMessages } from './i18n';
 import { isLive, startLive } from './live';
 import { setStoredToken } from './session';
 import { takeAnswer } from './signin';
@@ -45,7 +45,7 @@ function splash(t: ReturnType<typeof startupMessages>, percent: number, error?: 
 async function openDemo() {
   document.title = 'Live Demo · Action Firewall';
   if (!location.hash || location.hash.startsWith('#/playground')) history.replaceState(null, '', location.hash.replace('#/playground', '#/inbox') || '#/overview');
-  const messages = startupMessages();
+  const messages = await loadStartupMessages();
   splash(messages, 0);
   try {
     await startLive(percent => splash(messages, percent), reason => { setStoredToken(''); splash(messages, 0, reason); }, messages);

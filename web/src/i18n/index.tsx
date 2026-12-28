@@ -1,9 +1,6 @@
 import { Globe } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { en, type Messages } from './en';
-import { ja } from './ja';
-import { ko } from './ko';
-import { zh } from './zh';
 
 export type { Messages };
 export type Lang = 'en' | 'zh' | 'ja' | 'ko';
@@ -92,12 +89,32 @@ export function detectInitialLang(): Lang {
   return 'en';
 }
 
-const DICTIONARIES: Record<Lang, Messages> = { en, zh, ja, ko };
+const DICTIONARIES: Partial<Record<Lang, Messages>> = { en };
+
+async function loadDictionary(lang: Lang): Promise<Messages> {
+  const cached = DICTIONARIES[lang];
+  if (cached) return cached;
+  const dictionary = await (
+    lang === 'zh'
+      ? import('./zh').then((module) => module.zh)
+      : lang === 'ja'
+        ? import('./ja').then((module) => module.ja)
+        : import('./ko').then((module) => module.ko)
+  );
+  DICTIONARIES[lang] = dictionary;
+  return dictionary;
+}
 
 export function startupMessages() {
   const lang = detectInitialLang();
   document.documentElement.lang = HTML_LANG[lang];
-  return DICTIONARIES[lang].startup;
+  return (DICTIONARIES[lang] || en).startup;
+}
+
+export async function loadStartupMessages() {
+  const lang = detectInitialLang();
+  document.documentElement.lang = HTML_LANG[lang];
+  return (await loadDictionary(lang)).startup;
 }
 
 // Replaces {name} in a message. Word order differs too much between the
@@ -120,9 +137,15 @@ const I18nContext = createContext<I18nContextValue | null>(null);
 
 export function I18nProvider({ children }: { children: React.ReactNode }) {
   const [lang, setLangState] = useState<Lang>(detectInitialLang);
+  const [messages, setMessages] = useState<Messages>(() => DICTIONARIES[lang] || en);
 
   useEffect(() => {
     document.documentElement.lang = HTML_LANG[lang];
+    let current = true;
+    void loadDictionary(lang).then((next) => {
+      if (current) setMessages(next);
+    });
+    return () => { current = false; };
   }, [lang]);
 
   const setLang = useCallback((next: Lang) => {
@@ -138,7 +161,7 @@ export function I18nProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const t = DICTIONARIES[lang];
+  const t = messages;
 
   const roleLabel = useCallback(
     (roleId: string, fallback: string) => {

@@ -26,6 +26,42 @@ import {
 } from '../policyBuilder';
 import type { ActionInfo, ActivePolicy, ReplayReport, RuleSummary } from '../types';
 
+function titleCase(value: string): string {
+  return value
+    .replaceAll('_', ' ')
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function readableField(value: string): string {
+  const known: Record<string, string> = {
+    'context.actor.id': 'caller',
+    'context.subject.id': 'subject',
+    'context.agent.id': 'AI tool',
+    'context.tenant_id': 'workspace',
+    'action.target.id': 'target',
+    'action.target.type': 'target type',
+  };
+  if (known[value]) return known[value];
+  const clean = value.replace(/^(arguments|facts|counters|usage)\./, '');
+  return titleCase(clean);
+}
+
+function readableTrigger(text: string): string {
+  return text
+    .replace(/\b(?:arguments|facts|counters|usage)\.[a-zA-Z0-9_.-]+|\bcontext\.[a-zA-Z0-9_.-]+|\baction\.[a-zA-Z0-9_.-]+/g, (field) => readableField(field))
+    .replace(/\s*>=\s*/g, ' is at least ')
+    .replace(/\s*<=\s*/g, ' is at most ')
+    .replace(/\s*!=\s*/g, ' is not ')
+    .replace(/\s*==\s*/g, ' is ')
+    .replace(/\s*>\s*/g, ' is greater than ')
+    .replace(/\s*<\s*/g, ' is less than ')
+    .replace(/\s+in\s+/g, ' is one of ')
+    .replace(/\"([^\"]*)\"/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^./, (letter) => letter.toUpperCase());
+}
+
 export function Policies() {
   const { token, meta } = useAuth();
   const { t } = useI18n();
@@ -354,13 +390,28 @@ export function Policies() {
     summaryAnd: G.summaryAnd,
     summaryOr: G.summaryOr,
   };
+  const decisionCounts = rules.reduce<Record<string, number>>((counts, rule) => {
+    counts[rule.decision] = (counts[rule.decision] || 0) + 1;
+    return counts;
+  }, {});
+  const decisionSummary: Record<string, string> = {
+    allow: G.summaryAllow,
+    approve: G.summaryApprove,
+    deny: G.summaryDeny,
+    quarantine: G.summaryQuarantine,
+  };
+  const behaviorSummary = (['allow', 'approve', 'quarantine', 'deny'] as const)
+    .filter((decision) => decisionCounts[decision])
+    .map((decision) => `${decisionCounts[decision]} ${decisionSummary[decision]}`)
+    .join(' · ');
 
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <Link className="btn-link" to="/scenarios">← {cat('scenarios')}</Link>
-          <h1 className="page-title">{t.console.policies}</h1>
+          <h1 className="page-title">{G.pageTitle}</h1>
+          <p className="mt-1 max-w-2xl text-sm text-slate-600">{G.pageSubtitle}</p>
         </div>
         {selectedTool && (
           <div className="flex flex-wrap items-center gap-2">
@@ -420,14 +471,8 @@ export function Policies() {
                       <span className="block truncate text-sm font-semibold text-slate-900">
                         {p.display_name || toolWord(p.tool)}
                       </span>
-                      <span className="mt-0.5 block truncate font-mono text-[11px] text-slate-500">
-                        {p.tool}
-                      </span>
                       <div className="mt-1 flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-600">
                         <span>{fill(G.sidebarMeta, { rules: p.rule_count, watches: watchCount(p) })}</span>
-                        <code className="font-mono text-[10px] text-slate-400" title={p.policy_version}>
-                          {p.policy_version.slice(0, 10)}
-                        </code>
                       </div>
                     </div>
                   </button>
@@ -447,11 +492,8 @@ export function Policies() {
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="text-base font-semibold text-slate-900">{activePolicy.display_name || toolWord(activePolicy.tool)}</h2>
-                      <code className="break-all rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-600">
-                        {activePolicy.tool}@v{activePolicy.tool_version}
-                      </code>
                     </div>
-                    <p className="mt-0.5 text-xs text-slate-500">
+                    <p className="mt-0.5 text-sm text-slate-600">
                       {track === 'decisions' ? G.trackDecisionsHint : G.trackWatchesHint}
                     </p>
                   </div>
@@ -508,6 +550,27 @@ export function Policies() {
             </section>
           )}
 
+          {activePolicy && track === 'decisions' && (
+            <section className="card overflow-hidden">
+              <div className="border-b border-border bg-[#fafafa] px-4 py-3">
+                <p className="text-xs font-medium uppercase tracking-[0.04em] text-slate-500">{G.currentBehavior}</p>
+                <p className="mt-1 text-sm text-slate-700">{behaviorSummary}</p>
+              </div>
+              <div className="grid grid-cols-2 divide-x divide-y divide-border sm:grid-cols-4 sm:divide-y-0">
+                {(['allow', 'approve', 'quarantine', 'deny'] as const).map((decision) => (
+                  <div key={decision} className="min-w-0 px-4 py-3">
+                    <div className="flex items-center gap-2">
+                      <span className="h-2 w-2 rounded-full" style={{ background: decision === 'allow' ? '#16a34a' : decision === 'approve' ? '#d97706' : decision === 'quarantine' ? '#7c3aed' : '#dc2626' }} />
+                      <span className="text-xs text-slate-500">{decisionSummary[decision]}</span>
+                    </div>
+                    <p className="mt-1 font-mono text-xl font-semibold text-slate-900">{decisionCounts[decision] || 0}</p>
+                  </div>
+                ))}
+              </div>
+              <p className="border-t border-border px-4 py-2.5 text-xs text-slate-500">{G.allMatchingHint}</p>
+            </section>
+          )}
+
           {track === 'watches' ? (
             <WatchStudio key={selectedTool} tool={selectedTool} isBundle={isBundle} onActiveCount={rememberCount} />
           ) : (
@@ -516,14 +579,14 @@ export function Policies() {
                 <div className="min-w-0">
                   <p className="text-sm font-semibold text-slate-900">{G.trackDecisions}</p>
                   <p className="mt-0.5 text-xs text-slate-500">
-                    {view === 'rules' ? G.subtabActive : view === 'edit' ? cat('editRule') : G.subtabReleases}
+                    {view === 'rules' ? G.viewRules : view === 'edit' ? G.editConfiguration : G.subtabReleases}
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label={G.trackDecisions}>
-                  <button type="button" className="btn-primary" disabled={busy || actionInfo?.tool !== selectedTool} onClick={()=>void beginRule(true)}>+ {cat('newRule')}</button>
+                  <button type="button" className="btn-primary" disabled={busy || actionInfo?.tool !== selectedTool} onClick={()=>void beginRule(true)}>+ {G.addRuleShort}</button>
                   {[
-                    { key: 'rules' as const, label: G.subtabActive, badge: rules.length },
-                    { key: 'edit' as const, label: cat('editRule') },
+                    { key: 'rules' as const, label: G.viewRules, badge: rules.length },
+                    { key: 'edit' as const, label: G.editConfiguration },
                     ...(admin ? [{ key: 'release' as const, label: G.subtabReleases }] : []),
                   ].map((item) => (
                     <button
@@ -571,35 +634,35 @@ export function Policies() {
                               className="flex w-full items-start justify-between gap-4 px-4 py-3 text-left"
                             >
                               <span className="min-w-0">
-                                <span className="flex flex-wrap items-center gap-2">
-                                  <span className="font-semibold text-slate-900" title={r.reason_code}>
-                                    {reason(r.reason_code)}
-                                  </span>
+                                <span className="flex flex-wrap items-center gap-2 text-xs font-medium uppercase tracking-[0.04em] text-slate-500">
+                                  {G.whenLabel}
                                   {trig.isAdvanced && (
-                                    <span className="rounded-[4px] border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-amber-900">
+                                    <span className="rounded-[4px] border border-amber-300 bg-amber-50 px-1.5 py-0.5 font-mono text-[10px] font-medium normal-case tracking-normal text-amber-900">
                                       {G.advancedBadge}
                                     </span>
                                   )}
                                 </span>
-                                <span className="mt-1 block text-sm text-slate-600">{trig.text}</span>
+                                <span className="mt-1 block text-sm font-semibold text-slate-900">
+                                  {trig.isAdvanced ? G.advancedConditionSummary : readableTrigger(trig.text)}
+                                </span>
                               </span>
                               <span className="shrink-0"><StatusBadge value={r.decision} /></span>
                             </button>
                             <div className="grid gap-3 border-t border-border bg-[#fafafa] px-4 py-3 text-xs sm:grid-cols-3">
                               <div>
-                                <p className="text-slate-500">{G.detailOutcome}</p>
+                                <p className="text-slate-500">{G.thenLabel}</p>
                                 <p className="mt-0.5 font-medium text-slate-900">{G.decisions[r.decision] || r.decision}</p>
                               </div>
-                              <div>
+                              {r.decision === 'approve' && <div>
                                 <p className="text-slate-500">{G.detailApprover}</p>
                                 <p className="mt-0.5 font-medium text-slate-900">
                                   {participants(r)}
                                 </p>
-                              </div>
+                              </div>}
                               <div>
-                                <p className="text-slate-500">{G.detailNotify}</p>
+                                <p className="text-slate-500">{G.alsoNotifyLabel}</p>
                                 <p className="mt-0.5 font-medium text-slate-900">
-                                  {r.notify?.length ? r.notify.map((n) => `#${n}`).join(', ') : G.noNotifyConfigured}
+                                  {r.notify?.length ? r.notify.map((n) => `#${n}`).join(', ') : G.noNotification}
                                 </p>
                               </div>
                             </div>
@@ -645,8 +708,11 @@ export function Policies() {
                         <dl className="grid gap-4 p-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
                           <div className="space-y-1">
                             <dt className="text-xs font-medium text-slate-500">{G.detailTrigger}</dt>
-                            <dd className="font-mono text-xs text-slate-900 [overflow-wrap:anywhere]">
-                              {summarizeRuleTrigger(selectedRule, triggerLabels).text}
+                            <dd className="text-sm text-slate-900 [overflow-wrap:anywhere]">
+                              {(() => {
+                                const trigger = summarizeRuleTrigger(selectedRule, triggerLabels);
+                                return trigger.isAdvanced ? G.advancedConditionSummary : readableTrigger(trigger.text);
+                              })()}
                             </dd>
                             {summarizeRuleTrigger(selectedRule, triggerLabels).usesNumeric && (
                               <p className="text-[11px] text-slate-500">{G.rawUnitNote}</p>
@@ -742,8 +808,20 @@ export function Policies() {
                     </section>
                   )}
 
-                  {activePolicy && <PolicySource policy={activePolicy} admin={admin} collapsed={view === 'rules'} />}
-                  {activePolicy && <BundleSettings policy={activePolicy} />}
+                  {activePolicy && (
+                    <details className="card group overflow-hidden">
+                      <summary className="cursor-pointer list-none px-4 py-3 text-sm font-medium text-slate-700 marker:hidden [&::-webkit-details-marker]:hidden">
+                        <span className="inline-flex items-center gap-2">
+                          <span className="text-xs text-slate-400 transition group-open:rotate-90">▶</span>
+                          {G.technicalDetails}
+                        </span>
+                      </summary>
+                      <div className="space-y-3 border-t border-border bg-[#fafafa] p-3">
+                        <PolicySource policy={activePolicy} admin={admin} />
+                        <BundleSettings policy={activePolicy} />
+                      </div>
+                    </details>
+                  )}
                 </div>
               )}
 
