@@ -29,6 +29,25 @@ separate signed commercial agreement.
 
 ## Quickstart
 
+### Personal local mode (Codex & Claude Code records and reminders)
+
+With a v1.7.0 build, an individual developer can record tool activity and set
+local reminders in chosen projects without Docker, MySQL, OIDC, or model API
+keys:
+
+```sh
+cd /path/to/your-project
+action-firewall hooks plan --client claude-code --project .
+action-firewall hooks install --client claude-code --project . --confirm DIGEST
+action-firewall local
+```
+
+Open the one-time loopback URL printed in the terminal. Local hooks capture
+only structured tool metadata (never prompts, file contents, diffs, raw shell
+commands, or credentials), stay strictly on your machine, and are marked as
+client-reported / outcome unverified. See [Local activity records and reminders](docs/local-hooks.md)
+for Codex and Claude Code setup, privacy boundaries, pause/delete, and uninstall.
+
 ### Set up Action Firewall with your AI assistant
 
 With a v1.6.0 build, run `action-firewall init` and choose your AI client.

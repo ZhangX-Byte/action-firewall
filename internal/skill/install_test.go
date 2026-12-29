@@ -32,7 +32,7 @@ func TestManagedInstall(t *testing.T) {
 					t.Fatal(step.verb, status, err)
 				}
 			}
-			for _, file := range []string{"SKILL.md", "references/plans.md", "references/gateway.md", "agents/openai.yaml"} {
+			for _, file := range []string{"SKILL.md", "references/plans.md", "references/gateway.md", "references/local-hooks.md", "agents/openai.yaml"} {
 				data, err := os.ReadFile(filepath.Join(path, file))
 				if err != nil || len(data) == 0 {
 					t.Fatal(file, err)

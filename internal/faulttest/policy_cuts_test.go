@@ -2,6 +2,7 @@ package faulttest
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"net/http"
 	"strings"
@@ -192,9 +193,144 @@ func TestCutsInAnActivation(t *testing.T) {
 	}
 
 	// An evaluation that has met the next activation is repeated after 30s.
-	eventually(t, 60*time.Second, "the version of the files is that of the waiting action", func() error { return in.isAt(waiting, in.version()) })
+	finalVersion := in.version()
+	eventually(t, 60*time.Second, "the version of the files is that of the waiting action", func() error { return in.isAt(waiting, finalVersion) })
 	t.Logf("%d activations, the waiting action was evaluated again %d times", seq, in.reevaluations(waiting))
+	in.waitPolicyCutSettled("refund_order", finalVersion, true, 60*time.Second)
+	in.verify()
+}
+
+// checkPolicyCutSettled checks all post-activation convergence invariants on a
+// single consistent read-only MySQL snapshot:
+//  1. policy_versions announces targetVersion for toolName (and when wantFileHead
+//     is true, policy_heads.release_id IS NULL);
+//  2. no PENDING_APPROVAL intent for toolName remains on an older policy_version
+//     (legitimate PENDING_APPROVAL intents already at targetVersion may remain,
+//     and historical terminal intents are not required to rewrite policy_version);
+//  3. no intent is in APPROVED, RECHECKING, EXECUTING, or UNKNOWN;
+//  4. no outbox event is undelivered.
+func (in *install) checkPolicyCutSettled(toolName, targetVersion string, wantFileHead bool) error {
+	ctx := in.t.Context()
+	tx, err := in.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("begin snapshot tx: %w", err)
+	}
+	defer tx.Rollback()
+
+	if wantFileHead {
+		var rel sql.NullString
+		if err := tx.QueryRowContext(ctx, `SELECT release_id FROM policy_heads WHERE tool_name = ?`, toolName).Scan(&rel); err != nil {
+			return fmt.Errorf("read policy_heads for %s: %w", toolName, err)
+		}
+		if rel.Valid {
+			return fmt.Errorf("policy_heads for %s still points to release %q instead of policy file", toolName, rel.String)
+		}
+	}
+
+	var curVersion string
+	if err := tx.QueryRowContext(ctx, `SELECT policy_version FROM policy_versions WHERE tool_name = ? ORDER BY current_since DESC LIMIT 1`, toolName).Scan(&curVersion); err != nil {
+		return fmt.Errorf("read current policy_version for %s: %w", toolName, err)
+	}
+	if curVersion != targetVersion {
+		return fmt.Errorf("current policy_version for %s is %q, want %q", toolName, curVersion, targetVersion)
+	}
+
+	var stalePending int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM action_intents WHERE tool_name = ? AND state = 'PENDING_APPROVAL' AND policy_version <> ?`, toolName, targetVersion).Scan(&stalePending); err != nil {
+		return fmt.Errorf("count stale pending approvals: %w", err)
+	}
+	if stalePending > 0 {
+		var sample sql.NullString
+		_ = tx.QueryRowContext(ctx, `SELECT GROUP_CONCAT(CONCAT(action_id, '@', policy_version) SEPARATOR ', ') FROM action_intents WHERE tool_name = ? AND state = 'PENDING_APPROVAL' AND policy_version <> ?`, toolName, targetVersion).Scan(&sample)
+		return fmt.Errorf("%d PENDING_APPROVAL intents for %s still on older policy_version (want %s): %s", stalePending, toolName, targetVersion, sample.String)
+	}
+
+	var activeIntents int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM action_intents WHERE state IN ('APPROVED', 'RECHECKING', 'EXECUTING', 'UNKNOWN')`).Scan(&activeIntents); err != nil {
+		return fmt.Errorf("count active intents: %w", err)
+	}
+	var pendingOutbox int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM outbox_events WHERE delivered_at IS NULL AND dead_at IS NULL`).Scan(&pendingOutbox); err != nil {
+		return fmt.Errorf("count pending outbox: %w", err)
+	}
+	if activeIntents+pendingOutbox > 0 {
+		var left sql.NullString
+		_ = tx.QueryRowContext(ctx, `SELECT GROUP_CONCAT(state, ' ', action_id, ' ', action_payload SEPARATOR ', ') FROM action_intents WHERE state IN ('APPROVED', 'RECHECKING', 'EXECUTING', 'UNKNOWN')`).Scan(&left)
+		return fmt.Errorf("%d outbox messages and %d active intents remaining: %s", pendingOutbox, activeIntents, left.String)
+	}
+	return nil
+}
+
+func (in *install) waitPolicyCutSettled(toolName, targetVersion string, wantFileHead bool, limit time.Duration) {
+	in.t.Helper()
+	eventually(in.t, limit, "policy cut re-evaluation and execution settled", func() error {
+		return in.checkPolicyCutSettled(toolName, targetVersion, wantFileHead)
+	})
+}
+
+// Deterministic regression proving waitPolicyCutSettled does NOT return early
+// while an outdated PENDING_APPROVAL intent is still awaiting re-evaluation
+// (even after a sentinel waiting action has already reached the target policy
+// version and in.settle() reports 0 active intents/messages).
+func TestPolicyCutWaitDetectsOutdatedPendingApproval(t *testing.T) {
+	t.Parallel()
+	in := newInstall(t, rules{}, "ACTION_FIREWALL_SYNC_WAIT=0s")
+	api := in.serve("all", nil)
+	in.publish(api, in.policyText(rules{above: 40})).becomes(api, "activate", 0)
+	waiting := in.order("order_waiting", 600, 0).mustSubmit(t, api, 0, 202).id()
+	changing := in.order("order_changing", 45, 1).mustSubmit(t, api, 0, 202).id()
 	in.settle(recoveryTime)
+
+	finalVersion := in.version()
+	before := in.intent(changing)
+	if before.PolicyVersion == finalVersion || before.State != staging.PendingApproval {
+		t.Fatalf("fixture not ready: state=%s policy=%s final=%s", before.State, before.PolicyVersion, finalVersion)
+	}
+
+	// Hold a row lock on `changing` so the background SKIP LOCKED re-evaluation
+	// sweep updates `waiting` first while leaving `changing` at the old policy.
+	tx, err := in.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var locked string
+	if err := tx.QueryRowContext(t.Context(), `SELECT action_id FROM action_intents WHERE tenant_id = ? AND action_id = ? FOR UPDATE`, tenant, changing).Scan(&locked); err != nil {
+		t.Fatal(err)
+	}
+
+	if out, code := in.command("policy", "use-file", "refund_order", "-reason", "deterministic sync regression"); code != 0 {
+		t.Fatalf("use-file exit %d %s", code, out)
+	}
+	eventually(t, 60*time.Second, "sentinel waiting action reaches file version", func() error { return in.isAt(waiting, finalVersion) })
+	in.settle(recoveryTime)
+
+	// While `changing` is still locked at the older policy version, the new
+	// single-snapshot check MUST report it as NOT yet settled (never waiting on
+	// itself while holding tx).
+	if err := in.checkPolicyCutSettled("refund_order", finalVersion, true); err == nil {
+		t.Fatalf("checkPolicyCutSettled returned nil while %s was still PENDING_APPROVAL at old policy version", changing)
+	} else if !strings.Contains(err.Error(), changing) {
+		t.Fatalf("expected diagnostic error mentioning %s, got: %v", changing, err)
+	}
+
+	// Release the row lock and verify waitPolicyCutSettled converges cleanly.
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	in.waitPolicyCutSettled("refund_order", finalVersion, true, 60*time.Second)
+
+	afterChanging := in.intent(changing)
+	if afterChanging.State != staging.Succeeded || afterChanging.PolicyVersion != finalVersion {
+		t.Fatalf("changing = %s @ %s, want SUCCEEDED @ %s", afterChanging.State, afterChanging.PolicyVersion, finalVersion)
+	}
+	if reevals := in.reevaluations(changing); reevals != 1 {
+		t.Fatalf("expected 1 re-evaluation of %s, got %d", changing, reevals)
+	}
+	afterWaiting := in.intent(waiting)
+	if afterWaiting.State != staging.PendingApproval || afterWaiting.PolicyVersion != finalVersion {
+		t.Fatalf("waiting = %s @ %s, want legitimate PENDING_APPROVAL @ %s", afterWaiting.State, afterWaiting.PolicyVersion, finalVersion)
+	}
 	in.verify()
 }
 

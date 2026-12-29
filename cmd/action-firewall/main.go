@@ -47,9 +47,11 @@ var (
 	buildDate = "unknown"
 )
 
-const usage = `Usage: action-firewall init|skill|inspect|plan|validate|apply|demo|serve|mcp|bundle check|conformance|migrate|audit verify|policy use-file|watch|secrets rekey-slots|eval|bench|replay|version [flags]
+const usage = `Usage: action-firewall init|skill|local|hooks|inspect|plan|validate|apply|demo|serve|mcp|bundle check|conformance|migrate|audit verify|policy use-file|watch|secrets rekey-slots|eval|bench|replay|version [flags]
   init     Choose where to install the bundled assistant skill. No model or gateway needed.
   skill    List, install, update, export or remove the bundled skill.
+  local    Run personal local activity records and reminders (loopback only, no Docker/MySQL/Demo data).
+  hooks    Preview, install, inspect, pause, resume or remove Codex and Claude Code observation hooks.
   inspect, plan, validate, apply
            Preview and save project plans offline. See "action-firewall plan --help" for opt-in gateway operations.
   demo     Run the zero-dependency in-memory trial mode (no Docker/MySQL required, not for production).
@@ -95,6 +97,10 @@ func run(args []string, stdin io.Reader, out io.Writer) error {
 	switch cmd {
 	case "skill", "init":
 		return runSkill(args, stdin, out)
+	case "local":
+		return runLocal(args[1:], out)
+	case "hooks":
+		return runHooks(args[1:], stdin, out)
 	case "inspect", "plan", "validate", "apply":
 		return runSetup(args, stdin, out)
 	case "version":

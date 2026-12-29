@@ -135,6 +135,16 @@ covers scenarios, decisions and notification channels. Local plans always
 report `live: false`. Nothing watches your chat or routes a request as a
 result of saving a plan.
 
+## Personal local recording and reminders (v1.7.0)
+
+To see real tool activity reported by Codex or Claude Code in a chosen project
+without Docker, MySQL, scenarios, approvers, or Facts, use the [local hooks
+reference](../.agents/skills/action-firewall/references/local-hooks.md) and
+[Local activity records and reminders](local-hooks.md). The assistant previews
+changes with `action-firewall hooks plan`, installs only after confirmation
+with `action-firewall hooks install --confirm DIGEST`, and verifies reception
+with `action-firewall hooks status` alongside `action-firewall local`.
+
 ## Connect to an existing gateway
 
 Use [MCP](mcp.md) for business requests. The skill uses the console API for

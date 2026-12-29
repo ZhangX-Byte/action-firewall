@@ -1,14 +1,17 @@
-import { lazy, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { BrowserRouter, HashRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { api } from './api';
 import { AuthProvider, explainSignIn, useAuth } from './AuthContext';
 import { Accounts } from './components/Accounts';
 import { fill, I18nProvider, LangToggle, useI18n } from './i18n';
 import { isLive } from './live';
+import { probeLocalMode } from './local/api';
 import { startSignIn } from './signin';
 import { BrandMark } from './components/art';
 import { Layout } from './components/Layout';
 import { Note } from './components/ui';
+
+const LocalApp = lazy(() => import('./local/LocalApp').then((module) => ({ default: module.LocalApp })));
 
 const Scenarios = lazy(() => import('./pages/Scenarios').then(module => ({ default: module.Scenarios })));
 const Actions = lazy(() => import('./pages/Actions').then(module => ({ default: module.Actions })));
@@ -138,15 +141,57 @@ function AppRoutes() {
   );
 }
 
+function RootShell() {
+  const { t } = useI18n();
+  const [localInfo, setLocalInfo] = useState<{ mode: 'local'; version: string } | null | undefined>(
+    isLive ? null : undefined,
+  );
+
+  useEffect(() => {
+    if (isLive) return;
+    let active = true;
+    void probeLocalMode().then((res) => {
+      if (active) setLocalInfo(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  if (localInfo === undefined) {
+    return (
+      <div className="flex min-h-screen items-center justify-center text-sm text-slate-600">
+        {t.common.connecting}
+      </div>
+    );
+  }
+  if (localInfo?.mode === 'local') {
+    return (
+      <Suspense
+        fallback={
+          <div className="flex min-h-screen items-center justify-center text-sm text-slate-600">
+            {t.common.connecting}
+          </div>
+        }
+      >
+        <LocalApp version={localInfo.version} />
+      </Suspense>
+    );
+  }
+  return (
+    <AuthProvider>
+      <AppRoutes />
+    </AuthProvider>
+  );
+}
+
 export default function App() {
   const Router = isLive ? HashRouter : BrowserRouter;
   return (
     <I18nProvider>
-      <AuthProvider>
-        <Router>
-          <AppRoutes />
-        </Router>
-      </AuthProvider>
+      <Router>
+        <RootShell />
+      </Router>
     </I18nProvider>
   );
 }
