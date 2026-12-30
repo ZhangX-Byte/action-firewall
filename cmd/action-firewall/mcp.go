@@ -20,12 +20,18 @@ const mcpUsage = `Usage:
   action-firewall mcp configure CLIENT [--demo | --url https://host/mcp] [--config FILE] [--apply] [--remove]
   action-firewall mcp stdio --demo [--url http://127.0.0.1:8080/mcp]
   action-firewall mcp stdio --url https://host/mcp
+  action-firewall mcp discover CLIENT [--config FILE] [--probe SERVER] [--allow-loopback] [--upstream-token-env ENV] [--json]
+  action-firewall mcp plan CLIENT --server NAME --tool NAME=MODE [--probe] [--gateway-url URL | --demo] [--config FILE] [--json]
+  action-firewall mcp connect CLIENT --server NAME --tool NAME=MODE [--gateway-url URL | --demo] [--config FILE] --apply
+  action-firewall mcp status [--data-dir DIR] [--json]
+  action-firewall mcp detach CLIENT --server NAME [--config FILE] [--apply]
+  action-firewall mcp proxy --binding ID [--data-dir DIR]
 
 Clients: codex, claude-code, cursor, antigravity, workbuddy (Code CLI), opencode.
+Modes:   observe (record only), notify (record + in-app reminder), deny (local block), controlled (gateway policy & approval).
 Configure previews the entry. Use --apply to write it and --remove --apply to undo it.
-No URL in configure selects the local demo. Start "action-firewall demo" separately.
-For a team gateway, pass --url and set AF_CALLER_TOKEN in the client's environment.
-Use --demo --url for a demo on a different loopback port.`
+Discover and default plan are strictly static (never launch processes or contact targets) unless --probe is explicitly passed.
+For controlled execution, pass --gateway-url and set AF_CALLER_TOKEN in the client's environment.`
 
 const demoMCPURL = "http://127.0.0.1:8080/mcp"
 
@@ -35,6 +41,10 @@ func runMCP(args []string, stdin io.Reader, out io.Writer) error {
 		return nil
 	}
 	mode, args := args[0], args[1:]
+	switch mode {
+	case "discover", "plan", "connect", "attach", "status", "detach", "disconnect", "proxy":
+		return runMCPConnectCommand(mode, args, stdin, out)
+	}
 	flags := flag.NewFlagSet("mcp", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	var options mcpclient.Config

@@ -1,0 +1,18 @@
+tool:
+  name: ledger_write
+  version: "1"
+target_type: ledger
+description: Controlled write to the synthetic ledger MCP server
+arguments:
+  required: [entry_id, amount]
+  properties:
+    entry_id:
+      type: string
+    amount:
+      type: integer
+      minimum: 1
+      maximum: 1000000
+    note:
+      type: string
+idempotency:
+  key_arguments: [entry_id]

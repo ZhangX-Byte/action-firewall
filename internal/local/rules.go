@@ -61,7 +61,7 @@ func ValidateRule(r *ReminderRule) error {
 		return fmt.Errorf("%w: cooldown_seconds must be 0..86400", ErrInvalidInput)
 	}
 	for i, src := range r.Sources {
-		n := normalizeSource(src)
+		n := normalizeRuleSource(src)
 		if n == "" {
 			return fmt.Errorf("%w: unsupported source %q", ErrInvalidInput, src)
 		}
@@ -79,7 +79,7 @@ func ValidateRule(r *ReminderRule) error {
 	for i, oc := range r.Outcomes {
 		oc = strings.ToLower(strings.TrimSpace(oc))
 		switch oc {
-		case "reported_ok", "reported_failed", "started", "unknown":
+		case "reported_ok", "reported_failed", "started", "unknown", "denied", "pending_approval":
 			r.Outcomes[i] = oc
 		default:
 			return fmt.Errorf("%w: unsupported outcome %q", ErrInvalidInput, oc)

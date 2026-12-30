@@ -23,34 +23,40 @@ import (
 )
 
 const (
-	SchemaVersion     = 1
-	DefaultRetention  = 30
-	MinRetentionDays  = 1
-	MaxRetentionDays  = 365
-	DefaultMaxBytes   = 64 << 20 // 64 MiB
-	MinMaxBytes       = 1 << 20  // 1 MiB
-	MaxMaxBytes       = 512 << 20
-	MaxSpoolFiles     = 1000
-	MaxSpoolBytes     = 16 << 20 // 16 MiB
-	MaxTombstones     = 20000
-	MaxAlertsRetained = 5000
-	MaxRules          = 200
-	MaxProjects       = 100
-	EvidenceClient    = "client_reported"
-	VerifyUnverified  = "unverified"
-	IngestEnvGuard    = "AF_LOCAL_INGEST_ACTIVE"
-	DataDirEnv        = "AF_LOCAL_DATA_DIR"
-	stateFileName     = "state.json"
-	eventsFileName    = "events.jsonl"
-	commitWALFileName = "commit.wal"
-	HookTxWALFileName = "hook-tx.wal"
-	HookLockFileName  = ".hook.lock"
-	scopeFileName     = "scope.json"
-	healthFileName    = "ingest-health.json"
-	lockFileName      = ".lock"
-	spoolLockFileName = ".spool.lock"
-	spoolDirName      = "spool"
-	socketFileName    = "ingest.sock"
+	SchemaVersion           = 1
+	DefaultRetention        = 30
+	MinRetentionDays        = 1
+	MaxRetentionDays        = 365
+	DefaultMaxBytes         = 64 << 20 // 64 MiB
+	MinMaxBytes             = 1 << 20  // 1 MiB
+	MaxMaxBytes             = 512 << 20
+	MaxSpoolFiles           = 1000
+	MaxSpoolBytes           = 16 << 20 // 16 MiB
+	MaxTombstones           = 20000
+	MaxAlertsRetained       = 5000
+	MaxRules                = 200
+	MaxProjects             = 100
+	EvidenceClient          = "client_reported"
+	EvidenceMCPProxy        = "mcp_proxy"
+	EvidenceGatewayDecision = "gateway_decision"
+	EvidenceDownstream      = "downstream_verified"
+	VerifyUnverified        = "unverified"
+	VerifyProxyObserved     = "proxy_observed"
+	VerifyGatewayControlled = "gateway_controlled"
+	VerifyDownstream        = "downstream_verified"
+	IngestEnvGuard          = "AF_LOCAL_INGEST_ACTIVE"
+	DataDirEnv              = "AF_LOCAL_DATA_DIR"
+	stateFileName           = "state.json"
+	eventsFileName          = "events.jsonl"
+	commitWALFileName       = "commit.wal"
+	HookTxWALFileName       = "hook-tx.wal"
+	HookLockFileName        = ".hook.lock"
+	scopeFileName           = "scope.json"
+	healthFileName          = "ingest-health.json"
+	lockFileName            = ".lock"
+	spoolLockFileName       = ".spool.lock"
+	spoolDirName            = "spool"
+	socketFileName          = "ingest.sock"
 )
 
 // CorruptedError indicates an existing persistent file failed integrity or
@@ -72,6 +78,7 @@ var (
 	ErrSpoolFull          = errors.New("local event spool limit reached")
 	ErrPendingTransaction = errors.New("local store has an uncommitted transaction journal; start 'action-firewall local' to recover before previewing hooks")
 	ErrScopeLockTimeout   = errors.New("timed out waiting for local store lock")
+	ErrScopeRead          = errors.New("failed to read local scope")
 	ErrConfigAlreadyBound = errors.New("client already has a registered hook configuration in this data directory")
 )
 
@@ -152,7 +159,14 @@ type ActivityEvent struct {
 	RelativePaths      []string  `json:"relative_paths,omitempty"`
 	MCPServer          string    `json:"mcp_server,omitempty"`
 	MCPTool            string    `json:"mcp_tool,omitempty"`
-	Outcome            string    `json:"outcome"` // "reported_ok" | "reported_failed" | "started" | "unknown"
+	MCPBindingID       string    `json:"mcp_binding_id,omitempty"`
+	MCPActionID        string    `json:"mcp_action_id,omitempty"`
+	MCPDecision        string    `json:"mcp_decision,omitempty"`
+	CorrelationID      string    `json:"correlation_id,omitempty"`
+	HookAttached       bool      `json:"hook_attached,omitempty"`
+	PossibleDuplicate  bool      `json:"possible_duplicate,omitempty"`
+	DuplicateHintID    string    `json:"duplicate_hint_id,omitempty"`
+	Outcome            string    `json:"outcome"` // "reported_ok" | "reported_failed" | "started" | "unknown" | "denied" | "pending_approval"
 	Phase              string    `json:"phase"`   // "pre" | "post" | "failure"
 	Summary            string    `json:"summary"`
 	ObservedAt         time.Time `json:"observed_at"`

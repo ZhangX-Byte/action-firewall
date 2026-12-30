@@ -48,6 +48,24 @@ commands, or credentials), stay strictly on your machine, and are marked as
 client-reported / outcome unverified. See [Local activity records and reminders](docs/local-hooks.md)
 for Codex and Claude Code setup, privacy boundaries, pause/delete, and uninstall.
 
+### Connect an existing MCP Server (v1.8.0)
+
+If you already have a working `stdio` or trusted `Streamable HTTP` MCP Server,
+discover it statically, preview tool contracts, attach selected tools for
+observation, reminders, local deny, or gateway-controlled approval, and detach
+cleanly at any time:
+
+```sh
+action-firewall mcp discover codex
+action-firewall mcp plan codex --server ledger --tool ledger_write=notify
+action-firewall mcp connect codex --server ledger --tool ledger_write=notify --apply
+action-firewall mcp detach codex --server ledger --apply
+```
+
+See [Connect a coding tool to Action Firewall](docs/mcp.md) and the
+self-contained four-mode walkthrough in
+[examples/mcp-controlled-demo](examples/mcp-controlled-demo/README.md).
+
 ### Set up Action Firewall with your AI assistant
 
 With a v1.6.0 build, run `action-firewall init` and choose your AI client.

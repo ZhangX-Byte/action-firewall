@@ -120,6 +120,78 @@ your client's secret store or environment variable support. See the
 [per-client HTTP examples](https://insight-into.life/#connect).
 Choose one transport per server name.
 
+## Connect an existing MCP Server (v1.8.0)
+
+If you already run an MCP Server (local `stdio` or a trusted preconfigured
+`Streamable HTTP` endpoint), you can attach specific tools through Action
+Firewall without replacing your coding client:
+
+1. **Discover statically (zero process spawns, zero secrets printed)**:
+   ```sh
+   action-firewall mcp discover cursor
+   ```
+   Supported clients: `codex`, `claude-code`, `cursor`, `antigravity`,
+   `workbuddy`, `opencode`.
+2. **Explicitly probe advertised tools and pin contracts**:
+   ```sh
+   action-firewall mcp discover cursor --probe ledger
+   ```
+3. **Static preview (zero spawns) and optional active probe**:
+   ```sh
+   # Static preview (never launches processes or contacts the server):
+   action-firewall mcp plan cursor --server ledger --tool ledger_write=notify
+
+   # Explicit active probe to inspect tools and pin contract_sha256:
+   action-firewall mcp plan cursor --server ledger --tool ledger_write=notify --probe
+   ```
+   The static preview lists target details (with secrets redacted), requested
+   tools/modes, reminder behavior (`notify` enables a built-in
+   connection-scoped local in-app reminder for that tool — toggle it in that
+   connection's tool mode without creating editable global rules or enabling
+   desktop/external alerts), honest coverage
+   warnings, a redacted config snippet, and the exact undo command. Adding
+   `--probe` (or running `connect --apply`) explicitly connects to verify live
+   tools, pin canonical schema/capability SHA-256 digests, and report
+   unsupported capabilities (`resources`, `prompts`, `logging`, `completions`).
+   Servers with inline secret CLI arguments, embedded URL credentials/query
+   parameters, or literal inline HTTP headers are refused before any file write
+   so plaintext secrets are never copied (non-secret `${env:...}` header
+   references are preserved losslessly on attach and detach).
+4. **Attach after confirmation** (choose Path A or Path B; detach an existing managed entry before re-attaching it in another mode):
+   ```sh
+   # Path A — Personal observation / binding-scoped reminder / local deny:
+   action-firewall mcp connect cursor --server ledger --tool ledger_write=notify --apply
+
+   # Path B — Controlled execution through a running Action Firewall gateway
+   # (detach first if already attached above; bundle.yaml requires pinned mcp_tool_contract_sha256):
+   action-firewall mcp connect cursor --server ledger \
+     --tool ledger_write=controlled \
+     --gateway-url https://af.example.com/mcp \
+     --apply
+   ```
+5. **Diagnose, disable, or cleanly undo**:
+   ```sh
+   action-firewall mcp status
+   action-firewall mcp detach cursor --server ledger --apply
+   ```
+   When using a custom `--data-dir`, preview output, console hints, and API
+   responses include the exact `--data-dir` flag for copy-pasteable rollback.
+   Disabling a binding in the local console pauses proxy forwarding immediately
+   (blocking active sessions and passthrough tools) and retains recovery
+   metadata even if the client config file is temporarily unreadable, so
+   `mcp detach --apply` always restores the original client config cleanly.
+
+### Transport & capability compatibility
+
+| Upstream MCP Server | Personal observe / remind / local deny (`mcp proxy`) | Controlled gateway + worker execution (`protocol: mcp/v1`) |
+| --- | --- | --- |
+| Local `stdio` MCP Server | Supported (sanitized env, no shell concat, contract drift lock) | Not executed by remote enterprise workers (expose as trusted Streamable HTTP MCP Server for controlled execution) |
+| Trusted `Streamable HTTP` MCP Server | Supported (HTTPS required for non-loopback, no redirects, isolated downstream token) | Supported (gateway + MySQL + worker + `MaxRetries: -1` + optional read-only `mcp_query_tool` for `UNKNOWN` reconciliation) |
+
+See [examples/mcp-controlled-demo/README.md](../examples/mcp-controlled-demo/README.md)
+for a self-contained zero-account walkthrough demonstrating record-only,
+notify-and-continue, pause-for-approval, and direct-deny on the same write tool.
+
 ## Integration test
 
 ```sh

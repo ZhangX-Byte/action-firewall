@@ -145,6 +145,16 @@ changes with `action-firewall hooks plan`, installs only after confirmation
 with `action-firewall hooks install --confirm DIGEST`, and verifies reception
 with `action-firewall hooks status` alongside `action-firewall local`.
 
+## Connect existing MCP servers (v1.8.0)
+
+To discover, preview, attach, diagnose, or undo an existing `stdio` or
+`Streamable HTTP` MCP Server across all six supported clients, use the
+[MCP connect reference](../.agents/skills/action-firewall/references/mcp-connect.md)
+and [Connect a coding tool to Action Firewall](mcp.md). Static discovery never
+spawns unknown commands or displays secrets, and controlled execution routes
+through a real Action Firewall gateway (`protocol: mcp/v1`) rather than faking
+approvals locally.
+
 ## Connect to an existing gateway
 
 Use [MCP](mcp.md) for business requests. The skill uses the console API for

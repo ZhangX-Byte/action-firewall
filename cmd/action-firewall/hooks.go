@@ -296,7 +296,7 @@ func runHooksIngest(args []string, stdin io.Reader) error {
 		}
 	}
 
-	// Enforce a strict 2-second processing budget so observation hooks never stall the client.
+	// Enforce a bounded processing budget so observation hooks never stall the client.
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -305,29 +305,8 @@ func runHooksIngest(args []string, stdin io.Reader) error {
 			_ = local.RecordSpoolDrop(*dataDir, "stdin_read_error", err.Error())
 			return
 		}
-		scope, err := local.LoadScope(*dataDir)
+		out, err := local.ProcessHookIngest(*dataDir, *source, *projectDir, raw, truncated, time.Now().UTC())
 		if err != nil {
-			if errors.Is(err, local.ErrPendingTransaction) {
-				_ = local.RecordSpoolDrop(*dataDir, "pending_transaction", err.Error())
-			} else if errors.Is(err, local.ErrScopeLockTimeout) {
-				_ = local.RecordSpoolDrop(*dataDir, "scope_lock_timeout", err.Error())
-			} else {
-				_ = local.RecordSpoolDrop(*dataDir, "scope_read_error", err.Error())
-			}
-			return
-		}
-		res, err := local.SanitizeHookPayload(*source, *projectDir, raw, truncated, scope, time.Now().UTC())
-		if err != nil {
-			_ = local.RecordSpoolDrop(*dataDir, "invalid_payload", err.Error())
-			return
-		}
-		if res.Ignored {
-			if res.IgnoreCause == "truncated_unverified_project" || res.IgnoreCause == "truncated_unverified_tool" {
-				_ = local.RecordSpoolDrop(*dataDir, res.IgnoreCause, "oversized hook payload missing verifiable top-level metadata")
-			}
-			return
-		}
-		if _, err := local.DeliverEvent(*dataDir, res.Event); err != nil {
 			switch {
 			case errors.Is(err, local.ErrSpoolFull):
 				_ = local.RecordSpoolDrop(*dataDir, "spool_full", "local spool reached file or byte quota")
@@ -335,16 +314,27 @@ func runHooksIngest(args []string, stdin io.Reader) error {
 				_ = local.RecordSpoolDrop(*dataDir, "pending_transaction", err.Error())
 			case errors.Is(err, local.ErrScopeLockTimeout):
 				_ = local.RecordSpoolDrop(*dataDir, "scope_lock_timeout", err.Error())
+			case errors.Is(err, local.ErrScopeRead):
+				_ = local.RecordSpoolDrop(*dataDir, "scope_read_error", err.Error())
+			case errors.Is(err, local.ErrInvalidInput):
+				_ = local.RecordSpoolDrop(*dataDir, "invalid_payload", err.Error())
 			default:
 				_ = local.RecordSpoolDrop(*dataDir, "deliver_error", err.Error())
 			}
+			return
+		}
+		if out.Ignored {
+			if out.IgnoreCause == "truncated_unverified_project" || out.IgnoreCause == "truncated_unverified_tool" {
+				_ = local.RecordSpoolDrop(*dataDir, out.IgnoreCause, "oversized hook payload missing verifiable top-level metadata")
+			}
+			return
 		}
 	}()
 
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
-		_ = local.RecordSpoolDrop(*dataDir, "ingest_timeout", "hook stdin exceeded 2s budget")
+	case <-time.After(5 * time.Second):
+		_ = local.RecordSpoolDrop(*dataDir, "ingest_timeout", "hook stdin exceeded 5s budget")
 	}
 	return nil
 }

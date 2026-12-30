@@ -12,8 +12,10 @@ import (
 )
 
 const (
-	DefaultHookLockTimeout = 10 * time.Second
-	DefaultReadLockTimeout = 1200 * time.Millisecond
+	DefaultHookLockTimeout           = 10 * time.Second
+	DefaultReadLockTimeout           = 1200 * time.Millisecond
+	DefaultHookIngestReadLockTimeout = 3500 * time.Millisecond
+	DefaultSpoolLockTimeout          = 4 * time.Second
 )
 
 func acquireFileLockBounded(f *os.File, exclusive bool, timeout time.Duration) error {

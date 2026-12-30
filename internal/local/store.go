@@ -34,6 +34,7 @@ type persistedState struct {
 	ProjectRevokeVersion    map[string]uint64             `json:"project_revoke_version,omitempty"`
 	Projects                []Project                     `json:"projects"`
 	InstalledHooks          []ManagedHookBinding          `json:"installed_hooks,omitempty"`
+	MCPBindings             []MCPBinding                  `json:"mcp_bindings,omitempty"`
 	Rules                   []ReminderRule                `json:"rules"`
 	Alerts                  []LocalAlert                  `json:"alerts"`
 	Stats                   IngestStats                   `json:"ingest_stats"`
@@ -276,6 +277,7 @@ func emptyState() persistedState {
 		ProjectRevokeVersion: map[string]uint64{},
 		Projects:             []Project{},
 		InstalledHooks:       []ManagedHookBinding{},
+		MCPBindings:          []MCPBinding{},
 		Rules:                []ReminderRule{},
 		Alerts:               []LocalAlert{},
 		Stats: IngestStats{
@@ -300,6 +302,7 @@ type ReadOnlySnapshot struct {
 	Settings             Settings
 	Projects             []Project
 	InstalledHooks       []ManagedHookBinding
+	MCPBindings          []MCPBinding
 	IngestStats          IngestStats
 	SpoolPending         int
 }
@@ -347,6 +350,7 @@ func readStateSnapshot(dir string, checkWALs bool, lockHook bool, lockStore bool
 		ProjectRevokeVersion: map[string]uint64{},
 		Projects:             []Project{},
 		InstalledHooks:       []ManagedHookBinding{},
+		MCPBindings:          []MCPBinding{},
 		IngestStats: IngestStats{
 			ByReason:       map[string]int64{},
 			ClientEvents:   map[string]ClientEventStat{},
@@ -421,6 +425,7 @@ func readStateSnapshot(dir string, checkWALs bool, lockHook bool, lockStore bool
 	snap.Settings = st.Settings
 	snap.Projects = slices.Clone(st.Projects)
 	snap.InstalledHooks = slices.Clone(st.InstalledHooks)
+	snap.MCPBindings = cloneMCPBindings(st.MCPBindings)
 	snap.IngestStats = st.Stats
 	if entries, err := os.ReadDir(filepath.Join(abs, spoolDirName)); err == nil {
 		for _, e := range entries {
@@ -497,6 +502,9 @@ func normalizeLoadedState(st *persistedState) {
 	}
 	if st.InstalledHooks == nil {
 		st.InstalledHooks = []ManagedHookBinding{}
+	}
+	if st.MCPBindings == nil {
+		st.MCPBindings = []MCPBinding{}
 	}
 	for i := range st.Projects {
 		if st.Projects[i].Clients == nil {
@@ -1273,6 +1281,16 @@ func readScopeWithWALCheckLocked(absDir string) (ScopeProjection, error) {
 			return ScopeProjection{SchemaVersion: SchemaVersion, Paused: true}, ErrPendingTransaction
 		}
 	}
+	return readScopeSnapshotUnlocked(absDir)
+}
+
+// readScopeSnapshotUnlocked reads the atomically-replaced scope.json projection
+// without acquiring store locks. Because saveStateLocked writes scope.json via
+// writeAtomicFile (temp + fsync + rename), readers always observe a complete
+// JSON document. Callers MUST ONLY use this snapshot for pre-filtering before
+// authoritative re-verification (either inside `action-firewall local` under
+// exclusive store.lock or on the locked spool fallback path).
+func readScopeSnapshotUnlocked(absDir string) (ScopeProjection, error) {
 	path := filepath.Join(absDir, scopeFileName)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -1319,6 +1337,113 @@ func checkEventAuthorizedByScope(sc ScopeProjection, ev ActivityEvent) string {
 	return ""
 }
 
+// HookIngestOutcome describes the result of a single-pass hook ingestion.
+type HookIngestOutcome struct {
+	Mode        string        // "ipc" | "spool" | "suppressed" | ""
+	Event       ActivityEvent // populated when Mode is "ipc" or "spool"
+	Ignored     bool
+	IgnoreCause string
+}
+
+// ProcessHookIngest executes the full short-lived hook ingest pipeline without
+// redundant cross-process lock acquisitions:
+//
+//   - Live Unix IPC path (when ingest.sock is present):
+//     1. Reads the atomically-replaced scope.json snapshot lock-free for fast
+//     in-memory pre-filtering and sanitization (zero store-lock contention).
+//     2. Delivers the sanitized event over the write-only Unix socket, where
+//     `action-firewall local` authoritatively re-checks pending journals,
+//     pause state, project/client/tool scope, tombstones, and retention
+//     under exclusive store.lock in a group-commit batch.
+//     3. If IPC fails (other than ErrPendingTransaction, which never falls
+//     back), falls back to deliverToSpoolWithRecheck under a single shared
+//     lock (.hook.lock -> .lock) that re-reads scope.json + WALs before
+//     atomically enqueueing to spool.
+//
+//   - Offline spool path (when `action-firewall local` is stopped or on Windows):
+//     1. Acquires shared read locks (.hook.lock -> .lock) ONCE.
+//     2. Verifies no abandoned WAL journals exist, reads scope.json, and
+//     sanitizes + checks authorization in memory.
+//     3. While still holding the same shared read locks (blocking concurrent
+//     exclusive pause/remove/scope-narrowing commits from interleaving
+//     between check and enqueue), atomically enqueues into spool/.
+func ProcessHookIngest(dir, source, fallbackProjectDir string, raw []byte, truncated bool, now time.Time) (HookIngestOutcome, error) {
+	if strings.TrimSpace(dir) == "" {
+		var err error
+		dir, err = DefaultDataDir()
+		if err != nil {
+			return HookIngestOutcome{}, err
+		}
+	}
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return HookIngestOutcome{}, err
+	}
+	if err := SafeDir(abs); err != nil {
+		return HookIngestOutcome{}, err
+	}
+	if _, err := os.Lstat(abs); errors.Is(err, os.ErrNotExist) {
+		res, sErr := SanitizeHookPayload(source, fallbackProjectDir, raw, truncated, ScopeProjection{SchemaVersion: SchemaVersion}, now)
+		if sErr != nil {
+			return HookIngestOutcome{}, fmt.Errorf("%w: %v", ErrInvalidInput, sErr)
+		}
+		return HookIngestOutcome{Ignored: res.Ignored, IgnoreCause: res.IgnoreCause}, nil
+	} else if err != nil {
+		return HookIngestOutcome{}, fmt.Errorf("%w: %v", ErrScopeRead, err)
+	}
+
+	// Fast path: live write-only Unix IPC endpoint present.
+	if hasLiveIngestIPC(abs) {
+		scope, err := readScopeSnapshotUnlocked(abs)
+		if err != nil {
+			return HookIngestOutcome{}, fmt.Errorf("%w: %v", ErrScopeRead, err)
+		}
+		res, err := SanitizeHookPayload(source, fallbackProjectDir, raw, truncated, scope, now)
+		if err != nil {
+			return HookIngestOutcome{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+		}
+		if res.Ignored {
+			return HookIngestOutcome{Ignored: true, IgnoreCause: res.IgnoreCause}, nil
+		}
+		if err := SendToIngestIPC(abs, res.Event); err == nil {
+			return HookIngestOutcome{Mode: "ipc", Event: res.Event}, nil
+		} else if errors.Is(err, ErrPendingTransaction) {
+			return HookIngestOutcome{}, ErrPendingTransaction
+		}
+		mode, err := deliverToSpoolWithRecheck(abs, res.Event, DefaultHookIngestReadLockTimeout)
+		if err != nil {
+			return HookIngestOutcome{}, err
+		}
+		return HookIngestOutcome{Mode: mode, Event: res.Event}, nil
+	}
+
+	// Offline spool path: single shared-lock acquisition across scope check + spool enqueue.
+	release, err := acquireReadLocks(abs, DefaultHookIngestReadLockTimeout)
+	if err != nil {
+		return HookIngestOutcome{}, err
+	}
+	defer release()
+
+	scope, err := readScopeWithWALCheckLocked(abs)
+	if err != nil {
+		if errors.Is(err, ErrPendingTransaction) {
+			return HookIngestOutcome{}, ErrPendingTransaction
+		}
+		return HookIngestOutcome{}, fmt.Errorf("%w: %v", ErrScopeRead, err)
+	}
+	res, err := SanitizeHookPayload(source, fallbackProjectDir, raw, truncated, scope, now)
+	if err != nil {
+		return HookIngestOutcome{}, fmt.Errorf("%w: %v", ErrInvalidInput, err)
+	}
+	if res.Ignored {
+		return HookIngestOutcome{Ignored: true, IgnoreCause: res.IgnoreCause}, nil
+	}
+	if err := EnqueueSpool(abs, res.Event); err != nil {
+		return HookIngestOutcome{}, err
+	}
+	return HookIngestOutcome{Mode: "spool", Event: res.Event}, nil
+}
+
 // DeliverEvent tries the write-only local IPC endpoint first (without holding
 // any store lock during socket I/O) and falls back to the bounded offline
 // spool directory only after re-verifying the latest effective pause state,
@@ -1345,7 +1470,10 @@ func DeliverEvent(dir string, ev ActivityEvent) (string, error) {
 	} else if errors.Is(err, ErrPendingTransaction) {
 		return "", ErrPendingTransaction
 	}
+	return deliverToSpoolWithRecheck(abs, ev, DefaultReadLockTimeout)
+}
 
+func deliverToSpoolWithRecheck(abs string, ev ActivityEvent, lockTimeout time.Duration) (string, error) {
 	// Re-verify effective authorization under shared read locks (.hook.lock -> .lock)
 	// and hold those shared locks across EnqueueSpool so no concurrent pause,
 	// remove, or scope narrowing can complete between check and spool write.
@@ -1354,7 +1482,7 @@ func DeliverEvent(dir string, ev ActivityEvent) (string, error) {
 	} else if err != nil {
 		return "", err
 	}
-	release, err := acquireReadLocks(abs, DefaultReadLockTimeout)
+	release, err := acquireReadLocks(abs, lockTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -1376,11 +1504,17 @@ func DeliverEvent(dir string, ev ActivityEvent) (string, error) {
 // EnqueueSpool writes a sanitized event atomically into the bounded spool
 // directory so hook invocations succeed even when `action-firewall local` is stopped.
 //
-// A dedicated cross-process exclusive lock (.spool.lock, strictly below
-// .hook.lock -> .lock in the global lock hierarchy) makes the MaxSpoolFiles and
-// MaxSpoolBytes quota check and file creation atomic across concurrent producers
-// without any shared-lock upgrade. Callers (such as `hooks ingest`) own
-// drop-counter recording for ErrSpoolFull so each rejection is counted once.
+// Performance & atomicity invariant:
+//   - Marshal, temp-file creation (`.af-tmp-*`, invisible to quota scans and
+//     DrainSpool), chmod 0600, write, and file fsync run IN PARALLEL outside
+//     `.spool.lock`.
+//   - Exclusive `.spool.lock` (strictly below `.hook.lock -> .lock` in the
+//     global lock hierarchy) is held ONLY for the fast quota count check
+//     (MaxSpoolFiles and MaxSpoolBytes) and the atomic `os.Rename` to `.json`.
+//   - Best-effort parent directory sync runs after releasing `.spool.lock`.
+//
+// Callers (such as `hooks ingest`) own drop-counter recording for ErrSpoolFull
+// so each rejection is counted once.
 func EnqueueSpool(dir string, ev ActivityEvent) error {
 	if strings.TrimSpace(dir) == "" {
 		var err error
@@ -1411,6 +1545,35 @@ func EnqueueSpool(dir string, ev ActivityEvent) error {
 		return err
 	}
 
+	// Stage and fsync the payload into an invisible temp file OUTSIDE .spool.lock
+	// so high-concurrency bursts do not serialize disk flushes under the lock.
+	tmp, err := os.CreateTemp(spoolDir, ".af-tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+
 	spoolLockPath := filepath.Join(abs, spoolLockFileName)
 	if info, statErr := os.Lstat(spoolLockPath); statErr == nil && !info.Mode().IsRegular() {
 		return fmt.Errorf("refusing non-regular spool lock file at %s", spoolLockPath)
@@ -1422,10 +1585,17 @@ func EnqueueSpool(dir string, ev ActivityEvent) error {
 		return err
 	}
 	defer lf.Close()
-	if err := acquireFileLockBounded(lf, true, DefaultReadLockTimeout); err != nil {
+	if err := acquireFileLockBounded(lf, true, DefaultSpoolLockTimeout); err != nil {
 		return fmt.Errorf("acquire local spool lock: %w", err)
 	}
-	defer func() { _ = unlockFile(lf) }()
+	locked := true
+	unlockSpool := func() {
+		if locked {
+			_ = unlockFile(lf)
+			locked = false
+		}
+	}
+	defer unlockSpool()
 
 	entries, err := os.ReadDir(spoolDir)
 	if err != nil {
@@ -1446,7 +1616,19 @@ func EnqueueSpool(dir string, ev ActivityEvent) error {
 		return ErrSpoolFull
 	}
 	name := fmt.Sprintf("%020d-%s.json", time.Now().UTC().UnixNano(), randomID("sp"))
-	return writeAtomicFile(filepath.Join(spoolDir, name), data)
+	if err := os.Rename(tmpName, filepath.Join(spoolDir, name)); err != nil {
+		return err
+	}
+	cleanup = false
+	unlockSpool()
+
+	// Best-effort directory sync runs outside .spool.lock so concurrent writers
+	// never block on each other's metadata fsync.
+	if d, err := os.Open(spoolDir); err == nil {
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 // RecordSpoolDrop records drop/error visibility in a lightweight sidecar file
@@ -2268,16 +2450,17 @@ func (s *Store) UpdateSettings(patch func(*Settings)) (Settings, error) {
 
 // StatusSnapshot returns the current store summary, settings, projects, and disk usage.
 type StatusSnapshot struct {
-	DataDir      string      `json:"data_dir"`
-	Settings     Settings    `json:"settings"`
-	Projects     []Project   `json:"projects"`
-	EventCount   int         `json:"event_count"`
-	RuleCount    int         `json:"rule_count"`
-	AlertCount   int         `json:"alert_count"`
-	UnreadAlerts int         `json:"unread_alerts"`
-	StorageBytes int64       `json:"storage_bytes"`
-	SpoolPending int         `json:"spool_pending"`
-	IngestStats  IngestStats `json:"ingest_stats"`
+	DataDir      string       `json:"data_dir"`
+	Settings     Settings     `json:"settings"`
+	Projects     []Project    `json:"projects"`
+	MCPBindings  []MCPBinding `json:"mcp_bindings"`
+	EventCount   int          `json:"event_count"`
+	RuleCount    int          `json:"rule_count"`
+	AlertCount   int          `json:"alert_count"`
+	UnreadAlerts int          `json:"unread_alerts"`
+	StorageBytes int64        `json:"storage_bytes"`
+	SpoolPending int          `json:"spool_pending"`
+	IngestStats  IngestStats  `json:"ingest_stats"`
 }
 
 func (s *Store) Status() (StatusSnapshot, error) {
@@ -2320,6 +2503,7 @@ func (s *Store) Status() (StatusSnapshot, error) {
 			DataDir:      s.dir,
 			Settings:     st.Settings,
 			Projects:     slices.Clone(st.Projects),
+			MCPBindings:  cloneMCPBindings(st.MCPBindings),
 			EventCount:   len(events),
 			RuleCount:    len(st.Rules),
 			AlertCount:   len(st.Alerts),

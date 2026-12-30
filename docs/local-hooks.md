@@ -103,3 +103,11 @@ To delete all stored local records and settings completely, stop `action-firewal
 - `action-firewall local` binds loopback addresses only, rejects non-loopback `Host`, cross-origin `Origin`, and cross-site `Sec-Fetch-Site` requests, requires `HttpOnly; SameSite=Strict` session cookies and CSRF tokens for all mutations, and returns `404` on `/api/v1/demo/*` and `/api/v1/*`.
 - On Unix, hooks deliver to a `0600` write-only Unix socket (`ingest.sock`) that exposes no read, rule, or delete endpoints (with automatic fallback to the private `spool/` directory when stopped, sandboxed, or on Windows).
 - **Same-OS-user trust boundary**: Personal mode runs under your OS user account. Another local process running as the same OS user could access files in `~/.action-firewall/local` or modify project hook files. Treat personal mode as local observability and reminders, not an enterprise enforcement boundary.
+
+## Verification scope
+
+Automated repository tests for local hooks are categorized into three distinct levels and should not be conflated:
+
+1. **Source & configuration generation tests**: Verify `hooks plan` / `install` / `status` / `remove`, config preservation, conflict detection, and recovery against isolated temporary configuration files.
+2. **Synthetic JSON Hook stdin & local binary integration tests**: Feed synthetic Hook JSON payloads to `action-firewall hooks ingest` (both in-process and via real compiled `action-firewall` subprocesses under high concurrency) to verify sanitization, scope enforcement, offline spool / Unix IPC durability, and zero-drop burst handling.
+3. **Real client verification**: Requires launching an actual Codex or Claude Code binary with live project hook configuration, triggering a real tool call inside that session, and confirming the resulting event appears in `action-firewall local` / `hooks status`. Automated CI / repository tests do not claim real-client execution without dedicated live client evidence.

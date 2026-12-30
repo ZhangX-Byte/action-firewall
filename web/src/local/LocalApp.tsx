@@ -300,11 +300,49 @@ function outcomeStyle(outcome: string): string {
     case 'reported_ok':
       return 'border-emerald-200 bg-emerald-50 text-emerald-800';
     case 'reported_failed':
+    case 'denied':
       return 'border-rose-200 bg-rose-50 text-rose-800';
     case 'started':
+    case 'pending_approval':
       return 'border-amber-200 bg-amber-50 text-amber-900';
     default:
       return 'border-border bg-[#fafafa] text-slate-600';
+  }
+}
+
+function evidenceLabel(L: LocalTexts, tier: string): string {
+  switch (tier) {
+    case 'mcp_proxy':
+      return L.provenanceMcpProxy;
+    case 'gateway_decision':
+      return L.provenanceGatewayDecision;
+    case 'downstream_verified':
+      return L.provenanceDownstreamVerified;
+    default:
+      return L.provenanceClient;
+  }
+}
+
+function coverageWarningText(L: LocalTexts, code: string, fallback: string): string {
+  return (L.mcpCoverageMessages as Record<string, string>)[code] || fallback;
+}
+
+function clientDisplayName(source: string): string {
+  switch (source) {
+    case 'claude-code':
+      return 'Claude Code';
+    case 'codex':
+      return 'Codex';
+    case 'cursor':
+      return 'Cursor';
+    case 'antigravity':
+      return 'Antigravity';
+    case 'workbuddy':
+      return 'WorkBuddy';
+    case 'opencode':
+      return 'OpenCode';
+    default:
+      return source;
   }
 }
 
@@ -626,6 +664,10 @@ function RecordsPage({
               <option value="">{L.filterSourceAll}</option>
               <option value="claude-code">Claude Code</option>
               <option value="codex">Codex</option>
+              <option value="cursor">Cursor</option>
+              <option value="antigravity">Antigravity</option>
+              <option value="workbuddy">WorkBuddy</option>
+              <option value="opencode">OpenCode</option>
             </select>
             <select
               aria-label={L.filterActionAll}
@@ -648,7 +690,7 @@ function RecordsPage({
                 className="input !mt-0 flex-1 text-xs"
               >
                 <option value="">{L.filterOutcomeAll}</option>
-                {(['reported_ok', 'reported_failed', 'started', 'unknown'] as const).map((k) => (
+                {(['reported_ok', 'reported_failed', 'denied', 'pending_approval', 'started', 'unknown'] as const).map((k) => (
                   <option key={k} value={k}>
                     {outcomeLabel(L, k)}
                   </option>
@@ -723,7 +765,7 @@ function RecordsPage({
                       </p>
                       <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                         <span>
-                          {ev.source === 'claude-code' ? 'Claude Code' : 'Codex'} · {ev.project_name}
+                          {clientDisplayName(ev.source)} · {ev.project_name}
                         </span>
                         <time dateTime={ev.observed_at}>{formatTime(ev.observed_at)}</time>
                       </div>
@@ -741,11 +783,18 @@ function RecordsPage({
                     <div className="space-y-2">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         <span className="rounded border border-border bg-[#fafafa] px-2 py-0.5 font-medium text-slate-700">
-                          {L.provenanceClient}
+                          {evidenceLabel(L, selected.evidence_tier)}
                         </span>
-                        <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-medium text-amber-900">
-                          {L.provenanceUnverified}
-                        </span>
+                        {selected.evidence_tier !== 'downstream_verified' && (
+                          <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-medium text-amber-900">
+                            {L.provenanceUnverified}
+                          </span>
+                        )}
+                        {selected.possible_duplicate && (
+                          <span className="rounded border border-amber-200 bg-amber-50 px-2 py-0.5 font-medium text-amber-900">
+                            {L.badgePossibleDuplicate}
+                          </span>
+                        )}
                         {selected.truncated && (
                           <span className="rounded border border-border bg-[#fafafa] px-2 py-0.5 text-slate-600">
                             {L.badgeTruncated}
@@ -763,9 +812,7 @@ function RecordsPage({
                     <dl className="divide-y divide-border text-sm">
                       <div className="flex justify-between gap-3 py-2">
                         <dt className="text-slate-500">{L.detailReportedBy}</dt>
-                        <dd className="font-medium text-slate-900">
-                          {selected.source === 'claude-code' ? 'Claude Code' : 'Codex'}
-                        </dd>
+                        <dd className="font-medium text-slate-900">{clientDisplayName(selected.source)}</dd>
                       </div>
                       <div className="flex justify-between gap-3 py-2">
                         <dt className="text-slate-500">{L.detailTool}</dt>
@@ -1381,11 +1428,13 @@ function AlertsPage({
                       {outcomeLabel(L, al.outcome)}
                     </span>
                     <span className="rounded border border-border bg-white px-1.5 py-0.5 text-[11px] text-slate-600">
-                      {L.provenanceClient}
+                      {evidenceLabel(L, al.evidence_tier)}
                     </span>
-                    <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-900">
-                      {L.provenanceUnverified}
-                    </span>
+                    {al.evidence_tier !== 'downstream_verified' && (
+                      <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-900">
+                        {L.provenanceUnverified}
+                      </span>
+                    )}
                     <span
                       className="rounded border border-border bg-white px-1.5 py-0.5 text-[11px] text-slate-700"
                       title={al.desktop_error || undefined}
@@ -1495,6 +1544,217 @@ function SettingsPage({
       <section className="space-y-2.5">
         <h2 className="text-sm font-semibold text-slate-900">{L.clientStatusHeading}</h2>
         <HookStatusStrip statuses={status?.hook_statuses} L={L} />
+      </section>
+
+      <section className="card overflow-hidden">
+        <div className="card-head">
+          <h2 className="card-title">{L.mcpHeading}</h2>
+          <span className="font-mono text-xs text-slate-500">{status?.mcp_bindings?.length || 0}</span>
+        </div>
+        {!status?.mcp_bindings?.length ? (
+          <p className="p-6 text-center text-sm text-slate-500">{L.mcpEmpty}</p>
+        ) : (
+          <ul className="divide-y divide-border">
+            {status.mcp_bindings.map((ms) => {
+              const b = ms.binding;
+              const hasGateway = Boolean(b.gateway_url || b.gateway_demo);
+              const isDemoGateway = Boolean(ms.gateway_demo || b.gateway_demo);
+              const gwStatus =
+                ms.gateway_status ||
+                (b.paused ? 'paused' : !hasGateway ? 'personal_local' : 'gateway_pending');
+              const gwBadgeClass =
+                gwStatus === 'gateway_pending' || gwStatus === 'gateway_unconfirmed'
+                  ? 'border-amber-200 bg-amber-50 text-amber-900'
+                  : gwStatus === 'gateway_connected'
+                    ? 'border-slate-300 bg-slate-100 text-slate-800'
+                    : 'border-slate-200 bg-slate-50 text-slate-700';
+              const gwBadgeLabel =
+                gwStatus === 'paused'
+                  ? L.mcpProxyDisabled
+                  : gwStatus === 'personal_local'
+                    ? L.mcpPersonalOnly
+                    : gwStatus === 'gateway_connected'
+                      ? L.mcpGatewayConnected
+                      : gwStatus === 'gateway_unconfirmed'
+                        ? L.mcpGatewayUnconfirmed
+                        : L.mcpGatewayPending;
+              const gwNoteText =
+                ms.gateway_status_note &&
+                ms.gateway_status_note in L.mcpGatewayNotes
+                  ? L.mcpGatewayNotes[ms.gateway_status_note as keyof typeof L.mcpGatewayNotes]
+                  : '';
+              const driftedSet = new Set(ms.drifted_tools || []);
+              const detachCmd =
+                ms.detach_command ||
+                `action-firewall mcp detach ${b.client} --server ${b.server_name} --config "${b.config_path}" --apply`;
+              const hasNotifyTool = b.selected_tools.some((t) => t.mode === 'notify');
+              return (
+                <li key={b.id} className="space-y-3 px-4 py-3 text-sm">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <strong className="font-semibold text-slate-900">{b.server_name}</strong>
+                      <span className="rounded border border-border bg-[#fafafa] px-1.5 py-0.5 font-mono text-xs text-slate-700">
+                        {clientDisplayName(b.client)} · {b.transport}
+                      </span>
+                      <span
+                        data-gateway-status={gwStatus}
+                        className={`rounded border px-1.5 py-0.5 text-xs ${gwBadgeClass}`}
+                      >
+                        {gwBadgeLabel}
+                      </span>
+                      {isDemoGateway && (
+                        <span className="rounded border border-indigo-200 bg-indigo-50 px-1.5 py-0.5 text-xs font-medium text-indigo-800">
+                          {L.mcpGatewayDemoBadge}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {b.paused && (
+                        <button
+                          type="button"
+                          className="btn-quiet !min-h-[28px] !px-2.5 text-xs"
+                          onClick={async () => {
+                            try {
+                              await localApi.patchMCPBindingPaused(csrf, b.id, false);
+                              await onRefreshStatus();
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : String(err));
+                            }
+                          }}
+                        >
+                          {L.mcpEnableProxy}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn-quiet !min-h-[28px] !px-2.5 text-xs text-rose-700"
+                        onClick={async () => {
+                          try {
+                            const res = await localApi.deleteMCPBinding(csrf, b.id);
+                            if (res.disabled && res.detach_command) {
+                              setNotice(`${L.mcpDetachHint} ${res.detach_command}`);
+                            }
+                            await onRefreshStatus();
+                          } catch (err) {
+                            setError(err instanceof Error ? err.message : String(err));
+                          }
+                        }}
+                      >
+                        {ms.config_present && ms.entry_matches_hash ? L.mcpDisableProxy : L.mcpRemoveBinding}
+                      </button>
+                    </div>
+                  </div>
+
+                  {(ms.gateway_checked_at || gwNoteText) && hasGateway && (
+                    <p className="text-xs text-slate-600">
+                      {gwNoteText}
+                      {gwNoteText && ms.gateway_checked_at ? ' · ' : ''}
+                      {ms.gateway_checked_at
+                        ? L.mcpGatewayLastChecked.replace('{time}', formatTime(ms.gateway_checked_at))
+                        : ''}
+                    </p>
+                  )}
+
+                  {ms.issues && ms.issues.length > 0 && (
+                    <Note kind="warn">{ms.issues.join(' · ')}</Note>
+                  )}
+
+                  <div className="space-y-1.5">
+                    {b.selected_tools.map((tb) => {
+                      const needsReconfirm = Boolean(tb.requires_reconfirm || driftedSet.has(tb.name));
+                      return (
+                      <div key={tb.name} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-[#fafafa] px-3 py-2 text-xs">
+                        <div className="min-w-0">
+                          <span className="font-mono font-semibold text-slate-900">{tb.name}</span>
+                          <span className="ml-2 font-mono text-[11px] text-slate-500">
+                            {tb.contract_sha256.slice(0, 12)}
+                          </span>
+                          {needsReconfirm && (
+                            <span className="ml-2 rounded border border-rose-200 bg-rose-50 px-1.5 py-0.5 font-medium text-rose-800">
+                              {L.mcpDriftWarning}
+                            </span>
+                          )}
+                        </div>
+                        <select
+                          aria-label={`${b.server_name} ${tb.name} mode`}
+                          value={tb.mode}
+                          onChange={async (e) => {
+                            try {
+                              await localApi.patchMCPToolMode(csrf, b.id, tb.name, e.target.value);
+                              await onRefreshStatus();
+                            } catch (err) {
+                              setError(err instanceof Error ? err.message : String(err));
+                            }
+                          }}
+                          className="input !mt-0 !w-auto !py-1 text-xs"
+                        >
+                          <option value="observe">{L.mcpModes.observe}</option>
+                          <option value="notify">{L.mcpModes.notify}</option>
+                          <option value="deny">{L.mcpModes.deny}</option>
+                          <option value="controlled" disabled={!hasGateway}>
+                            {L.mcpModes.controlled}
+                          </option>
+                        </select>
+                      </div>
+                      );
+                    })}
+                  </div>
+
+                  {b.passthrough_tools && b.passthrough_tools.length > 0 && (
+                    <div className="space-y-1 text-xs text-slate-600">
+                      <strong className="block text-slate-700">{L.mcpPassthroughHeading}</strong>
+                      <div className="flex flex-wrap gap-1.5">
+                        {b.passthrough_tools.map((ptName) => {
+                          const pb = b.passthrough_bindings?.find((x) => x.name === ptName);
+                          const ptDrifted = Boolean(pb?.requires_reconfirm || driftedSet.has(ptName));
+                          return (
+                            <span
+                              key={ptName}
+                              className={`rounded border px-1.5 py-0.5 font-mono text-[11px] ${
+                                ptDrifted
+                                  ? 'border-rose-200 bg-rose-50 text-rose-800'
+                                  : 'border-border bg-[#fafafa] text-slate-700'
+                              }`}
+                            >
+                              {ptName}
+                              {ptDrifted ? ` · ${L.mcpDriftWarning}` : ''}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {hasNotifyTool && (
+                    <p className="text-xs text-slate-600">{L.mcpNotifyRuleHint}</p>
+                  )}
+
+                  {b.unsupported_features && b.unsupported_features.length > 0 && (
+                    <p className="text-xs text-slate-600">
+                      <strong>{L.mcpUnsupportedHeading}:</strong> {b.unsupported_features.join(', ')}
+                    </p>
+                  )}
+
+                  {b.coverage_warnings && b.coverage_warnings.length > 0 && (
+                    <div className="space-y-1 rounded border border-amber-200 bg-amber-50/70 p-2.5 text-xs text-amber-950">
+                      <strong className="block">{L.mcpCoverageHeading}</strong>
+                      <ul className="list-disc space-y-0.5 pl-4">
+                        {b.coverage_warnings.map((w, idx) => (
+                          <li key={idx}>{coverageWarningText(L, w.code, w.message)}</li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+
+                  <p className="text-xs text-slate-500">
+                    {L.mcpDetachHint}{' '}
+                    <code className="break-all font-mono text-[11px] text-slate-700">{detachCmd}</code>
+                  </p>
+                </li>
+              );
+            })}
+          </ul>
+        )}
       </section>
 
       <section className="card overflow-hidden">

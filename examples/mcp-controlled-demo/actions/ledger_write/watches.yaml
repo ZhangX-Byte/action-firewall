@@ -1,0 +1,10 @@
+apiVersion: actionfirewall/v1
+kind: WatchSet
+tool:
+  name: ledger_write
+  version: "1"
+watches:
+  - id: watch-medium-small-write
+    name: Allowed ledger write (>= 50)
+    severity: info
+    condition: 'action.arguments["amount"] >= 50 && action.arguments["amount"] < 100'

@@ -13,6 +13,10 @@ func (s *Store) StartIngestIPC() (func(context.Context) error, error) {
 	return func(context.Context) error { return nil }, nil
 }
 
+func hasLiveIngestIPC(string) bool {
+	return false
+}
+
 func SendToIngestIPC(string, ActivityEvent) error {
 	return os.ErrNotExist
 }

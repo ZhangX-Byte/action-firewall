@@ -31,8 +31,9 @@ const (
 	Kind        = "ActionBundle"
 
 	// ExecutorV1 is executor.HTTPExecutor, without a query endpoint. The other
-	// protocol is executor.ProtocolV2.
-	ExecutorV1 = "exec/v1"
+	// protocols are executor.ProtocolV2 and ExecutorMCP (Streamable HTTP MCP).
+	ExecutorV1  = "exec/v1"
+	ExecutorMCP = "mcp/v1"
 
 	DefaultFactMaxAge = 2 * time.Minute
 )
@@ -75,7 +76,7 @@ type Facts struct {
 
 // Executor describes a downstream.
 type Executor struct {
-	Protocol      string `yaml:"protocol"` // ExecutorV1 or executor.ProtocolV2
+	Protocol      string `yaml:"protocol"` // ExecutorV1, executor.ProtocolV2, or ExecutorMCP
 	Endpoint      string `yaml:"endpoint"`
 	QueryEndpoint string `yaml:"query_endpoint"` // set exactly with executor.ProtocolV2
 	// Timeout is 0 if the one of the process applies.
@@ -84,6 +85,12 @@ type Executor struct {
 	// SecretEnv is the environment variable with the secret that signs the credentials
 	// of this tool, see CredentialKeys. Without it that of the gateway does.
 	SecretEnv string `yaml:"-"`
+	// MCP downstream settings (only valid when Protocol == ExecutorMCP).
+	MCPTool               string `yaml:"mcp_tool"`
+	MCPQueryTool          string `yaml:"mcp_query_tool"`
+	MCPTokenEnv           string `yaml:"mcp_token_env"`
+	MCPToolContractSHA256 string `yaml:"mcp_tool_contract_sha256"`
+	MCPAllowLoopback      bool   `yaml:"mcp_allow_loopback"`
 }
 
 // Approval holds what a bundle adds to the approve rules of its policy.

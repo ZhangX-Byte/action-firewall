@@ -189,14 +189,21 @@ func registerBundles(svc *firewall.Service, bundles []bundle.Bundle, s bundleSet
 				return fmt.Errorf("%s: %w", b.Path, err)
 			}
 		}
-		if err := svc.RegisterBundle(b, provider, bundleExecutor(b.Executor), credentials); err != nil {
+		if err := svc.RegisterBundle(b, provider, bundleExecutor(b.Executor, s), credentials); err != nil {
 			return fmt.Errorf("%s: %w", b.Path, err)
 		}
 	}
 	return nil
 }
 
-func bundleExecutor(e bundle.Executor) executor.Executor {
+func bundleExecutor(e bundle.Executor, s bundleSettings) executor.Executor {
+	if e.Protocol == bundle.ExecutorMCP {
+		token := ""
+		if e.MCPTokenEnv != "" {
+			token = s.token(e.MCPTokenEnv)
+		}
+		return mcpBundleExecutor(e, token)
+	}
 	send := executor.HTTPExecutor{Endpoint: e.Endpoint}
 	if e.Protocol != executor.ProtocolV2 {
 		return send

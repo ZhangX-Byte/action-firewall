@@ -22,6 +22,7 @@ import (
 
 	"github.com/ZhangX-Byte/action-firewall/internal/local"
 	"github.com/ZhangX-Byte/action-firewall/internal/localhooks"
+	"github.com/ZhangX-Byte/action-firewall/internal/mcpconnect"
 )
 
 const (
@@ -52,6 +53,7 @@ type Server struct {
 	launchCode    string // single-use launch code for initial browser open
 	launchUsed    bool
 	pairingCode   string // terminal-printed pairing code for additional browser tabs/unlocks
+	startedAt     time.Time
 	sessions      map[string]sessionRecord
 	allowedHosts  map[string]bool
 	allowedOrigin map[string]bool
@@ -97,6 +99,7 @@ func New(opts Options) (*Server, error) {
 		opts:          opts,
 		launchCode:    launchCode,
 		pairingCode:   pairingCode,
+		startedAt:     time.Now().UTC(),
 		sessions:      map[string]sessionRecord{},
 		allowedHosts:  allowedHosts,
 		allowedOrigin: allowedOrigin,
@@ -163,6 +166,11 @@ func (s *Server) mount() {
 	s.mux.HandleFunc("PATCH /api/local/v1/settings", s.requireSession(true, s.handlePatchSettings))
 	s.mux.HandleFunc("PATCH /api/local/v1/projects/{id}", s.requireSession(true, s.handlePatchProject))
 	s.mux.HandleFunc("DELETE /api/local/v1/projects/{id}", s.requireSession(true, s.handleDeleteProject))
+
+	s.mux.HandleFunc("GET /api/local/v1/mcp/bindings", s.requireSession(false, s.handleListMCPBindings))
+	s.mux.HandleFunc("PATCH /api/local/v1/mcp/bindings/{id}", s.requireSession(true, s.handlePatchMCPBinding))
+	s.mux.HandleFunc("PATCH /api/local/v1/mcp/bindings/{id}/tools/{tool}", s.requireSession(true, s.handlePatchMCPToolMode))
+	s.mux.HandleFunc("DELETE /api/local/v1/mcp/bindings/{id}", s.requireSession(true, s.handleDeleteMCPBinding))
 
 	if s.opts.UI != nil {
 		s.mux.Handle("/", s.opts.UI)
@@ -369,12 +377,110 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, _ sessionR
 			BinaryPath: s.opts.BinaryPath,
 		})
 	}
+	// P1-6: Sanitize MCP bindings inside store snapshot before returning via HTTP API.
+	for i := range snap.MCPBindings {
+		snap.MCPBindings[i] = mcpconnect.SanitizeBindingForDisplay(snap.MCPBindings[i])
+	}
+	mcpStatuses, _ := mcpconnect.InspectBindingsWithOptions(s.opts.Store.Dir(), mcpconnect.InspectOptions{
+		BootTime: s.startedAt,
+	})
+	if mcpStatuses == nil {
+		mcpStatuses = []mcpconnect.BindingStatus{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mode":          "local",
 		"version":       s.opts.Version,
 		"store":         snap,
 		"hook_statuses": hookStatuses,
+		"mcp_bindings":  mcpStatuses,
 	})
+}
+
+func (s *Server) handleListMCPBindings(w http.ResponseWriter, _ *http.Request, _ sessionRecord) {
+	items, err := mcpconnect.InspectBindingsWithOptions(s.opts.Store.Dir(), mcpconnect.InspectOptions{
+		BootTime: s.startedAt,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if items == nil {
+		items = []mcpconnect.BindingStatus{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (s *Server) handlePatchMCPBinding(w http.ResponseWriter, r *http.Request, _ sessionRecord) {
+	bindingID := r.PathValue("id")
+	var body struct {
+		Paused *bool `json:"paused"`
+	}
+	if err := decodeJSON(r, &body); err != nil || body.Paused == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	updated, err := s.opts.Store.SetMCPBindingPaused(bindingID, *body.Paused)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mcpconnect.SanitizeBindingForDisplay(updated))
+}
+
+func (s *Server) handlePatchMCPToolMode(w http.ResponseWriter, r *http.Request, _ sessionRecord) {
+	bindingID := r.PathValue("id")
+	toolName := r.PathValue("tool")
+	var body struct {
+		Mode string `json:"mode"`
+	}
+	if err := decodeJSON(r, &body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_json"})
+		return
+	}
+	updated, err := s.opts.Store.UpdateMCPToolMode(bindingID, toolName, body.Mode)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, mcpconnect.SanitizeBindingForDisplay(updated))
+}
+
+func (s *Server) handleDeleteMCPBinding(w http.ResponseWriter, r *http.Request, _ sessionRecord) {
+	bindingID := r.PathValue("id")
+	binding, err := s.opts.Store.GetMCPBinding(bindingID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	// P1-5: If the client config still points to this Action Firewall proxy OR
+	// is temporarily unreadable/unparseable (ConfigRefUnknown), NEVER destroy
+	// the recovery record and NEVER silently restore direct bypass. Disable
+	// (pause) the binding immediately so all active sessions are blocked while
+	// keeping recovery metadata intact for reversible CLI detach!
+	refState := mcpconnect.InspectBindingConfigRef(binding)
+	if refState != mcpconnect.ConfigRefAbsent {
+		if _, err := s.opts.Store.SetMCPBindingPaused(bindingID, true); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		stateLabel := "present"
+		if refState == mcpconnect.ConfigRefUnknown {
+			stateLabel = "unknown"
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"ok":             true,
+			"disabled":       true,
+			"removed":        false,
+			"config_state":   stateLabel,
+			"detach_command": mcpconnect.FormatDetachCommand(binding.Client, binding.ServerName, binding.ConfigPath, s.opts.Store.Dir()),
+		})
+		return
+	}
+	if err := s.opts.Store.RemoveMCPBinding(bindingID); err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "disabled": false, "removed": true})
 }
 
 func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request, _ sessionRecord) {

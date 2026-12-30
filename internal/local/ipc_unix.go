@@ -14,8 +14,121 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 )
+
+const (
+	ipcMaxBatchSize   = 64
+	ipcBatchQueueSize = 256
+)
+
+type ipcIngestResp struct {
+	res IngestResult
+	err error
+}
+
+type ipcIngestReq struct {
+	ev   ActivityEvent
+	resp chan ipcIngestResp
+}
+
+type ipcBatcher struct {
+	store  *Store
+	mu     sync.RWMutex
+	closed bool
+	ch     chan ipcIngestReq
+	done   chan struct{}
+}
+
+func newIPCBatcher(s *Store) *ipcBatcher {
+	b := &ipcBatcher{
+		store: s,
+		ch:    make(chan ipcIngestReq, ipcBatchQueueSize),
+		done:  make(chan struct{}),
+	}
+	go b.run()
+	return b
+}
+
+func (b *ipcBatcher) submit(ctx context.Context, ev ActivityEvent) (IngestResult, error) {
+	req := ipcIngestReq{
+		ev:   ev,
+		resp: make(chan ipcIngestResp, 1),
+	}
+	b.mu.RLock()
+	if b.closed {
+		b.mu.RUnlock()
+		return IngestResult{}, errors.New("local ingest socket shutting down")
+	}
+	select {
+	case b.ch <- req:
+		b.mu.RUnlock()
+	case <-ctx.Done():
+		b.mu.RUnlock()
+		return IngestResult{}, ctx.Err()
+	}
+	select {
+	case r := <-req.resp:
+		return r.res, r.err
+	case <-ctx.Done():
+		return IngestResult{}, ctx.Err()
+	}
+}
+
+func (b *ipcBatcher) run() {
+	defer close(b.done)
+	batch := make([]ipcIngestReq, 0, ipcMaxBatchSize)
+	evs := make([]ActivityEvent, 0, ipcMaxBatchSize)
+	for first := range b.ch {
+		batch = append(batch[:0], first)
+		evs = append(evs[:0], first.ev)
+	drain:
+		for len(batch) < ipcMaxBatchSize {
+			select {
+			case req, ok := <-b.ch:
+				if !ok {
+					break drain
+				}
+				batch = append(batch, req)
+				evs = append(evs, req.ev)
+			default:
+				break drain
+			}
+		}
+		results, err := b.store.IngestBatch(evs)
+		for i, req := range batch {
+			if err != nil {
+				req.resp <- ipcIngestResp{err: err}
+				continue
+			}
+			var r IngestResult
+			if i < len(results) {
+				r = results[i]
+			}
+			req.resp <- ipcIngestResp{res: r}
+		}
+	}
+}
+
+func (b *ipcBatcher) closeAndWait() {
+	b.mu.Lock()
+	if !b.closed {
+		b.closed = true
+		close(b.ch)
+	}
+	b.mu.Unlock()
+	<-b.done
+}
+
+func hasLiveIngestIPC(absDir string) bool {
+	sockPath, err := resolveSocketPath(absDir)
+	if err != nil {
+		return false
+	}
+	info, err := os.Lstat(sockPath)
+	return err == nil && info.Mode()&os.ModeSocket != 0
+}
 
 func resolveSocketPath(dataDir string) (string, error) {
 	direct := filepath.Join(dataDir, socketFileName)
@@ -37,7 +150,9 @@ func resolveSocketPath(dataDir string) (string, error) {
 
 // StartIngestIPC exposes a write-only 0600 Unix domain socket inside the
 // private data directory. Write access to this socket never grants read,
-// settings, rule, or delete access.
+// settings, rule, or delete access. Concurrent POST /ingest calls coalesce
+// through an in-process group-commit batcher so high-concurrency hook bursts
+// share atomic WAL commits without adding delay to single events.
 func (s *Store) StartIngestIPC() (func(context.Context) error, error) {
 	sockPath, err := resolveSocketPath(s.dir)
 	if err != nil {
@@ -62,6 +177,7 @@ func (s *Store) StartIngestIPC() (func(context.Context) error, error) {
 		return nil, err
 	}
 
+	batcher := newIPCBatcher(s)
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST /ingest", func(w http.ResponseWriter, r *http.Request) {
 		r.Body = http.MaxBytesReader(w, r.Body, 512<<10)
@@ -70,11 +186,11 @@ func (s *Store) StartIngestIPC() (func(context.Context) error, error) {
 			http.Error(w, `{"error":"invalid_event"}`, http.StatusBadRequest)
 			return
 		}
-		if err := ValidateEventInput(&ev); err != nil {
+		if err := ValidateEventInput(&ev); err != nil || ev.ProjectID == "" || ev.DedupKey == "" {
 			http.Error(w, `{"error":"invalid_event"}`, http.StatusBadRequest)
 			return
 		}
-		res, err := s.Ingest(ev)
+		res, err := batcher.submit(r.Context(), ev)
 		if err != nil {
 			if errors.Is(err, ErrPendingTransaction) {
 				http.Error(w, `{"error":"pending_transaction"}`, http.StatusConflict)
@@ -95,9 +211,9 @@ func (s *Store) StartIngestIPC() (func(context.Context) error, error) {
 
 	srv := &http.Server{
 		Handler:           mux,
-		ReadHeaderTimeout: 2 * time.Second,
-		ReadTimeout:       5 * time.Second,
-		WriteTimeout:      5 * time.Second,
+		ReadHeaderTimeout: 3 * time.Second,
+		ReadTimeout:       8 * time.Second,
+		WriteTimeout:      8 * time.Second,
 	}
 	go func() {
 		_ = srv.Serve(ln)
@@ -105,6 +221,10 @@ func (s *Store) StartIngestIPC() (func(context.Context) error, error) {
 
 	stop := func(ctx context.Context) error {
 		err := srv.Shutdown(ctx)
+		if err != nil {
+			_ = srv.Close()
+		}
+		batcher.closeAndWait()
 		_ = os.Remove(sockPath)
 		return err
 	}
@@ -127,10 +247,11 @@ func SendToIngestIPC(dataDir string, ev ActivityEvent) error {
 		return err
 	}
 	client := &http.Client{
-		Timeout: 1200 * time.Millisecond,
+		Timeout: 4 * time.Second,
 		Transport: &http.Transport{
+			DisableKeepAlives: true,
 			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{Timeout: 500 * time.Millisecond}).DialContext(ctx, "unix", sockPath)
+				return (&net.Dialer{Timeout: 1 * time.Second}).DialContext(ctx, "unix", sockPath)
 			},
 		},
 	}

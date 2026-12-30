@@ -1,0 +1,17 @@
+tool:
+  name: ledger_write
+  version: "1"
+policies:
+  - id: deny-huge-write
+    condition: 'action.arguments["amount"] >= 10000'
+    decision: deny
+    reason_code: AMOUNT_EXCEEDS_LIMIT
+  - id: approve-medium-write
+    condition: 'action.arguments["amount"] >= 100'
+    decision: approve
+    reason_code: HUMAN_APPROVAL_REQUIRED
+    approval_route: finance
+  - id: allow-small-write
+    condition: 'action.arguments["amount"] < 100'
+    decision: allow
+    reason_code: SMALL_LEDGER_WRITE

@@ -34,8 +34,10 @@ const (
 )
 
 var (
-	variableName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
-	channelID    = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`) // as in package notify
+	variableName  = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,127}$`)
+	channelID     = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`) // as in package notify
+	mcpToolID     = regexp.MustCompile(`^[A-Za-z0-9_.:-]{1,128}$`)
+	sha256HexExpr = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 // reader checks one bundle and goes on after a mistake.
@@ -286,6 +288,7 @@ func (r *reader) executor(doc document) Executor {
 	switch out.Protocol {
 	case executor.ProtocolV2:
 		r.endpoint("executor.query_endpoint", out.QueryEndpoint)
+		r.forbidMCPExecutorFields(out)
 	case ExecutorV1:
 		if out.QueryEndpoint != "" {
 			r.failf("executor.query_endpoint", "needs %s", executor.ProtocolV2)
@@ -293,8 +296,30 @@ func (r *reader) executor(doc document) Executor {
 		if out.VerifiesCredential {
 			r.failf("executor.verifies_credential", "needs %s", executor.ProtocolV2)
 		}
+		r.forbidMCPExecutorFields(out)
+	case ExecutorMCP:
+		if out.QueryEndpoint != "" {
+			r.failf("executor.query_endpoint", "cannot be used with %s; use executor.mcp_query_tool", ExecutorMCP)
+		}
+		r.mcpEndpoint("executor.endpoint", out.Endpoint, out.MCPAllowLoopback)
+		if !mcpToolID.MatchString(out.MCPTool) {
+			r.failf("executor.mcp_tool", "is required and must be a valid MCP tool name")
+		}
+		if out.MCPQueryTool != "" {
+			if !mcpToolID.MatchString(out.MCPQueryTool) {
+				r.failf("executor.mcp_query_tool", "must be a valid MCP tool name")
+			} else if out.MCPQueryTool == out.MCPTool {
+				r.failf("executor.mcp_query_tool", "must be a read-only tool distinct from executor.mcp_tool")
+			}
+		}
+		if !sha256HexExpr.MatchString(out.MCPToolContractSHA256) {
+			r.failf("executor.mcp_tool_contract_sha256", "is required for %s and must be a 64-character lowercase hex SHA-256 digest", ExecutorMCP)
+		}
+		if out.MCPTokenEnv != "" {
+			r.mcpTokenEnv("executor.mcp_token_env", out.MCPTokenEnv)
+		}
 	default:
-		r.failf("executor.protocol", "must be %s or %s, not %q", ExecutorV1, executor.ProtocolV2, out.Protocol)
+		r.failf("executor.protocol", "must be %s, %s, or %s, not %q", ExecutorV1, executor.ProtocolV2, ExecutorMCP, out.Protocol)
 	}
 	if d.SecretEnv != nil {
 		out.SecretEnv = *d.SecretEnv
@@ -308,6 +333,64 @@ func (r *reader) executor(doc document) Executor {
 		}
 	}
 	return out
+}
+
+func (r *reader) forbidMCPExecutorFields(out Executor) {
+	if out.MCPTool != "" {
+		r.failf("executor.mcp_tool", "needs %s", ExecutorMCP)
+	}
+	if out.MCPQueryTool != "" {
+		r.failf("executor.mcp_query_tool", "needs %s", ExecutorMCP)
+	}
+	if out.MCPTokenEnv != "" {
+		r.failf("executor.mcp_token_env", "needs %s", ExecutorMCP)
+	}
+	if out.MCPToolContractSHA256 != "" {
+		r.failf("executor.mcp_tool_contract_sha256", "needs %s", ExecutorMCP)
+	}
+	if out.MCPAllowLoopback {
+		r.failf("executor.mcp_allow_loopback", "needs %s", ExecutorMCP)
+	}
+}
+
+func (r *reader) mcpEndpoint(key, value string, allowLoopback bool) {
+	u, err := url.Parse(value)
+	if err != nil || u.Hostname() == "" || u.User != nil {
+		return // already reported by r.endpoint
+	}
+	if u.RawQuery != "" || u.Fragment != "" || strings.ContainsAny(value, "?#") {
+		r.failf(key, "must not include query string or fragment for %s", ExecutorMCP)
+		return
+	}
+	host := strings.ToLower(u.Hostname())
+	isLoopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if isLoopback {
+		if !allowLoopback {
+			r.failf(key, "loopback MCP endpoints require explicit executor.mcp_allow_loopback: true")
+		}
+		return
+	}
+	if u.Scheme != "https" {
+		r.failf(key, "non-loopback MCP endpoints require https")
+	}
+}
+
+func (r *reader) mcpTokenEnv(key, name string) {
+	switch {
+	case !variableName.MatchString(name):
+		r.failf(key, "must be the name of an environment variable in capital letters")
+	case strings.HasPrefix(name, gatewayPrefix) || strings.HasPrefix(name, "AF_CALLER_") || strings.HasPrefix(name, "AF_LOCAL_"):
+		r.failf(key, "%s belongs to Action Firewall and must not be forwarded to a downstream MCP server", name)
+	case r.secrets[name] != "":
+		r.failf(key, "%s is the secret of %s and must not be sent to an endpoint", name, r.secrets[name])
+	default:
+		r.tokens[name] = r.path(File) + ": " + key
+		if r.opts.CheckToken != nil {
+			if err := r.opts.CheckToken(name); err != nil {
+				r.failf(key, "%s: %w", name, err)
+			}
+		}
+	}
 }
 
 func (r *reader) secretEnv(key, name string) {

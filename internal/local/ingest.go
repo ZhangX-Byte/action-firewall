@@ -934,7 +934,31 @@ func (s *Store) Ingest(ev ActivityEvent) (IngestResult, error) {
 	if ev.Source == "" || ev.ProjectID == "" || ev.DedupKey == "" {
 		return IngestResult{}, fmt.Errorf("%w: incomplete activity event", ErrInvalidInput)
 	}
-	var res IngestResult
+	results, err := s.IngestBatch([]ActivityEvent{ev})
+	if err != nil {
+		return IngestResult{}, err
+	}
+	if len(results) == 0 {
+		return IngestResult{}, nil
+	}
+	return results[0], nil
+}
+
+// IngestBatch persists a batch of sanitized activity events in a single
+// lock-and-commit transaction so high-concurrency Unix IPC bursts coalesce
+// into one atomic WAL/events/state commit while still checking every event
+// individually against the latest effective pause, project, client, tool
+// scope, tombstone, and retention state.
+func (s *Store) IngestBatch(evs []ActivityEvent) ([]IngestResult, error) {
+	if len(evs) == 0 {
+		return nil, nil
+	}
+	for _, ev := range evs {
+		if ev.Source == "" || ev.ProjectID == "" || ev.DedupKey == "" {
+			return nil, fmt.Errorf("%w: incomplete activity event", ErrInvalidInput)
+		}
+	}
+	results := make([]IngestResult, len(evs))
 	err := s.withLock(func() error {
 		if err := s.ensureNoPendingHookJournalLocked(); err != nil {
 			return err
@@ -951,13 +975,21 @@ func (s *Store) Ingest(ev ActivityEvent) (IngestResult, error) {
 			return err
 		}
 
-		if reason := s.checkIngestAuthorizedLocked(&st, ev); reason != "" {
-			res.Suppressed = true
+		var pendingDesktop []pendingNotification
+		anyApplied := false
+		for i, ev := range evs {
+			if reason := s.checkIngestAuthorizedLocked(&st, ev); reason != "" {
+				results[i] = IngestResult{Suppressed: true}
+				continue
+			}
+			res, notes := s.ingestWithResultLocked(&st, &events, ev)
+			results[i] = res
+			pendingDesktop = append(pendingDesktop, notes...)
+			anyApplied = true
+		}
+		if !anyApplied {
 			return nil
 		}
-
-		var pendingDesktop []pendingNotification
-		res, pendingDesktop = s.ingestWithResultLocked(&st, &events, ev)
 		s.applyRetentionLocked(&st, &events)
 		if err := s.commitTransactionLocked(st, events, true, true, nil, pendingHealth{}); err != nil {
 			return err
@@ -967,7 +999,7 @@ func (s *Store) Ingest(ev ActivityEvent) (IngestResult, error) {
 		}
 		return nil
 	})
-	return res, err
+	return results, err
 }
 
 func (s *Store) checkIngestAuthorizedLocked(st *persistedState, ev ActivityEvent) string {
@@ -1032,6 +1064,34 @@ func (s *Store) ingestWithResultLocked(st *persistedState, events *[]ActivityEve
 	}
 
 	now := s.now()
+	// Check deterministic cross-evidence correlation with an existing unattached
+	// MCP proxy/gateway event when both sides share a trusted CorrelationID.
+	// Never merge by time proximity alone, and never attach a second Hook event
+	// onto an already-correlated proxy record (P1-7).
+	if ev.CorrelationID != "" && ev.MCPServer != "" && ev.MCPTool != "" {
+		for i := range *events {
+			cur := &(*events)[i]
+			if cur.EvidenceTier != EvidenceClient && !cur.HookAttached &&
+				cur.CorrelationID == ev.CorrelationID &&
+				strings.EqualFold(cur.MCPServer, ev.MCPServer) &&
+				strings.EqualFold(cur.MCPTool, ev.MCPTool) {
+				if ev.ObservedAt.Before(cur.ObservedAt) {
+					cur.ObservedAt = ev.ObservedAt
+				}
+				if ev.UpdatedAt.After(cur.UpdatedAt) {
+					cur.UpdatedAt = ev.UpdatedAt
+				}
+				cur.HookAttached = true
+				cur.ReceivedCount++
+				st.Stats.LastEventAt = &now
+				return IngestResult{
+					Event:     *cur,
+					Merged:    true,
+					Duplicate: true,
+				}, nil
+			}
+		}
+	}
 	for i := range *events {
 		cur := &(*events)[i]
 		if cur.DedupKey != ev.DedupKey {
@@ -1120,6 +1180,12 @@ func (s *Store) ingestWithResultLocked(st *persistedState, events *[]ActivityEve
 	if ev.ID == "" {
 		ev.ID = randomID("loc")
 	}
+	// If this Hook MCP observation cannot be reliably correlated via a trusted
+	// correlation ID, keep both events separate and flag possible_duplicate when
+	// an MCP proxy/gateway event for the same server+tool was seen nearby.
+	if ev.ActionType == "mcp" && ev.MCPServer != "" && ev.MCPTool != "" && ev.CorrelationID == "" {
+		flagPossibleDuplicate(&ev, *events)
+	}
 	st.Stats.LastEventAt = &now
 	cs := st.Stats.ClientEvents[ev.Source]
 	cs.Count++
@@ -1147,9 +1213,13 @@ func (s *Store) ingestWithResultLocked(st *persistedState, events *[]ActivityEve
 
 func outcomeRank(outcome string) int {
 	switch outcome {
+	case "denied":
+		return 5
 	case "reported_failed":
 		return 4
 	case "reported_ok":
+		return 3
+	case "pending_approval":
 		return 3
 	case "unknown":
 		return 2

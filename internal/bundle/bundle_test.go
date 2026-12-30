@@ -298,8 +298,8 @@ func TestBrokenBundles(t *testing.T) {
 
 		// Executor
 		"no executor":          {edit(File, bundleYAML[strings.Index(bundleYAML, "executor:"):strings.Index(bundleYAML, "inspect:")], ""), []string{inBundle + "executor: is required"}},
-		"no executor protocol": {edit(File, "  protocol: exec/v2\n", ""), []string{inBundle + "executor.protocol: must be exec/v1 or exec/v2"}},
-		"exec/v3":              {edit(File, "exec/v2", "exec/v3"), []string{inBundle + `executor.protocol: must be exec/v1 or exec/v2, not "exec/v3"`}},
+		"no executor protocol": {edit(File, "  protocol: exec/v2\n", ""), []string{inBundle + "executor.protocol: must be exec/v1, exec/v2, or mcp/v1"}},
+		"exec/v3":              {edit(File, "exec/v2", "exec/v3"), []string{inBundle + `executor.protocol: must be exec/v1, exec/v2, or mcp/v1, not "exec/v3"`}},
 		"executor URL":         {edit(File, "https://orders.internal/execute", "https://token@orders.internal/execute"), []string{inBundle + "executor.endpoint: " + url}},
 		"query URL":            {edit(File, "http://10.0.0.7:8080/query", "10.0.0.7:8080/query"), []string{inBundle + "executor.query_endpoint: " + url}},
 		"v2 without a query":   {edit(File, `  query_endpoint: "http://10.0.0.7:8080/query"`+"\n", ""), []string{inBundle + "executor.query_endpoint: " + url}},

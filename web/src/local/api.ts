@@ -31,7 +31,13 @@ export interface LocalActivityEvent {
   relative_paths?: string[];
   mcp_server?: string;
   mcp_tool?: string;
-  outcome: 'reported_ok' | 'reported_failed' | 'started' | 'unknown' | string;
+  mcp_binding_id?: string;
+  mcp_action_id?: string;
+  mcp_decision?: string;
+  correlation_id?: string;
+  possible_duplicate?: boolean;
+  duplicate_hint_id?: string;
+  outcome: 'reported_ok' | 'reported_failed' | 'started' | 'unknown' | 'denied' | 'pending_approval' | string;
   phase: string;
   summary: string;
   observed_at: string;
@@ -105,6 +111,67 @@ export interface LocalHookClientStatus {
   cleanup_command?: string;
 }
 
+export interface LocalMCPToolBinding {
+  name: string;
+  mode: 'observe' | 'notify' | 'deny' | 'controlled' | string;
+  contract_sha256: string;
+  contract_version?: number;
+  gateway_tool?: string;
+  gateway_target_id?: string;
+  requires_reconfirm?: boolean;
+  last_observed_sha256?: string;
+}
+
+export interface LocalMCPPassthroughBinding {
+  name: string;
+  contract_sha256: string;
+  contract_version?: number;
+  requires_reconfirm?: boolean;
+  last_observed_sha256?: string;
+}
+
+export interface LocalMCPCoverageWarning {
+  code: string;
+  message: string;
+}
+
+export interface LocalMCPBinding {
+  id: string;
+  client: string;
+  config_path: string;
+  server_name: string;
+  transport: 'stdio' | 'http' | string;
+  upstream_command?: string;
+  upstream_url?: string;
+  gateway_url?: string;
+  gateway_demo?: boolean;
+  gateway_check_status?: string;
+  gateway_checked_at?: string;
+  gateway_check_error?: string;
+  selected_tools: LocalMCPToolBinding[];
+  passthrough_tools?: string[];
+  passthrough_bindings?: LocalMCPPassthroughBinding[];
+  unsupported_features?: string[];
+  coverage_warnings?: LocalMCPCoverageWarning[];
+  keep_original_direct?: boolean;
+  paused?: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface LocalMCPBindingStatus {
+  binding: LocalMCPBinding;
+  config_present: boolean;
+  entry_matches_hash: boolean;
+  detach_command?: string;
+  gateway_status?: 'paused' | 'personal_local' | 'gateway_pending' | 'gateway_connected' | 'gateway_unconfirmed' | string;
+  gateway_demo?: boolean;
+  gateway_checked_at?: string;
+  gateway_status_note?: string;
+  drifted_tools?: string[];
+  issues?: string[];
+}
+
 export interface LocalStatusResponse {
   mode: 'local';
   version: string;
@@ -112,6 +179,7 @@ export interface LocalStatusResponse {
     data_dir: string;
     settings: LocalSettings;
     projects: LocalProject[];
+    mcp_bindings?: LocalMCPBinding[];
     event_count: number;
     rule_count: number;
     alert_count: number;
@@ -128,6 +196,7 @@ export interface LocalStatusResponse {
     };
   };
   hook_statuses?: LocalHookClientStatus[];
+  mcp_bindings?: LocalMCPBindingStatus[];
 }
 
 export class LocalApiError extends Error {
@@ -249,6 +318,25 @@ export const localApi = {
   deleteProject: (csrf: string, id: string, deleteEvents: boolean) =>
     req<{ ok: boolean }>(
       '/api/local/v1/projects/' + encodeURIComponent(id) + (deleteEvents ? '?delete_events=1' : ''),
+      csrf,
+      { method: 'DELETE' },
+    ),
+  mcpBindings: (csrf: string, signal?: AbortSignal) =>
+    req<{ items: LocalMCPBindingStatus[] }>('/api/local/v1/mcp/bindings', csrf, { signal }),
+  patchMCPToolMode: (csrf: string, bindingId: string, toolName: string, mode: string) =>
+    req<LocalMCPBinding>(
+      '/api/local/v1/mcp/bindings/' + encodeURIComponent(bindingId) + '/tools/' + encodeURIComponent(toolName),
+      csrf,
+      { method: 'PATCH', body: JSON.stringify({ mode }) },
+    ),
+  patchMCPBindingPaused: (csrf: string, bindingId: string, paused: boolean) =>
+    req<LocalMCPBinding>('/api/local/v1/mcp/bindings/' + encodeURIComponent(bindingId), csrf, {
+      method: 'PATCH',
+      body: JSON.stringify({ paused }),
+    }),
+  deleteMCPBinding: (csrf: string, bindingId: string) =>
+    req<{ ok: boolean; disabled?: boolean; removed?: boolean; detach_command?: string }>(
+      '/api/local/v1/mcp/bindings/' + encodeURIComponent(bindingId),
       csrf,
       { method: 'DELETE' },
     ),
