@@ -123,6 +123,7 @@ func (f *faultStore) AuditChain(ctx context.Context, tenantID, actionID string, 
 
 type errorRig struct {
 	handler http.Handler
+	server  *Server
 	svc     *firewall.Service
 	store   *faultStore
 	audit   *audit.Memory
@@ -201,6 +202,7 @@ policies:
 		t.Fatal(err)
 	}
 	r.handler, r.svc = srv.Handler(), svc
+	r.server = srv
 	return r
 }
 
@@ -244,6 +246,22 @@ func assertUnavailable(t *testing.T, rec *httptest.ResponseRecorder, logs *bytes
 	}
 	if !strings.Contains(logs.String(), "10.0.0.5") {
 		t.Fatalf("the log line does not explain the failure:\n%s", logs)
+	}
+}
+
+func TestConsoleBrowserHeaders(t *testing.T) {
+	r := newErrorRig(t, nil)
+	for _, path := range []string{"/", "/api/v1/meta", "/api/v1/demo/bootstrap"} {
+		rec := r.do("GET", path, "", "")
+		h := rec.Header()
+		if h.Get("X-Frame-Options") != "DENY" || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Referrer-Policy") != "no-referrer" {
+			t.Fatalf("%s: missing security headers", path)
+		}
+		for _, directive := range []string{"default-src 'self';", "script-src 'self';", "object-src 'none';", "frame-ancestors 'none';", "base-uri 'none';"} {
+			if !strings.Contains(h.Get("Content-Security-Policy"), directive) {
+				t.Errorf("%s: missing %s", path, directive)
+			}
+		}
 	}
 }
 

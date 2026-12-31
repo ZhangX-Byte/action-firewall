@@ -23,10 +23,11 @@ import (
 )
 
 const localUsage = `Usage:
-  action-firewall local [--addr 127.0.0.1:8787] [--data-dir DIR]
+  action-firewall local [--addr 127.0.0.1:8787] [--data-dir DIR] [--team HTTPS_ORIGIN ...]
 
 Run personal local activity records and reminders without Docker, MySQL, OIDC, or Demo data.
 Binds loopback addresses only. Press Ctrl+C to stop.
+--team adds a link for this run only. Sign in on that origin; no background sync or team tokens here.
 Configure Codex or Claude Code hooks separately with "action-firewall hooks --help".`
 
 func runLocal(args []string, out io.Writer) error {
@@ -34,6 +35,20 @@ func runLocal(args []string, out io.Writer) error {
 	fs.SetOutput(io.Discard)
 	addr := fs.String("addr", "127.0.0.1:8787", "loopback listen address")
 	dataDir := fs.String("data-dir", "", "private local data directory (default ~/.action-firewall/local)")
+	var teams []string
+	fs.Func("team", "trusted console origin", func(raw string) error {
+		origin, err := localapi.TeamOrigin(raw)
+		if err != nil || len(teams) >= localapi.MaxTeamOrigins {
+			return errors.New("invalid team origin")
+		}
+		for _, old := range teams {
+			if origin == old {
+				return errors.New("duplicate team origin")
+			}
+		}
+		teams = append(teams, origin)
+		return nil
+	})
 	if err := fs.Parse(args); errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(out, localUsage)
 		return nil
@@ -90,6 +105,7 @@ func runLocal(args []string, out io.Writer) error {
 		UI:          uiHandler,
 		BinaryPath:  exePath,
 		DefaultProj: cwd,
+		TeamOrigins: teams,
 	})
 	if err != nil {
 		return err

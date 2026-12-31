@@ -1,4 +1,4 @@
 interface:
   display_name: "Action Firewall の設定"
-  short_description: "AI の操作を業務ごとに整理し、記録・通知・承認のルールを設定"
+  short_description: "AI の操作を記録し、通知を設定するか、ルールをチームのレビューに送る"
   default_prompt: "$action-firewall AI のどの操作を記録し、どんなときに通知を受け取るか、一緒に整理してください。"

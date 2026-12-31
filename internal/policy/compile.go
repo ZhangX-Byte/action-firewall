@@ -20,6 +20,7 @@ import (
 	"cel.dev/cel-go/common/types/ref"
 	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
 	"github.com/ZhangX-Byte/action-firewall/internal/inspect"
+	"github.com/ZhangX-Byte/action-firewall/internal/ruleyaml"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
 	"go.yaml.in/yaml/v3"
 )
@@ -37,6 +38,7 @@ type compiledRule struct {
 
 // Engine is an immutable compiled policy bound to one action definition.
 type Engine struct {
+	source         string // exact immutable snapshot, including comments and inherited defaults
 	version        string
 	v1             string // empty if v0.4 could not have enforced the same
 	definition     envelope.ActionDefinition
@@ -49,6 +51,7 @@ type Engine struct {
 }
 
 func (e *Engine) Count() int                            { return len(e.rules) }
+func (e *Engine) SourceYAML() string                    { return e.source }
 func (e *Engine) Version() string                       { return e.version }
 func (e *Engine) Definition() envelope.ActionDefinition { return e.definition }
 
@@ -77,6 +80,12 @@ func (e *Engine) Inspector() inspect.Inspector { return e.inspector }
 // Draft compiles another policy for the same tool, limits and inspection.
 func (e *Engine) Draft(data []byte) (*Engine, error) {
 	return CompileWith(data, e.definition, Options{Limits: e.limits, Inspector: e.inspector})
+}
+
+// AppendRule preserves document-level defaults, require clauses and advanced
+// expressions even when the original file has changed since startup.
+func (e *Engine) AppendRule(rule Rule) ([]byte, error) {
+	return ruleyaml.Append(e.source, "policies", rule, nil)
 }
 
 // NotifyChannels returns the deduplicated list of logical notification channel
@@ -142,7 +151,7 @@ func CompileWith(data []byte, def envelope.ActionDefinition, opts Options) (*Eng
 	if err := staging.CheckLimits(opts.Limits, def); err != nil {
 		return nil, err
 	}
-	e := &Engine{definition: def, limits: slices.Clone(opts.Limits), inspector: opts.Inspector}
+	e := &Engine{source: string(data), definition: def, limits: slices.Clone(opts.Limits), inspector: opts.Inspector}
 	if e.inspector != nil {
 		e.inspected = e.inspector.Config().Canonical()
 		if err := e.inspected.Check(def); err != nil {

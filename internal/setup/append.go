@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/ZhangX-Byte/action-firewall/internal/policy"
+	"github.com/ZhangX-Byte/action-firewall/internal/ruleyaml"
 	"github.com/ZhangX-Byte/action-firewall/internal/watch"
 	"go.yaml.in/yaml/v3"
 )
@@ -46,9 +47,7 @@ func (g *gateway) appendRule(r Request, a registered, tenant string) ([]byte, er
 		}
 		// The gateway always prepends platform-mandatory rules to a tenant
 		// candidate and refuses an attempt to define them in a tenant file.
-		doc.Watches = slices.DeleteFunc(doc.Watches, func(w watch.Rule) bool { return w.Mandatory })
-		doc.Watches = append(doc.Watches, rule)
-		return yaml.Marshal(doc)
+		return ruleyaml.Append(item.Source, "watches", rule, func(w watch.Rule) bool { return !w.Mandatory })
 	}
 
 	var rule policy.Rule
@@ -75,20 +74,15 @@ func (g *gateway) appendRule(r Request, a registered, tenant string) ([]byte, er
 			return nil, errBaseline
 		}
 		// A file on disk may have changed since the running engine loaded it.
-		// Verify the normalized document still compiles to the live version.
-		raw, err := yaml.Marshal(doc)
-		if err != nil {
-			return nil, errBaseline
-		}
+		// Verify the exact document still compiles to the live version.
 		var v validation
-		if err := g.call("policies/validate", map[string]string{"tool": a.Tool, "yaml": string(raw)}, &v); err != nil {
+		if err := g.call("policies/validate", map[string]string{"tool": a.Tool, "yaml": item.Source}, &v); err != nil {
 			return nil, err
 		}
 		if !v.Valid || v.Tool != a.Tool || v.PolicyVersion != a.Policy {
 			return nil, errBaseline
 		}
-		doc.Policies = append(doc.Policies, rule)
-		return yaml.Marshal(doc)
+		return ruleyaml.Append(item.Source, "policies", rule, nil)
 	}
 	return nil, errBaseline
 }

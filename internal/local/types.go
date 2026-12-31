@@ -130,6 +130,8 @@ type ClientScope struct {
 	Categories   []string            `json:"categories,omitempty"` // "file", "terminal", "mcp"
 	MCPTools     []string            `json:"mcp_tools,omitempty"`
 	ManagedHooks []ManagedHookRecord `json:"managed_hooks,omitempty"`
+	// Only the digest of the installed command is copied into scope.json.
+	IngestCommandSHA256 string `json:"ingest_command_sha256,omitempty"`
 }
 
 type Project struct {
@@ -160,6 +162,7 @@ type ActivityEvent struct {
 	MCPServer          string    `json:"mcp_server,omitempty"`
 	MCPTool            string    `json:"mcp_tool,omitempty"`
 	MCPBindingID       string    `json:"mcp_binding_id,omitempty"`
+	ProxyDedupKey      string    `json:"proxy_dedup_key,omitempty"` // when a proxy call attaches to a Hook row
 	MCPActionID        string    `json:"mcp_action_id,omitempty"`
 	MCPDecision        string    `json:"mcp_decision,omitempty"`
 	CorrelationID      string    `json:"correlation_id,omitempty"`
@@ -177,6 +180,7 @@ type ActivityEvent struct {
 }
 
 type ReminderRule struct {
+	MCPBindingID    string     `json:"mcp_binding_id,omitempty"`
 	ID              string     `json:"id"`
 	Name            string     `json:"name"`
 	Enabled         bool       `json:"enabled"`

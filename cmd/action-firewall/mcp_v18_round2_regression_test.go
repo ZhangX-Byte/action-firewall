@@ -437,6 +437,13 @@ func TestMCPv18Round2MySQLControlledDriftAndReconcile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	queryTool := func() *mcp.Tool {
+		return &mcp.Tool{Name: "ledger_query", InputSchema: map[string]any{"type": "object"}, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}
+	}
+	queryDigest, err := mcpexec.ToolContractSHA256(queryTool())
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	const dsToken = "r2-mysql-downstream-token-0123456789"
 	t.Setenv("R2_DOWNSTREAM_MCP_TOKEN", dsToken)
@@ -499,10 +506,7 @@ func TestMCPv18Round2MySQLControlledDriftAndReconcile(t *testing.T) {
 			}
 			return &mcp.CallToolResult{StructuredContent: resp}, nil
 		})
-		srv.AddTool(&mcp.Tool{
-			Name:        "ledger_query",
-			InputSchema: map[string]any{"type": "object"},
-		}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		srv.AddTool(queryTool(), func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			if queryNullApplied.Load() {
 				return &mcp.CallToolResult{
 					StructuredContent: map[string]any{"status": "APPLIED", "applied": nil},
@@ -596,13 +600,14 @@ executor:
   endpoint: %q
   mcp_tool: ledger_write
   mcp_query_tool: ledger_query
+  mcp_query_tool_contract_sha256: %q
   mcp_token_env: R2_DOWNSTREAM_MCP_TOKEN
 %s  mcp_allow_loopback: true
   timeout: 15s
 approval:
   ttl: 5m
   distinct_approvers: true
-`, ts.URL, pinLine)), 0o600)
+`, ts.URL, queryDigest, pinLine)), 0o600)
 		return dir
 	}
 

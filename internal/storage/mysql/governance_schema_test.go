@@ -194,6 +194,7 @@ func TestPolicyGovernanceIndexes(t *testing.T) {
 		{"outdated actions", "range:ix_intents_policy", outdatedRetriesQuery, []any{"refund", "p0", ts, ts, 10}},
 		{"outdated actions that were never tried", "ref:ix_intents_policy", outdatedUntriedQuery, []any{"refund", "p0", ts, 10}},
 		{"latest actions", "range:ix_intents_tool_time", recentQuery, []any{"refund", ts, 10}},
+		{"latest tenant actions", "range:ix_intents_tenant_tool_time", tenantRecentQuery, []any{"t", "refund", ts, 10}},
 		{"key ids", "range:ix_slots_key", slotKeyIDsQuery, nil},
 		{"slots of a key", "ref:ix_slots_key", firstPage, firstArgs},
 		{"next slots of a key", "range:ix_slots_key", nextPage, nextArgs},

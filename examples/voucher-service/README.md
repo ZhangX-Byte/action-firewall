@@ -21,7 +21,9 @@ Without `VOUCHER_DSN` it has three customers in memory and forgets everything at
 DSN such as `user:password@tcp(127.0.0.1:3306)/vouchers` it makes its tables; put a customer in:
 
 ```sql
-INSERT INTO customers (tenant_id, id, active, problems) VALUES ('shop', 'cust_1', TRUE, '["late_delivery"]');
+INSERT INTO customers (tenant_id, id, active, problems) VALUES
+  ('shop', 'cust_1', TRUE, '["late_delivery"]'),
+  ('shop', 'cust_2', TRUE, '["late_delivery"]');
 ```
 
 `VOUCHER_ADDR` changes the address `127.0.0.1:9100`.
@@ -36,3 +38,33 @@ go run ./cmd/action-firewall conformance -bundle examples/voucher-service/action
 
 Then start the gateway with the same variables and
 `serve --actions-dir examples/voucher-service/actions`.
+
+## Support and Finance
+
+Use a dedicated test tenant `shop`, a verified `support-agent` caller and
+separate users for `support_lead` and `finance`. Each must have the matching
+route. Give the gateway and the voucher service distinct signing keys. The
+test service needs the bundle's own `VOUCHER_CREDENTIAL_SECRET`. Do not use
+test credentials, customers or `conformance` on a live system.
+
+- A confirmed problem for an active customer, amount 1–100, within the
+  daily limit: the request triggers an in-app Watch and may execute without
+  review. A Watch is not proof of issue. Compare `vouchers` with `executions`
+  using `tenant_id` and `action_id`, then check the returned voucher number.
+- Above 100, two different people approve. The requester cannot do either
+  review. A changed customer record can stop execution after approval.
+- A repeated request reuses its original result. If a committed reply is lost,
+  keep the original ID. The worker queries it; manual resolution needs a
+  verified reference to the original business receipt.
+
+Run the executable scenario from the repository root with a dedicated
+`ACTION_FIREWALL_MYSQL_DSN` allowing creation of temporary databases:
+
+```sh
+REQUIRE_MYSQL_TESTS=1 go test -count=1 -v -run '^TestTeamVoucherLifecycle$' ./cmd/action-firewall
+```
+
+This starts a real gateway and a separate voucher service, creates test-only
+customers and exercises a lost reply, restart, query, manual resolution,
+policy review, permission removal and conformance. It never contacts a
+customer or a real payment system.

@@ -20,6 +20,39 @@ export function nextSteps(release: Pick<PolicyRelease, 'state'>): ReleaseStep[] 
   return STEPS[release.state] || [];
 }
 
+// Never present a shadow comparison or an older activation as a live hit.
+export function firstLiveHit(events: AuditEvent[], tenant: string, release: PolicyRelease, since: string, order: 'asc' | 'desc' = 'desc') {
+  const ids = new Set(release.report?.rules?.filter(r => r.kind === 'added' || r.kind === 'changed').map(r => r.rule_id).filter(Boolean));
+  if (!release.policy_version || release.state !== 'ACTIVE' || !tenant || !ids.size) return;
+  return (order === 'asc' ? events : events.slice().reverse()).find(ev => ev.tenant_id === tenant && ev.tool === release.tool && ev.action_id &&
+    ev.event_type === 'action.evaluated' && ev.policy_version === release.policy_version &&
+    ev.details?.shadow_mode === false && !ev.details.shadow && Date.parse(ev.occurred_at) >= Date.parse(since) &&
+    ev.matched_rules?.some(id => ids.has(id)))?.action_id;
+}
+
+export interface MatchProgress { offset: number; id?: string; done: boolean }
+
+// Ascending pages can stop at the first match. Bound work for quiet rules
+// and retain only a resume position, never batches of audit payloads.
+export async function findLiveHit(
+  tenant: string, release: PolicyRelease, since: string, start: number, signal: AbortSignal,
+  load: (offset: number) => Promise<{ events: AuditEvent[]; total: number; order?: 'asc' }>,
+  progress: (page: MatchProgress) => void,
+) {
+  let offset = start;
+  for (let i = 0; i < 10 && !signal.aborted; i++) {
+    const { events, total, order } = await load(offset);
+    if (signal.aborted) return;
+    // An older server may ignore oldest_since and silently send newest first.
+    if (order !== 'asc' || (!events.length && offset < total)) throw new Error('Invalid audit page');
+    const id = firstLiveHit(events, tenant, release, since, order);
+    offset += events.length;
+    const done = !!id || offset >= total;
+    progress({ offset, done, id });
+    if (done) return;
+  }
+}
+
 // The states that lead to production. REJECTED and RETIRED are exits.
 export const PATH: ReleaseState[] = ['DRAFT', 'VALIDATED', 'SHADOW', 'APPROVED', 'ACTIVE'];
 
@@ -136,10 +169,9 @@ export function shadowSummary(stats: ShadowCount[]): ShadowSummary {
   };
 }
 
-// Actions of other tenants can wait too, and nobody here can count them.
+// The API redacts the tenant list. Caller wildcards say nothing about tenancy.
 export function sharedWithOthers(policy: ActivePolicy): boolean {
-  const { access } = policy;
-  return !access || access.tenants.includes('*') || !access.callers || access.callers.includes('*');
+  return policy.policy_scope === 'shared';
 }
 
 export interface Reevaluation {

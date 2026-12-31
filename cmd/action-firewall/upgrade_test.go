@@ -29,6 +29,14 @@ import (
 func TestUpgradeFromTheReleasedV04(t *testing.T) { testUpgrade(t, "V04") }
 func TestUpgradeFromTheReleasedV05(t *testing.T) { testUpgrade(t, "V05") }
 
+// Release qualification supplies both the binaries and their own migrations.
+// Run the same in-flight scenarios as for the earlier installation formats.
+func TestUpgradeToWorkspaceConsole(t *testing.T) {
+	for _, version := range []string{"V16", "V19"} {
+		t.Run(version, func(t *testing.T) { testUpgrade(t, version) })
+	}
+}
+
 func testUpgrade(t *testing.T, version string) {
 	names := [2]string{"ACTION_FIREWALL_TEST_" + version + "_BINARY", "ACTION_FIREWALL_TEST_" + version + "_MIGRATIONS"}
 	old, oldMigrations := os.Getenv(names[0]), os.Getenv(names[1])
@@ -48,7 +56,8 @@ func testUpgrade(t *testing.T, version string) {
 			clearSettings(t)
 			const alice, freq, reviewer = "upgrade-caller-alice-012345", "upgrade-caller-freq-0123456", "upgrade-approver-token-01234"
 			factToken, credentialSecret := randomSecret(t, 16), randomSecret(t, 24)
-			backend := httptest.NewServer(demobackend.New(factToken, []byte(credentialSecret)).Handler())
+			service := demobackend.New(factToken, []byte(credentialSecret))
+			backend := httptest.NewServer(service.Handler())
 			defer backend.Close()
 			caller := func(user string) string {
 				return `{"tenant_id":"tenant_commerce","actor":{"type":"user","id":"` + user + `"}}`
@@ -107,6 +116,17 @@ func testUpgrade(t *testing.T, version string) {
 				t.Fatalf("migrate: %v\n%s", err, out)
 			}
 			var stop func()
+			var uncertain string
+			if (version == "V16" || version == "V19") && !bundled && !changed {
+				// Commit the downstream effect under the older binary, but lose
+				// its reply. Only the new worker may reconcile this attempt.
+				service.SetFault("order_dual", demobackend.Fault{DropResponse: true})
+				base, stop = startGateway(t, old, files...)
+				prefer = "wait=20"
+				uncertain = submit(alice, "order_dual", 120, "UNKNOWN")
+				stop()
+				prefer = ""
+			}
 			base, stop = startGateway(t, old, append(files, "-role", "api")...)
 			approved := submit(alice, "order_ok", 300, "APPROVED")
 			pending := submit(alice, "order_approve", 680, "PENDING_APPROVAL")
@@ -132,7 +152,8 @@ func testUpgrade(t *testing.T, version string) {
 			stop()
 
 			// The upgrade.
-			if out, err := exec.Command(bin, "migrate", "-migrations", "../../migrations").CombinedOutput(); err != nil || !strings.Contains(string(out), "007_") {
+			wantMigration := map[string]string{"V04": "007_", "V05": "007_", "V16": "013_", "V19": "0 new migrations"}[version]
+			if out, err := exec.Command(bin, "migrate", "-migrations", "../../migrations").CombinedOutput(); err != nil || !strings.Contains(string(out), wantMigration) {
 				t.Fatalf("migrate: %v\n%s", err, out)
 			}
 			args := files
@@ -175,7 +196,7 @@ approval: {allow_self_approval: true}
 				}
 				args = []string{"-actions-dir", dir}
 			}
-			base, _ = startGateway(t, bin, args...)
+			base, stop = startGateway(t, bin, args...)
 
 			// The slots of the old version are known: a repeated submission waits for the first one.
 			prefer = "wait=20"
@@ -221,6 +242,37 @@ approval: {allow_self_approval: true}
 			}
 			if out, err := exec.Command(bin, "audit", "verify").CombinedOutput(); err != nil {
 				t.Errorf("audit verify: %v\n%s", err, out)
+			}
+			if (version == "V16" || version == "V19") && !bundled && !changed {
+				for deadline := time.Now().Add(65 * time.Second); intent(uncertain)["state"] != "SUCCEEDED"; time.Sleep(200 * time.Millisecond) {
+					if time.Now().After(deadline) {
+						t.Fatal("prior UNKNOWN did not reconcile")
+					}
+				}
+				if chain := call("GET", "/api/v1/intents/"+uncertain+"/timeline", reviewer, "")["chain"].(map[string]any); chain["verified"] != true {
+					t.Fatal("unverified UNKNOWN chain")
+				}
+				stop()
+				base, stop = startGateway(t, old, files...)
+				if again := submit(alice, "order_ok", 300, "SUCCEEDED"); again != approved || versionOf(pending) != v1 {
+					t.Error("rollback lost a slot or changed policy provenance")
+				}
+				if again := submit(alice, "order_dual", 120, "SUCCEEDED"); again != uncertain {
+					t.Fatal("rollback lost reconciled slot")
+				}
+				journal := service.Journal()
+				for _, rows := range [][]demobackend.Execution{journal.Received, journal.Applied} {
+					n := 0
+					for _, row := range rows {
+						if row.TargetID == "order_dual" {
+							n++
+						}
+					}
+					if n != 1 {
+						t.Fatalf("expected exactly one original write, got %d", n)
+					}
+				}
+				stop()
 			}
 		})
 	}

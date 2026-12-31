@@ -1,0 +1,55 @@
+import { useCallback } from 'react';
+import { useI18n } from '.';
+
+export const workspaceCopy = {
+  team: ['Team', '团队', 'チーム', '팀'],
+  disconnect: ['Disconnect and return', '断开并返回', '接続を解除して戻る', '연결 해제 후 돌아가기'],
+  switchAccount: ['Sign in with another account', '切换登录账号', '別のアカウントでログイン', '다른 계정으로 로그인'],
+  pickFile: ['Choose handoff file', '选择交接文件', '引き継ぎファイルを選択', '인계 파일 선택'],
+  replaceFile: ['Choose another file', '更换交接文件', '別のファイルを選択', '다른 파일 선택'],
+  offline: ['Offline · data may be out of date. Changes are not queued.', '离线 · 数据可能已过期。恢复后不会自动提交。', 'オフライン · 表示は古い可能性があります。変更は再送されません。', '오프라인 · 데이터가 오래되었을 수 있습니다. 변경 사항은 자동 전송되지 않습니다.'],
+  evidence: ['Connection', '接入状态', '接続状況', '연결 상태'],
+  received: ['Last request', '最近收到请求', '最終リクエスト', '최근 요청'],
+  noEvents: ['No request received', '尚未收到请求', '受信履歴なし', '수신한 요청 없음'],
+  query: ['Result lookup', '下游结果查询', '結果照会', '결과 조회'],
+  admission: ['Admission only · caller executes', '只做准入检查，调用方负责执行', '受付判定のみ · 実行は呼び出し元', '허용 여부만 확인 · 호출자가 실행'],
+  downstream: ['Execution configured · verify the downstream receipt', '已配置下游执行，以业务回执为准', '下流実行を設定済み · 業務側の受領記録で確認', '다운스트림 실행 설정됨 · 업무 영수증으로 확인'],
+  shadow: ['Shadow · no business writes', '影子模式，不写入业务系统', 'シャドウ · 書き込みなし', '섀도 모드 · 업무 쓰기 없음'],
+  demo: ['Demo · synthetic data', '演示环境，使用合成数据', 'デモ · 合成データ', '데모 · 합성 데이터'],
+  unavailable: ['Policy unavailable', '策略不可用', 'ポリシー利用不可', '정책 사용 불가'],
+  unconfigured: ['No executor configured', '未配置执行端', '実行先未設定', '실행 대상 미설정'],
+  direct: ['Direct access is unverified. Disable old write paths and duplicate hooks before switching.', '无法确认旧直连已关闭。切换前请停用原写入路径与重复采集。', '直接接続は未確認です。切替前に以前の書き込み経路と重複フックを停止してください。', '직접 연결 상태를 확인할 수 없습니다. 전환 전에 기존 쓰기 경로와 중복 훅을 해제하세요.'],
+  export: ['Prepare for team review', '交给团队评审', 'チームレビュー用に準備', '팀 검토 준비'],
+  receive: ['Review a personal configuration', '接收个人配置', '個人設定を確認', '개인 설정 검토'],
+  download: ['Save this file', '确认保存文件', 'ファイルを保存', '파일 저장'],
+  exclude: ['Only the items below go into the file. No history, text, identities or addresses.', '文件只包含以下选项，不含历史记录、原文、身份或地址。', 'ファイルには選択項目のみ含めます。履歴、原文、個人情報、アドレスは除外します。', '아래 항목만 저장합니다. 기록, 원문, 신원 및 주소는 제외합니다.'],
+  final: ['File contents', '文件内容', 'ファイル内容', '파일 내용'],
+  record: ['Record', '记录', '記録', '기록'],
+  proposal: ['Propose a team rule (optional)', '建议团队增加规则（可选）', 'チームルールを提案（任意）', '팀 규칙 제안 (선택)'],
+  watch: ['Watch', '提醒', '通知', '알림'],
+  approve: ['Require approval', '需要审批', '承認が必要', '승인 필요'],
+  allow: ['Allow', '放行', '許可', '허용'],
+  deny: ['Deny', '拒绝', '拒否', '거부'],
+  quarantine: ['Quarantine', '隔离复核', '隔離', '격리'],
+  tool: ['Tool condition', '工具条件', 'ツール条件', '도구 조건'],
+  path: ['Path condition', '路径条件', 'パス条件', '경로 조건'],
+  outcome: ['Result condition', '结果条件', '結果条件', '결과 조건'],
+  remap: ['Set a new condition', '重新设置条件', '条件を再設定', '조건 다시 설정'],
+  notify: ['Request a team notification', '希望发送团队通知', 'チームへの通知を希望', '팀 알림 요청'],
+  missingChannel: ['No team channel available. Preview in-app alerts only.', '暂无可用团队渠道，只能预览站内提醒。', 'チームの通知先がありません。画面内通知のみ確認できます。', '사용할 수 있는 팀 채널이 없습니다. 앱 내 알림만 미리 봅니다.'],
+  choose: ['Select one item to map to this action', '选择一项，映射到当前动作', 'このアクションに割り当てる項目を選択', '이 작업에 연결할 항목 선택'],
+  inspect: ['This action already records requests routed through it. No rule change is needed.', '经此动作提交的请求已有记录，无需添加放行规则。', 'このアクションを通るリクエストは記録済みです。ルールの追加は不要です。', '이 작업을 거치는 요청은 이미 기록됩니다. 규칙을 추가할 필요가 없습니다.'],
+  invalid: ['Choose an unmodified Action Firewall handoff file.', '请选择未修改的交接文件。', '未編集の引き継ぎファイルを選択してください。', '수정되지 않은 인계 파일을 선택하세요.'],
+  teamOnly: ['The file stays in this browser. Only the new settings go to this workspace.', '文件留在浏览器内，预览只发送重新填写的团队设置。', 'ファイルはブラウザ内に留まり、新しい設定だけが送信されます。', '파일은 브라우저에 유지되고 새 설정만 전송됩니다.'],
+  previewWatch: ['Preview only. A watch administrator can review the diff and add the watch separately.', '仅预览。提醒管理员可核对差异后，在提醒规则中单独添加。', 'プレビューのみ。通知管理者が差分を確認し、別途追加できます。', '미리 보기 전용입니다. 알림 관리자가 변경 내역을 검토한 후 별도로 추가할 수 있습니다.'],
+  watchAdmin: ['Ask a watch administrator to map this item.', '请交给有提醒管理权限的成员配置。', '通知管理者に設定を依頼してください。', '알림 관리자에게 설정을 요청하세요.'],
+  currency: ['Currency · 3 letters', '币种 · 三位字母', '通貨 · 英字3文字', '통화 · 영문 3자리'],
+  lookup: ['Check receipt', '查询回执', '受領記録を確認', '영수증 확인'],
+  verify: ['Confirm the target and scope above. Save a draft only.', '已核对目标动作和影响范围，仅保存草稿。', '対象と影響範囲を確認しました。下書きのみ保存します。', '대상과 영향 범위를 확인했습니다. 초안만 저장합니다.'],
+  notFound: ['No matching receipt was confirmed. Review release history before retrying.', '未核实对应回执。请先检查发布记录，再决定是否重新预览。', '受領記録を確認できません。再試行前に公開履歴を確認してください。', '일치하는 영수증을 확인할 수 없습니다. 재시도 전에 배포 내역을 검토하세요.'],
+} satisfies Record<string, [string, string, string, string]>;
+
+export function useWorkspaceText() {
+  const i = { en: 0, zh: 1, ja: 2, ko: 3 }[useI18n().lang];
+  return useCallback((key: keyof typeof workspaceCopy) => workspaceCopy[key][i], [i]);
+}

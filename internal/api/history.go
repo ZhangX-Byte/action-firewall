@@ -97,12 +97,25 @@ func (s *Server) handleAuditSearch(w http.ResponseWriter, r *http.Request, appro
 	if tenant == "" {
 		return
 	}
-	events, total, err := s.opts.Service.Store().SearchAudit(r.Context(), auditQueryFromRequest(r, tenant))
+	q := auditQueryFromRequest(r, tenant)
+	if values, ok := r.URL.Query()["oldest_since"]; ok {
+		since, err := time.Parse(time.RFC3339Nano, values[0])
+		if len(values) != 1 || err != nil || since.IsZero() || since.UTC().Year() < 1000 || since.UTC().Year() > 9999 {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_oldest_since"})
+			return
+		}
+		q.OldestSince = since.UTC()
+	}
+	events, total, err := s.opts.Service.Store().SearchAudit(r.Context(), q)
 	if err != nil {
 		writeStoreError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"total": total, "events": sanitizeEvents(events)})
+	out := map[string]any{"total": total, "events": sanitizeEvents(events)}
+	if !q.OldestSince.IsZero() {
+		out["order"] = "asc" // clients must not treat an older server's default page as the first hit
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 // handleAuditExport streams every match, so the file is as large as the log. An

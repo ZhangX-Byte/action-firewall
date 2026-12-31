@@ -15,6 +15,8 @@ import { useGovernance } from '../i18n/governance';
 import { useWords } from '../i18n/words';
 import type { ActionInfo, ActionSummary, IntegrationStatus, IntentSummary, Scenario } from '../types';
 import { scenarioTitlesForTool } from './Scenarios';
+import { TeamHandoff } from '../components/TeamHandoff';
+import { useWorkspaceText } from '../i18n/workspace';
 
 function Loaded({ ok }: { ok: boolean }) {
   const { t } = useI18n();
@@ -298,7 +300,7 @@ function History({ name }: { name: string }) {
   const [rows, setRows] = useState<IntentSummary[]>();
   const [error, setError] = useState('');
   const { amount } = useWords();
-  const link = '/inbox?view=all&tool_name=' + encodeURIComponent(name);
+  const link = '/records?tool_name=' + encodeURIComponent(name);
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -365,6 +367,7 @@ function History({ name }: { name: string }) {
 }
 
 function Definition({ name }: { name: string }) {
+  const w = useWorkspaceText();
   const { state } = useLocation();
   const { token, meta } = useAuth();
   const { t } = useI18n();
@@ -415,7 +418,7 @@ function Definition({ name }: { name: string }) {
   const policyHref = '/policies?tool=' + encodeURIComponent(name);
   const watchHref = '/policies?tool=' + encodeURIComponent(name) + '&track=watches';
   const auditHref = '/audit?tool=' + encodeURIComponent(name);
-  const queueHref = '/inbox?view=all&tool_name=' + encodeURIComponent(name);
+  const queueHref = '/records?tool_name=' + encodeURIComponent(name);
   const watchCount = data.watch_count ?? data.public_watches?.length ?? 0;
   const properties = Object.entries(data.arguments.properties || {});
   const routes = [...(data.approval_routes || []).map(route), ...(data.approval_steps || []).map(plan)];
@@ -486,7 +489,17 @@ function Definition({ name }: { name: string }) {
           <button className="btn-quiet" type="button" disabled={saving} onClick={()=>setLabel(undefined)}>{cat('cancel')}</button>
           {saveError && <Note kind="err">{saveError}</Note>}
         </form>)}
-      <Note kind="info">{data.origin === 'local_gate' ? cat('gateHelp') : cat('bundle')}</Note>
+      {data.connection ? <section className="card space-y-2 p-4 text-sm [overflow-wrap:anywhere]">
+        <h2 className="card-title">{w('evidence')}</h2>
+        <div className="flex flex-wrap gap-x-6 gap-y-2">
+          <span>{w(data.connection.mode)}</span>
+          <span>{w('received')} · {data.connection.last_received_at ? formatTime(data.connection.last_received_at) : w('noEvents')}</span>
+          {data.connection.last_state && <StatusBadge value={data.connection.last_state}/>}
+          <span>{w('query')} · {data.connection.supports_query ? c.yes : c.no}</span>
+        </div>
+        {!meta?.demo_mode && <p className="text-xs text-slate-600">{w('direct')}</p>}
+      </section> : <Note kind="info">{data.origin === 'local_gate' ? cat('gateHelp') : cat('bundle')}</Note>}
+      {!meta?.demo_mode && <TeamHandoff action={data}/>}
 
       <Tabs value={tab} onChange={setTab} label={c.actions} items={tabs.map((key) => ({ key, label: c[key] }))} />
 

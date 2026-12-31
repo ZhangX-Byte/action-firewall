@@ -8,6 +8,43 @@ import (
 	"time"
 )
 
+func TestTrustedCorrelationHasOneExactRecentCandidate(t *testing.T) {
+	now := time.Now().UTC()
+	hook := ActivityEvent{ActionType: "mcp", EvidenceTier: EvidenceClient, ObservedAt: now, ProjectID: "project",
+		Source: "codex", MCPServer: "ledger", MCPTool: "write", CorrelationID: "trusted"}
+	proxy := hook
+	proxy.EvidenceTier, proxy.MCPBindingID, proxy.ProjectID = EvidenceMCPProxy, "binding", "mcp_binding"
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ActivityEvent)
+		ok     bool
+	}{
+		{"same", func(*ActivityEvent) {}, true},
+		{"boundary", func(p *ActivityEvent) { p.ObservedAt = now.Add(time.Minute) }, true},
+		{"older", func(p *ActivityEvent) { p.ObservedAt = now.Add(-time.Minute - time.Nanosecond) }, false},
+		{"newer", func(p *ActivityEvent) { p.ObservedAt = now.Add(time.Minute + time.Nanosecond) }, false},
+		{"no-time", func(p *ActivityEvent) { p.ObservedAt = time.Time{} }, false},
+		{"different-client", func(p *ActivityEvent) { p.Source = "claude-code" }, false},
+		{"different-project", func(p *ActivityEvent) { p.ProjectID = "other" }, false},
+		{"server-case", func(p *ActivityEvent) { p.MCPServer = "Ledger" }, false},
+		{"tool-case", func(p *ActivityEvent) { p.MCPTool = "Write" }, false},
+		{"no-id", func(p *ActivityEvent) { p.CorrelationID = "" }, false},
+		{"attached", func(p *ActivityEvent) { p.HookAttached = true }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := proxy
+			tc.mutate(&p)
+			if (crossEvidenceMatch([]ActivityEvent{hook}, p) == 0) != tc.ok ||
+				(crossEvidenceMatch([]ActivityEvent{p}, hook) == 0) != tc.ok {
+				t.Fatal("unexpected cross-evidence result")
+			}
+		})
+	}
+	if crossEvidenceMatch([]ActivityEvent{hook, hook}, proxy) >= 0 || crossEvidenceMatch([]ActivityEvent{proxy, proxy}, hook) >= 0 {
+		t.Fatal("ambiguous ID chose one invocation")
+	}
+}
+
 func TestMCPBindingsAndCorrelationNoTimeProximityMerge(t *testing.T) {
 	st, err := Open(t.TempDir())
 	if err != nil {

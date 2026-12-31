@@ -1,5 +1,14 @@
 # Set up Action Firewall with your AI assistant
 
+## Ask for a team review
+
+With v2.0, ask: “Show me what I could share from this one action. Keep my
+records on this machine.” Choose items, check the complete file and confirm
+the export. This step is offline. Only after choosing a gateway and a target
+action, ask the Skill to preview the new team conditions. Policy drafts
+require a separate confirmation. Watches stop at preview. See the
+[CLI, receipt lookup and rollback guide](workspaces.md#hand-off-one-action).
+
 Describe one thing you ask your assistant to do. If you already know which
 actions you want to record, which should send an alert and which need a
 review, say so in the same message. You can also start with just a name.
@@ -190,7 +199,7 @@ observed state. The server checks your permissions on every request.
 For a new rule, `--add-rule` loads the current document and appends the rule
 before server validation. A full document replaces the entire candidate set.
 Use `--cases FILE` for a replay with approved JSONL samples. Without samples,
-a policy preview validates only and a watch preview uses tenant history.
+a policy preview without `--from-record` validates only and a watch preview uses tenant history.
 Check the sample count and errors. Review shared policies for effects on
 other tenants. See the [connected reference](../.agents/skills/action-firewall/references/gateway.md)
 for input formats, replay and review.
@@ -198,3 +207,35 @@ for input formats, replay and review.
 A local plan cannot create a Facts provider, read an arbitrary tool's activity
 or grant access. Only actions submitted to a configured gateway can appear in
 its history. Connecting a new downstream system requires a reviewed deployment.
+
+### Start from a gateway record
+
+Choose a record and confirm its workspace, tool and the threshold you want.
+Use integer thresholds, booleans or an argument's declared enum choices.
+Do not copy order numbers, personal data or free-text notes into conditions,
+rule names or IDs. String facts are not eligible for this shortcut.
+For example, if `update_limit` has an integer `limit` argument and a `finance`
+review route, put this change in `change.json`:
+
+```json
+{"id":"review-large-limits","kind":"approve","source":"arguments","field":"limit","operator":">=","value":"500","route":"finance"}
+```
+
+```sh
+action-firewall plan --online --tool update_limit --from-record ACTION_ID --kind policy --file change.json
+action-firewall apply --online --tool update_limit --from-record ACTION_ID --kind policy --file change.json --confirm VALUE
+```
+
+Use the complete confirmation returned by `plan` only after you review the
+scope and history counts. With preview-only permissions no confirmation is
+issued. `apply` checks the original confirmation against the identity,
+record, proposed change and active policy. It does not replay history or
+issue another confirmation. New requests alone do not invalidate the plan;
+run `plan` again to include them. The draft is inactive and still requires
+formal validation. For an alert, use `--kind watch`, change the JSON `kind` to
+`watch`, remove `route` and supply a `name`. Omit `channel` for console-only
+alerts. Watch publication is only available through the existing review flow.
+Do not combine this option with `--cases` or `--add-rule`. The CLI sends a
+structured condition; no raw history, rule document or sample details are
+returned to the assistant. Monetary values must use the field's exact stored
+integer unit and include the matching three-letter `currency`.

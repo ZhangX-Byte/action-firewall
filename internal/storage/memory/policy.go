@@ -203,7 +203,7 @@ func (s *Store) RecentDecisions(_ context.Context, f ports.RecentFilter) ([]port
 	defer s.mu.Unlock()
 	var found []staging.Intent
 	for _, it := range s.intents {
-		if it.ToolName == f.ToolName && !it.CreatedAt.Before(utc(f.Since)) {
+		if it.ToolName == f.ToolName && (f.TenantID == "" || it.TenantID == f.TenantID) && !it.CreatedAt.Before(utc(f.Since)) {
 			found = append(found, it)
 		}
 	}

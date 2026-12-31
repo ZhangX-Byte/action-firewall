@@ -26,6 +26,16 @@ let token = '';
 let session: Session | null = null;
 let renewal: Promise<void> | undefined;
 
+// The sign-in probe must be able to check a candidate. Once the console is
+// mounted, every other authenticated operation belongs to the active account,
+// even a callback that starts after its old component was unmounted.
+let scoped = false;
+export function enableConsoleSessions() { scoped = true; }
+export function isCurrentAccount(known: string) { return !!known && name === known; }
+export function checkSession(known: string) {
+  if (scoped && !isCurrentAccount(known)) throw new DOMException('Account changed', 'AbortError');
+}
+
 export function getStoredToken(): string {
   if (isLive) return token;
   name = token = read(TOKEN);
@@ -73,7 +83,10 @@ export async function present(
 ): Promise<string> {
   if (!known || known !== name) return known;
   if (session && Date.now() >= session.renewAt) {
-    renewal ??= next(session, renew, final).finally(() => { renewal = undefined; });
+    if (!renewal) {
+      const pending = next(session, renew, final).finally(() => { if (renewal === pending) renewal = undefined; });
+      renewal = pending;
+    }
     await renewal;
   }
   return known === name ? token : known;

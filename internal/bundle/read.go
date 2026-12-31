@@ -311,6 +311,11 @@ func (r *reader) executor(doc document) Executor {
 			} else if out.MCPQueryTool == out.MCPTool {
 				r.failf("executor.mcp_query_tool", "must be a read-only tool distinct from executor.mcp_tool")
 			}
+			if !sha256HexExpr.MatchString(out.MCPQueryToolContractSHA256) {
+				r.failf("executor.mcp_query_tool_contract_sha256", "pin the read-only query tool with a 64-character lowercase hex SHA-256 digest, or remove mcp_query_tool for manual reconciliation")
+			}
+		} else if out.MCPQueryToolContractSHA256 != "" {
+			r.failf("executor.mcp_query_tool_contract_sha256", "needs executor.mcp_query_tool")
 		}
 		if !sha256HexExpr.MatchString(out.MCPToolContractSHA256) {
 			r.failf("executor.mcp_tool_contract_sha256", "is required for %s and must be a 64-character lowercase hex SHA-256 digest", ExecutorMCP)
@@ -347,6 +352,9 @@ func (r *reader) forbidMCPExecutorFields(out Executor) {
 	}
 	if out.MCPToolContractSHA256 != "" {
 		r.failf("executor.mcp_tool_contract_sha256", "needs %s", ExecutorMCP)
+	}
+	if out.MCPQueryToolContractSHA256 != "" {
+		r.failf("executor.mcp_query_tool_contract_sha256", "needs %s", ExecutorMCP)
 	}
 	if out.MCPAllowLoopback {
 		r.failf("executor.mcp_allow_loopback", "needs %s", ExecutorMCP)

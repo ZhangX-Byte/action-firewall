@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -42,6 +43,50 @@ func testExecRequest(args string) executor.Request {
 	}
 }
 
+func testPin(t *testing.T, tool *mcp.Tool) string {
+	t.Helper()
+	digest, err := ToolContractSHA256(tool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return digest
+}
+
+func TestOutboundTransportBoundary(t *testing.T) {
+	for _, addr := range []string{
+		"0.0.0.1", "169.254.169.254", "100.64.0.0", "100.90.10.12", "100.100.100.200",
+		"100.127.255.255", "::ffff:100.100.100.200", "fd00:ec2::254", "ff02::1", "fe80::1", "255.255.255.255",
+	} {
+		if CheckOutboundIP(net.ParseIP(addr), false) == nil {
+			t.Errorf("allowed restricted address %s", addr)
+		}
+		if _, _, err := ValidateEndpoint("https://"+net.JoinHostPort(addr, "443")+"/mcp", true); err == nil {
+			t.Errorf("accepted restricted literal %s", addr)
+		}
+	}
+	for _, addr := range []string{"100.63.255.255", "100.128.0.0", "10.0.5.6", "fd00::7"} {
+		if err := CheckOutboundIP(net.ParseIP(addr), false); err != nil {
+			t.Errorf("allowed gateway %s: %v", addr, err)
+		}
+	}
+	calls := 0
+	tr := outboundTransport(true, func(context.Context, string) ([]net.IPAddr, error) {
+		calls++
+		return []net.IPAddr{{IP: net.IPv4(127, 0, 0, 1)}, {IP: net.IPv4(10, 0, 0, 1)}}, nil
+	})
+	if tr.Proxy != nil || !tr.DisableKeepAlives || tr.TLSHandshakeTimeout == 0 {
+		t.Fatal("ambient proxy or unbounded TLS handshake")
+	}
+	conn, err := tr.DialContext(t.Context(), "tcp", "localhost:80")
+	if conn != nil {
+		conn.Close()
+		t.Fatal("dialed a partial DNS answer")
+	}
+	if calls != 1 || !errors.Is(err, errDialBeforeSend) || !strings.Contains(err.Error(), "non-loopback") {
+		t.Fatalf("mixed addresses: %d lookups, %v", calls, err)
+	}
+}
+
 func TestValidateEndpointAndOutboundIP(t *testing.T) {
 	if _, _, err := ValidateEndpoint("http://mcp.example.com/mcp", false); err == nil {
 		t.Fatal("expected plain HTTP non-loopback endpoint to fail")
@@ -69,6 +114,62 @@ func TestValidateEndpointAndOutboundIP(t *testing.T) {
 	}
 	if err := CheckOutboundIP(net.ParseIP("127.0.0.1"), true); err != nil {
 		t.Fatalf("expected loopback IP for loopback endpoint to pass: %v", err)
+	}
+}
+
+func TestQueryRequiresPinnedReadOnlyToolOnEveryAttempt(t *testing.T) {
+	original := mcp.Tool{Name: "query_record", Description: "Read a receipt",
+		InputSchema: map[string]any{"type": "object"}, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true}}
+	pin := testPin(t, &original)
+	destructive := true
+	for _, kind := range []string{"valid", "description", "schema", "missing", "no-hint", "writable", "destructive", "missing-pin", "wrong-pin", "same-tool"} {
+		t.Run(kind, func(t *testing.T) {
+			tool := original
+			cfg := Config{ToolName: "create_record", QueryToolName: tool.Name, QueryToolContractSHA256: pin, AllowLoopback: true}
+			switch kind {
+			case "description":
+				tool.Description = "Changed after review"
+			case "schema":
+				tool.InputSchema = map[string]any{"type": "object", "additionalProperties": false}
+			case "no-hint", "writable", "destructive":
+				tool.Annotations = nil
+				if kind == "writable" {
+					tool.Annotations = &mcp.ToolAnnotations{}
+				} else if kind == "destructive" {
+					tool.Annotations = &mcp.ToolAnnotations{ReadOnlyHint: true, DestructiveHint: &destructive}
+				}
+				cfg.QueryToolContractSHA256 = testPin(t, &tool)
+			case "missing-pin":
+				cfg.QueryToolContractSHA256 = ""
+			case "wrong-pin":
+				cfg.QueryToolContractSHA256 = strings.Repeat("0", 64)
+			case "same-tool":
+				cfg.ToolName = tool.Name
+			}
+			var calls atomic.Int32
+			srv := mcp.NewServer(&mcp.Implementation{Name: "receipts", Version: "1"}, nil)
+			if kind != "missing" {
+				srv.AddTool(&tool, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+					calls.Add(1)
+					return &mcp.CallToolResult{StructuredContent: map[string]any{"status": "APPLIED"}}, nil
+				})
+			}
+			ts := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true}))
+			defer ts.Close()
+			cfg.Endpoint = ts.URL
+			q := New(cfg).(executor.Querier)
+			got, err := q.Query(t.Context(), executor.QueryRequest{ActionID: "act_a", IdempotencyKey: "key_a"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if kind == "valid" {
+				if got.Status != executor.QueryApplied || calls.Load() != 1 {
+					t.Fatalf("valid contract: %+v, calls=%d", got, calls.Load())
+				}
+			} else if got.Status != executor.QueryIndeterminate || !strings.HasPrefix(got.Reason, "QUERY_CONTRACT_") || calls.Load() != 0 {
+				t.Fatalf("invalid contract: %+v, calls=%d", got, calls.Load())
+			}
+		})
 	}
 }
 
@@ -123,15 +224,17 @@ func TestMCPExecutorSuccessRejectAmbiguousAndQuery(t *testing.T) {
 		}
 	})
 
-	srv.AddTool(&mcp.Tool{
-		Name: "query_record",
+	queryTool := &mcp.Tool{
+		Name:        "query_record",
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
 		InputSchema: map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"idempotency_key": map[string]any{"type": "string"},
 			},
 		},
-	}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	}
+	srv.AddTool(queryTool, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		return &mcp.CallToolResult{
 			StructuredContent: map[string]any{"status": "APPLIED", "receipt": "rcpt-from-query"},
 		}, nil
@@ -161,13 +264,14 @@ func TestMCPExecutorSuccessRejectAmbiguousAndQuery(t *testing.T) {
 	defer ts.Close()
 
 	ex := New(Config{
-		Endpoint:           ts.URL,
-		ToolName:           "create_record",
-		QueryToolName:      "query_record",
-		DownstreamToken:    "downstream-only-secret",
-		ToolContractSHA256: contractHash,
-		AllowLoopback:      true,
-		VerifiesCredential: true,
+		Endpoint:                ts.URL,
+		ToolName:                "create_record",
+		QueryToolName:           "query_record",
+		QueryToolContractSHA256: testPin(t, queryTool),
+		DownstreamToken:         "downstream-only-secret",
+		ToolContractSHA256:      contractHash,
+		AllowLoopback:           true,
+		VerifiesCredential:      true,
 	})
 
 	// 1. Positive structured confirmation succeeds and passes isolated token + headers.
@@ -372,10 +476,12 @@ func TestMCPExecutorPostWriteRedirectContradictoryQueryAndInt64(t *testing.T) {
 			StructuredContent: map[string]any{"status": "APPLIED", "applied": true},
 		}, nil
 	})
-	srv.AddTool(&mcp.Tool{
+	queryTool := &mcp.Tool{
 		Name:        "query_exact",
 		InputSchema: map[string]any{"type": "object"},
-	}, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: true},
+	}
+	srv.AddTool(queryTool, func(_ context.Context, _ *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 		if queryContradict.Load() {
 			return &mcp.CallToolResult{
 				StructuredContent: map[string]any{"status": "APPLIED", "applied": false},
@@ -402,11 +508,12 @@ func TestMCPExecutorPostWriteRedirectContradictoryQueryAndInt64(t *testing.T) {
 	defer ts.Close()
 
 	ex := New(Config{
-		Endpoint:           ts.URL,
-		ToolName:           "write_exact",
-		QueryToolName:      "query_exact",
-		ToolContractSHA256: digest,
-		AllowLoopback:      true,
+		Endpoint:                ts.URL,
+		ToolName:                "write_exact",
+		QueryToolName:           "query_exact",
+		QueryToolContractSHA256: testPin(t, queryTool),
+		ToolContractSHA256:      digest,
+		AllowLoopback:           true,
 	})
 
 	// P1-4: Large int64 (> 2^53) preserved verbatim, including nested objects!

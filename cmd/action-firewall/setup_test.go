@@ -115,6 +115,25 @@ func TestSetupAgainstDemo(t *testing.T) {
 	if len(call("inspect", "")["actions"].([]any)) < 2 {
 		t.Fatal("empty demo")
 	}
+	trigger := demoDoJSON(rt.handler, "POST", "/api/v1/demo/trigger", tok, map[string]string{"scenario_id": "pending_approval"})
+	var source struct {
+		Response struct {
+			ID string `json:"action_id"`
+		} `json:"response"`
+	}
+	if trigger.Code != 200 || json.Unmarshal(trigger.Body.Bytes(), &source) != nil || source.Response.ID == "" {
+		t.Fatal("no demo record", trigger.Code)
+	}
+	record := " --file - --tool refund_order --from-record " + source.Response.ID
+	change := `{"id":"verify-limit","kind":"approve","field":"amount","source":"arguments","operator":">=","value":"500","currency":"CNY","route":"finance"}`
+	p := call("plan --kind policy"+record, change)
+	if p["confirm"] != nil || p["status"] != "preview_only" || p["yaml"] != nil || p["replay"].(map[string]any)["replayed"].(float64) < 1 {
+		t.Fatal("demo reviewer must only see a summary for shared tools", p)
+	}
+	alertPlan := call("plan --kind watch"+record, `{"kind":"watch","id":"watch-refunds","source":"arguments","field":"amount","operator":">=","value":"500","currency":"CNY","name":"Review refunds"}`)
+	if alertPlan["confirm"] != nil || alertPlan["replay"].(map[string]any)["business_decisions_changed"] != float64(0) {
+		t.Fatal("watch should be preview-only", alertPlan)
+	}
 	gate := apply("--kind gate", `{"name":"Schedule","key":"schedule","target_type":"shift","fields":[{"name":"request_id","type":"string","required":true,"key":true}]}`)
 	tool := gate["tool"].(string)
 	if !strings.HasPrefix(tool, "gate_") {

@@ -297,9 +297,14 @@ WHERE tool_name = ? AND release_id = ? ORDER BY hour, active_decision, shadow_de
 
 // The payloads stay in the database. With 200,000 rows and a buffer pool that holds a
 // tenth of them, 20,000 answers take 3 to 5 seconds.
-const recentQuery = `SELECT tenant_id, action_id, state, failure_reason, required_routes, quarantine_reviewed_by
-FROM action_intents FORCE INDEX (ix_intents_tool_time) WHERE tool_name = ? AND created_at >= ?
-ORDER BY created_at DESC, tenant_id DESC, action_id DESC LIMIT ?`
+const recentBase = `SELECT tenant_id, action_id, state, failure_reason, required_routes, quarantine_reviewed_by
+FROM action_intents FORCE INDEX (ix_intents_tool_time) WHERE tool_name = ? AND created_at >= ? `
+const recentOrder = `ORDER BY created_at DESC, tenant_id DESC, action_id DESC LIMIT ?`
+const recentQuery = recentBase + recentOrder
+const tenantRecentQuery = `SELECT tenant_id, action_id, state, failure_reason, required_routes, quarantine_reviewed_by
+FROM action_intents FORCE INDEX (ix_intents_tenant_tool_time)
+WHERE tenant_id = ? AND tool_name = ? AND created_at >= ?
+ORDER BY created_at DESC, action_id DESC LIMIT ?`
 
 func (s *Store) RecentDecisions(ctx context.Context, f ports.RecentFilter) ([]ports.RecentDecision, error) {
 	if err := f.Validate(); err != nil {
@@ -312,7 +317,11 @@ func (s *Store) RecentDecisions(ctx context.Context, f ports.RecentFilter) ([]po
 	if since.IsZero() {
 		since = time.Unix(0, 0)
 	}
-	rows, err := s.db.QueryContext(ctx, recentQuery, f.ToolName, utc(since), f.Limit)
+	query, args := recentQuery, []any{f.ToolName, utc(since)}
+	if f.TenantID != "" {
+		query, args = tenantRecentQuery, []any{f.TenantID, f.ToolName, utc(since)}
+	}
+	rows, err := s.db.QueryContext(ctx, query, append(args, f.Limit)...)
 	if err != nil {
 		return nil, fmt.Errorf("list recent decisions: %w", err)
 	}

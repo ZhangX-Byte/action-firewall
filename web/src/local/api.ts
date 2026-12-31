@@ -48,6 +48,7 @@ export interface LocalActivityEvent {
 }
 
 export interface LocalReminderRule {
+  mcp_binding_id?: string;
   id: string;
   name: string;
   enabled: boolean;
@@ -173,6 +174,7 @@ export interface LocalMCPBindingStatus {
 }
 
 export interface LocalStatusResponse {
+  team_origins?: string[] | null;
   mode: 'local';
   version: string;
   store: {
@@ -209,14 +211,18 @@ export class LocalApiError extends Error {
   }
 }
 
+import { checkWorkspace, workspaceSignal } from '../workspace';
+
 async function req<T>(path: string, csrf: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
   if (csrf) headers.set('X-AF-Local-CSRF', csrf);
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await fetch(path, { ...init, headers, credentials: 'same-origin' });
+  const signal = workspaceSignal(init.signal);
+  const res = await fetch(path, { ...init, headers, credentials: 'same-origin', signal, cache: 'no-store', redirect: 'error' });
   const text = await res.text();
+  checkWorkspace(signal);
   let data: unknown = null;
   if (text) {
     try {
@@ -293,7 +299,7 @@ export const localApi = {
   deleteRule: (csrf: string, id: string) =>
     req<{ ok: boolean }>('/api/local/v1/rules/' + encodeURIComponent(id), csrf, { method: 'DELETE' }),
   previewRule: (csrf: string, rule: Omit<LocalReminderRule, 'id'>) =>
-    req<{ total_evaluated: number; matched_count: number; samples: LocalActivityEvent[] }>(
+    req<{ total_evaluated: number; matched_count: number; samples: LocalActivityEvent[]; from?: string; to?: string; skipped?: Record<string, number>; throttled: number }>(
       '/api/local/v1/rules/preview',
       csrf,
       { method: 'POST', body: JSON.stringify(rule) },

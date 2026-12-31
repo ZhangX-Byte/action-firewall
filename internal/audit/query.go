@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 )
@@ -21,6 +22,9 @@ type Query struct {
 	Decision  string
 	Limit     int
 	Offset    int
+	// Search only: start at this inclusive lower bound, oldest first. The
+	// default search and all exports retain their existing newest-first order.
+	OldestSince time.Time
 }
 
 func sanitizeEventForExport(ev Event) Event {

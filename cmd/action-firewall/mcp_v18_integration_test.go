@@ -399,11 +399,17 @@ func TestMCPv18M3M4M5ControlledGatewayWorkerAndUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ProbeServer downstream: %v", err)
 	}
-	var ledgerContractSHA string
+	var ledgerContractSHA, queryContractSHA string
 	for _, pt := range probed.Tools {
 		if pt.Name == "ledger_write" {
 			ledgerContractSHA = pt.ContractSHA256
+		} else if pt.Name == "ledger_query" && pt.ReadOnlyHint {
+			queryContractSHA = pt.ContractSHA256
 		}
+	}
+	demo, err := bundle.Load("../../examples/mcp-controlled-demo/actions", bundle.Options{})
+	if err != nil || len(demo) != 1 || len(queryContractSHA) != 64 || demo[0].Executor.MCPQueryToolContractSHA256 != queryContractSHA || demo[0].Executor.MCPToolContractSHA256 != ledgerContractSHA {
+		t.Fatalf("demo tool pins do not match the running ledger: write=%s query=%s err=%v", ledgerContractSHA, queryContractSHA, err)
 	}
 	if len(ledgerContractSHA) != 64 {
 		t.Fatalf("failed to probe ledger_write contract digest")
@@ -460,12 +466,13 @@ executor:
   mcp_query_tool: ledger_query
   mcp_token_env: LEDGER_MCP_TOKEN
   mcp_tool_contract_sha256: %q
+  mcp_query_tool_contract_sha256: %q
   mcp_allow_loopback: true
   timeout: 15s
 approval:
   ttl: 5m
   distinct_approvers: true
-`, downstreamURL, ledgerContractSHA))
+`, downstreamURL, ledgerContractSHA, queryContractSHA))
 
 	bundles, err := bundle.Load(bundleDir, bundle.Options{})
 	if err != nil {
@@ -827,12 +834,13 @@ executor:
   mcp_query_tool: ledger_query
   mcp_token_env: LEDGER_MCP_TOKEN
   mcp_tool_contract_sha256: %q
+  mcp_query_tool_contract_sha256: %q
   mcp_allow_loopback: true
   timeout: 15s
 approval:
   ttl: 5m
   distinct_approvers: true
-`, dropURL, ledgerContractSHA)), 0o600); err != nil {
+`, dropURL, ledgerContractSHA, queryContractSHA)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	dropBundles, err := bundle.Load(dropBundleDir, bundle.Options{})

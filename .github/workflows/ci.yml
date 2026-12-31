@@ -130,6 +130,9 @@ jobs:
             }
           }
 
+      - name: Verify Windows Hook command safety
+        run: go test -count=1 -run '^(TestWindowsHookArgumentsAreLiteral|TestOnlyInstalledIngestCommandIsIgnored)$' ./internal/localhooks
+
       - name: Build and run Windows binary
         shell: pwsh
         env:

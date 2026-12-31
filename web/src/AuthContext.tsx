@@ -1,8 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, ApiError, endsSession, onTokenRefused } from './api';
 import { useI18n, type Messages } from './i18n';
-import { getStoredToken, setStoredToken } from './session';
+import { getStoredToken, isCurrentAccount, setStoredToken } from './session';
 import { finishSignIn, hasAnswer, noteSignedOut } from './signin';
+import { endWorkspace } from './workspace';
 import type { MetaResponse } from './types';
 
 // What went wrong with a sign-in, in the words of the sign-in page.
@@ -46,16 +47,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   // Bootstrap is the only public probe. A production 404 leaves the manual
   // login intact. Even a demo session must authenticate to read metadata.
-  const connect = useCallback(async (mode: 'start' | 'login' | 'role', value = '', tenantId?: string) => {
+  const connect = useCallback(async (mode: 'start' | 'login' | 'role' | 'refresh', value = '', tenantId?: string) => {
+    if (mode === 'refresh' && !isCurrentAccount(value)) return;
     const id = ++sequence.current;
+    if (mode === 'login' || mode === 'role') {
+      endWorkspace();
+      setToken('');
+      setMeta(null);
+      setStoredToken('');
+    }
     setLoading(true);
     setError('');
     try {
       const back = mode === 'start' && hasAnswer();
       let key = back ? await finishSignIn() : mode === 'start' ? getStoredToken() : value.trim();
+      if (id !== sequence.current) return;
       if (mode === 'role') {
         const ws = tenantId || workspaceRef.current || undefined;
         key = (await api.demoSession(value, ws)).token;
+        if (id !== sequence.current) return;
       }
       let info: MetaResponse | undefined;
       if (key) {
@@ -118,6 +128,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     onTokenRefused((used) => {
       if (!endsSession(token, used)) return;
       sequence.current++;
+      endWorkspace();
       setLoading(false);
       setToken('');
       setMeta(null);
@@ -134,10 +145,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback((key: string) => connect('login', key), [connect]);
   const switchDemoRole = useCallback((id: string, tenantId?: string) => connect('role', id, tenantId), [connect]);
-  const refreshMeta = useCallback(() => login(token), [login, token]);
+  const refreshMeta = useCallback(() => connect('refresh', token), [connect, token]);
   const logout = useCallback(() => {
     if (meta?.approver?.issuer) noteSignedOut();
     sequence.current++;
+    endWorkspace();
     setLoading(false);
     setToken('');
     setMeta(null);

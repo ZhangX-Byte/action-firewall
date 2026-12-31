@@ -11,6 +11,9 @@ import { useMemberDirectory, useMemberLabels } from '../components/MemberApprova
 import { PolicyEditor, createPolicyRule, focusRule } from '../components/PolicyEditor';
 import { PolicySource } from '../components/PolicySource';
 import { Releases } from '../components/Releases';
+import { ReportView } from '../components/ReleaseReport';
+import { RuleDiff } from '../components/RuleDiff';
+import { mergeRuleYAML } from '../ruleYaml';
 import { CopyHash, Note, Section, StatusBadge } from '../components/ui';
 import { WatchStudio } from '../components/WatchBuilder';
 import { fill, useI18n } from '../i18n';
@@ -24,7 +27,7 @@ import {
   summarizeRuleTrigger,
   type EditablePolicyRule,
 } from '../policyBuilder';
-import type { ActionInfo, ActivePolicy, ReplayReport, RuleSummary } from '../types';
+import type { ActionInfo, ActivePolicy, ReplayReport, RuleImpact, RuleSummary } from '../types';
 
 function titleCase(value: string): string {
   return value
@@ -81,6 +84,10 @@ export function Policies() {
   const directory = useMemberDirectory(track === 'decisions');
   const requestedTool = searchParams.get('tool');
   const [selectedTool, setSelectedTool] = useState('');
+  const activePolicy = policies.find((item) => item.tool === selectedTool);
+  const [draftBase, setDraftBase] = useState<ActivePolicy>();
+  const staleBase = !!draftBase && (draftBase.tool !== selectedTool || draftBase.seq !== activePolicy?.seq ||
+    draftBase.policy_version !== activePolicy?.policy_version);
 
   // /policies/active describes decisions. Counts come from tenant-scoped
   // metadata and the last loaded active Watch set, never from a draft.
@@ -100,6 +107,12 @@ export function Policies() {
   const [editorMode, setEditorMode] = useState<'visual' | 'yaml'>('visual');
   const [editableRules, setEditableRules] = useState<EditablePolicyRule[]>([]);
   const [draftYAML, setDraftYAML] = useState('');
+  const [impact, setImpact] = useState<RuleImpact>();
+  const pending = useRef<AbortController>();
+  useEffect(() => {
+    setImpact(undefined);
+    return () => { pending.current?.abort(); };
+  }, [token, draftYAML, selectedTool, track, requestedTool, releaseId, activePolicy?.seq, activePolicy?.policy_version]);
   const [yamlDirty, setYamlDirty] = useState(false);
 
   const missingReviewer = editorMode === 'visual' ? editableRules.findIndex(rule =>
@@ -123,6 +136,7 @@ export function Policies() {
   const view = chosen === 'release' && !admin ? 'rules' : chosen;
 
   const syncDraftFromPolicy = useCallback((p: ActivePolicy) => {
+    setDraftBase(p);
     setDraftYAML(p.yaml);
     setEditableRules((p.rules || []).map(ruleSummaryToEditable));
     setYamlDirty(false);
@@ -190,6 +204,7 @@ export function Policies() {
 
   const writeRelease = (yaml?: string) => {
     if (yaml !== undefined) {
+      setDraftBase(activePolicy);
       setDraftYAML(yaml);
       setYamlDirty(true);
       setEditorMode('yaml');
@@ -201,18 +216,41 @@ export function Policies() {
   };
 
   const saveRelease = async () => {
+    if (!meta || busy || actionInfo?.tool !== selectedTool || !actionInfo.can_release || !draftBase || staleBase ||
+      (requestedTool && requestedTool !== selectedTool) || track !== 'decisions') return;
+    const ctrl = pending.current = new AbortController();
     setBusy(true);
     setValidation(null);
     try {
-      const { release } = await api.createRelease(token, { tool: selectedTool, yaml: draftYAML });
+      if (!impact) {
+        const untouched = editorMode === 'visual' ? draftBase.rules.filter(rule =>
+          editableRules.some(row => row.id === rule.id && JSON.stringify(row) === JSON.stringify(ruleSummaryToEditable(rule)))
+        ).map(rule => rule.id) : undefined;
+        const result = await api.impact(token, { tool: selectedTool, policy_version: draftBase.policy_version,
+          policy_seq: draftBase.seq ?? 0, yaml: draftYAML, unchanged_rules: untouched }, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        if (result.tool !== selectedTool || result.tenant_id !== meta.approver.tenant_id || !result.report ||
+            !result.preview_id || result.yaml !== draftYAML || !result.base_yaml || result.base_yaml !== draftBase.yaml ||
+            (result.scope !== 'shared' && result.scope !== 'workspace') ||
+            result.scope !== actionInfo.policy_scope || result.scope !== draftBase.policy_scope) throw new Error();
+        setImpact(result);
+        return;
+      }
+      if (impact.tool !== selectedTool || impact.yaml !== draftYAML || !impact.preview_id || impact.tenant_id !== meta.approver.tenant_id) return;
+      const { release } = await api.createRelease(token, { tool: selectedTool, yaml: draftYAML, preview_id: impact.preview_id });
+      if (ctrl.signal.aborted) return;
+      if (release.tool !== selectedTool || release.state !== 'DRAFT' || !release.release_id) throw new Error();
+      setImpact(undefined);
       setTextTaken(false);
       setSavedId(release.release_id);
       openRelease(release.release_id);
       setView('release');
     } catch (e) {
+      if (ctrl.signal.aborted) return;
+      setImpact(undefined);
       setValidation({ valid: false, message: explainReleaseError(e, t, P.validationFailed) });
     } finally {
-      setBusy(false);
+      if (pending.current === ctrl) setBusy(false);
     }
   };
 
@@ -247,7 +285,6 @@ export function Policies() {
     if (!busy && tool !== selectedTool) openRelease('', tool, track);
   };
 
-  const activePolicy = policies.find((item) => item.tool === selectedTool);
   const isBundle = !!activePolicy?.access;
   const rules = activePolicy?.rules || [];
   const selectedRule: RuleSummary | undefined = rules.find((r) => r.id === selectedRuleId);
@@ -264,16 +301,18 @@ export function Policies() {
     </span></>;
   };
 
-  const onVisualRulesChange = (next: EditablePolicyRule[]) => {
-    setEditableRules(next);
-    if (activePolicy) {
-      setDraftYAML(
-        serializePolicyYAML({
-          toolName: activePolicy.tool,
-          toolVersion: activePolicy.tool_version,
-          rules: next,
-        }),
-      );
+  const onVisualRulesChange = (next: EditablePolicyRule[], previous = editableRules, replaceAt?: number) => {
+    setImpact(undefined);
+    if (!draftBase) return;
+    try {
+      const text = mergeRuleYAML(draftYAML, 'policies', previous, next, rows => serializePolicyYAML({
+        toolName: draftBase.tool, toolVersion: draftBase.tool_version, rules: rows,
+      }), { replaceAt });
+      setEditableRules(next);
+      setDraftYAML(text);
+    } catch {
+      setValidation({valid: false, message: cat('mergeFailed')});
+      return;
     }
     setYamlDirty(false);
     setValidation(null);
@@ -322,7 +361,7 @@ export function Policies() {
     setEditorMode('visual');
     if (add) {
       const base = actionInfo?.origin === 'local_gate' && rows.length === 1 && rows[0].id === 'unconfigured' && rows[0].rawCondition === 'false' ? [] : rows;
-      onVisualRulesChange([...base, createPolicyRule(base,actionInfo,activePolicy)]);
+      onVisualRulesChange([...base, createPolicyRule(base,actionInfo,activePolicy)], rows, base !== rows ? 0 : undefined);
       focusRule(base.length);
     } else {
       focusRule(Math.max(0,rows.findIndex(r=>r.id===selectedRuleId)));
@@ -419,7 +458,7 @@ export function Policies() {
               {t.console.actions}
               <ArrowUpRight size={14} aria-hidden="true" />
             </Link>
-            <Link className="btn-quiet" to={'/audit?tool=' + encodeURIComponent(selectedTool)}>
+            <Link className="btn-quiet" to={'/records?tool_name=' + encodeURIComponent(selectedTool)}>
               {G.detailAuditLink}
               <ArrowUpRight size={14} aria-hidden="true" />
             </Link>
@@ -880,12 +919,12 @@ export function Policies() {
                           {admin && (
                             <button
                               type="button"
-                              disabled={busy || missingReviewer >= 0 || !draftYAML.trim()}
+                              disabled={busy || staleBase || missingReviewer >= 0 || !draftYAML.trim() || !actionInfo?.can_release || actionInfo.tool !== selectedTool}
                               aria-describedby="save-release-hint"
                               onClick={() => void saveRelease()}
                               className="btn-primary"
                             >
-                              {t.releases.saveDraft}
+                              {impact ? t.releases.saveDraft : cat('impact')}
                             </button>
                           )}
                         </div>
@@ -902,6 +941,13 @@ export function Policies() {
                           <span id="save-release-hint">{t.releases.saveDraftHint}</span>
                         </p>
                       )}
+                      {staleBase && activePolicy && <Note kind="warn">{cat('previewAgain')} <button type="button" className="btn-link" disabled={busy}
+                        onClick={() => { syncDraftFromPolicy(activePolicy); setImpact(undefined); }}>{cat('resetDraft')}</button></Note>}
+                      {!staleBase && impact?.report && impact.tool === selectedTool && impact.yaml === draftYAML && <div className="space-y-3 border-b border-border p-4">
+                        <p className="text-sm font-medium">{impact.scope === 'shared' ? cat('scopeAll') : cat('scopeHere')}</p>
+                        <RuleDiff before={impact.base_yaml!} after={draftYAML}/>
+                        <ReportView report={impact.report} tenant={impact.tenant_id}/>
+                      </div>}
 
                       {!admin && <div className="border-b border-border p-3 text-xs">{meta?.demo_mode ? cat('demoDraft') : cat('draftOnly')}</div>}
                       {editorMode === 'visual' ? (

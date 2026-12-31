@@ -5,6 +5,7 @@ package local
 import (
 	"fmt"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,8 @@ type pendingNotification struct {
 	body    string
 }
 
+var reminderBindingID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,96}$`)
+
 // ValidateRule checks that a reminder rule uses only supported real fields and
 // safe bounded path matching patterns.
 func ValidateRule(r *ReminderRule) error {
@@ -24,6 +27,12 @@ func ValidateRule(r *ReminderRule) error {
 		return fmt.Errorf("%w: rule name must be 1..120 characters", ErrInvalidInput)
 	}
 	r.ProjectID = strings.TrimSpace(r.ProjectID)
+	if r.MCPBindingID != "" {
+		r.MCPBindingID = strings.TrimSpace(r.MCPBindingID)
+		if !reminderBindingID.MatchString(r.MCPBindingID) {
+			return fmt.Errorf("%w: invalid mcp_binding_id", ErrInvalidInput)
+		}
+	}
 	r.PathPattern = strings.TrimSpace(strings.ReplaceAll(r.PathPattern, "\\", "/"))
 	r.PathPattern = strings.TrimPrefix(r.PathPattern, "./")
 	if strings.HasPrefix(r.PathPattern, "/") || strings.Contains(r.PathPattern, "..") {
@@ -130,6 +139,9 @@ func eventCandidatePaths(ev ActivityEvent) []string {
 // and returns the exact project-relative paths that satisfied the rule's path
 // filter (preserving event order).
 func MatchRuleDetail(r ReminderRule, ev ActivityEvent) (bool, []string) {
+	if r.MCPBindingID != "" && r.MCPBindingID != ev.MCPBindingID {
+		return false, nil
+	}
 	if r.ProjectID != "" && r.ProjectID != ev.ProjectID {
 		return false, nil
 	}
@@ -149,6 +161,14 @@ func MatchRuleDetail(r ReminderRule, ev ActivityEvent) (bool, []string) {
 	if len(r.Tools) > 0 {
 		matchedTool := false
 		for _, t := range r.Tools {
+			// Tool names in a specific MCP contract are case-sensitive.
+			if r.MCPBindingID != "" {
+				if t == ev.MCPTool {
+					matchedTool = true
+					break
+				}
+				continue
+			}
 			if strings.EqualFold(t, ev.ToolName) || (ev.MCPTool != "" && strings.EqualFold(t, ev.MCPTool)) {
 				matchedTool = true
 				break
@@ -287,7 +307,7 @@ func (s *Store) evaluateRulesLocked(st *persistedState, ev ActivityEvent) (int, 
 		}
 
 		matched, matchedPaths := MatchRuleDetail(r, ev)
-		if !matched {
+		if !matched || (r.MCPBindingID != "" && !mcpReminderScope(st, ev)) {
 			continue
 		}
 
@@ -301,13 +321,13 @@ func (s *Store) evaluateRulesLocked(st *persistedState, ev ActivityEvent) (int, 
 		}
 		curCooldownKey := alertCooldownKey(alertPath, alertMatchedPaths)
 
-		// Check cooldown throttling against most recent alert for this rule + project + matched target.
+		// A connection rule spans both proxy and Hook-enriched project IDs.
 		throttled := false
 		if r.CooldownSeconds > 0 {
 			cutoff := now.Add(-time.Duration(r.CooldownSeconds) * time.Second)
 			for i := len(st.Alerts) - 1; i >= 0; i-- {
 				prev := st.Alerts[i]
-				if prev.RuleID == r.ID && prev.ProjectID == ev.ProjectID && alertCooldownKey(prev.RelativePath, prev.MatchedPaths) == curCooldownKey {
+				if prev.RuleID == r.ID && (r.MCPBindingID != "" || prev.ProjectID == ev.ProjectID) && alertCooldownKey(prev.RelativePath, prev.MatchedPaths) == curCooldownKey {
 					if prev.MatchedAt.After(cutoff) {
 						throttled = true
 					}
@@ -461,6 +481,10 @@ func (s *Store) DeleteRule(id string) error {
 }
 
 type RulePreview struct {
+	From           *time.Time      `json:"from,omitempty"`
+	To             *time.Time      `json:"to,omitempty"`
+	Skipped        map[string]int  `json:"skipped,omitempty"`
+	Throttled      int             `json:"throttled"`
 	TotalEvaluated int             `json:"total_evaluated"`
 	MatchedCount   int             `json:"matched_count"`
 	Samples        []ActivityEvent `json:"samples"`
@@ -473,7 +497,7 @@ func (s *Store) PreviewRule(r ReminderRule) (RulePreview, error) {
 	if err := ValidateRule(&r); err != nil {
 		return RulePreview{}, err
 	}
-	var out RulePreview
+	out := RulePreview{Skipped: make(map[string]int)}
 	err := s.withLock(func() error {
 		st, err := s.loadStateLocked()
 		if err != nil {
@@ -499,6 +523,7 @@ func (s *Store) PreviewRule(r ReminderRule) (RulePreview, error) {
 				continue
 			}
 			ev := item.event
+			ev.MCPBindingID, ev.ProxyDedupKey = "", ""
 			if s.checkIngestAuthorizedLocked(&st, ev) != "" {
 				continue
 			}
@@ -522,26 +547,62 @@ func (s *Store) PreviewRule(r ReminderRule) (RulePreview, error) {
 			view = append(view, ev)
 		}
 
-		out.TotalEvaluated = len(view)
+		// Replay in observation order. Model cooldown with event timestamps,
+		// never the wall clock or the user's existing delivery history.
+		slices.SortStableFunc(view, func(a, b ActivityEvent) int { return a.ObservedAt.Compare(b.ObservedAt) })
+		last := make(map[[2]string]time.Time)
 		out.Samples = []ActivityEvent{}
-		for i := len(view) - 1; i >= 0; i-- {
+		for i, ev := range view {
+			if r.ProjectID != "" && r.ProjectID != ev.ProjectID || r.MCPBindingID != "" && r.MCPBindingID != ev.MCPBindingID {
+				continue
+			}
+			if ev.MCPBindingID != "" {
+				if !mcpReminderScope(&st, ev) {
+					out.Skipped["scope"]++
+					continue
+				}
+			} else if s.checkIngestAuthorizedLocked(&st, ev) != "" {
+				out.Skipped["scope"]++
+				continue
+			}
+			if r.PathPattern != "" && len(eventCandidatePaths(ev)) == 0 && (ev.ActionType == "file_edit" || ev.ActionType == "file_read") {
+				out.Skipped["path"]++
+				continue
+			}
+			if out.From == nil {
+				out.From = &view[i].ObservedAt
+			}
+			out.To = &view[i].ObservedAt
+			out.TotalEvaluated++
 			if ok, matchedPaths := MatchRuleDetail(r, view[i]); ok {
 				out.MatchedCount++
-				if len(out.Samples) < 10 {
-					sample := view[i]
-					if len(matchedPaths) > 0 {
-						sample.RelativePath = matchedPaths[0]
-						if len(matchedPaths) > 1 {
-							sample.RelativePaths = matchedPaths
-						} else {
-							sample.RelativePaths = nil
-						}
-						sample.Summary = buildSafeSummary(sample.ToolName, sample.ActionType, sample.RelativePath, sample.RelativePaths, sample.MCPServer, sample.MCPTool, sample.Outcome)
-					}
-					out.Samples = append(out.Samples, sample)
+				scope := ev.ProjectID
+				if r.MCPBindingID != "" {
+					scope = r.MCPBindingID
 				}
+				key := [2]string{scope, alertCooldownKey("", matchedPaths)}
+				if at, ok := last[key]; ok && ev.ObservedAt.Sub(at) < time.Duration(r.CooldownSeconds)*time.Second {
+					out.Throttled++
+				} else {
+					last[key] = ev.ObservedAt
+				}
+				if len(out.Samples) == 10 {
+					out.Samples = out.Samples[1:]
+				}
+				sample := view[i]
+				if len(matchedPaths) > 0 {
+					sample.RelativePath = matchedPaths[0]
+					if len(matchedPaths) > 1 {
+						sample.RelativePaths = matchedPaths
+					} else {
+						sample.RelativePaths = nil
+					}
+					sample.Summary = buildSafeSummary(sample.ToolName, sample.ActionType, sample.RelativePath, sample.RelativePaths, sample.MCPServer, sample.MCPTool, sample.Outcome)
+				}
+				out.Samples = append(out.Samples, sample)
 			}
 		}
+		slices.Reverse(out.Samples)
 		return nil
 	})
 	return out, err

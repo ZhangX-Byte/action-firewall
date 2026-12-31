@@ -67,6 +67,7 @@ executor:
   endpoint: http://127.0.0.1:18999/mcp
   mcp_tool: write_entry
   mcp_query_tool: query_entry
+  mcp_query_tool_contract_sha256: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
   mcp_token_env: DOWNSTREAM_MCP_TOKEN
   mcp_tool_contract_sha256: 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
   mcp_allow_loopback: true
@@ -79,6 +80,16 @@ executor:
 	}
 	if len(bundles) != 1 || bundles[0].Executor.Protocol != bundle.ExecutorMCP || bundles[0].Executor.MCPTool != "write_entry" {
 		t.Fatalf("unexpected loaded bundle: %+v", bundles)
+	}
+	queryPin := "  mcp_query_tool_contract_sha256: " + strings.Repeat("a", 64) + "\n"
+	noQuery := strings.Replace(validYAML, "  mcp_query_tool: query_entry\n", "", 1)
+	for _, bad := range []string{strings.Replace(validYAML, queryPin, "", 1), strings.Replace(validYAML, queryPin, "  mcp_query_tool_contract_sha256: invalid\n", 1), noQuery} {
+		if _, err := bundle.Load(writeBundleFiles(t, t.TempDir(), bad), bundle.Options{}); err == nil || !strings.Contains(err.Error(), "mcp_query_tool_contract_sha256") {
+			t.Fatalf("missing or invalid query pin accepted: %v", err)
+		}
+	}
+	if _, err := bundle.Load(writeBundleFiles(t, t.TempDir(), strings.Replace(noQuery, queryPin, "", 1)), bundle.Options{}); err != nil {
+		t.Fatalf("manual reconciliation should not require a query pin: %v", err)
 	}
 
 	// P1-1: Refuse missing mcp_tool_contract_sha256 on mcp/v1.

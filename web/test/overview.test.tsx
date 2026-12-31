@@ -39,9 +39,11 @@ test('overview and combined Inbox tabs use the same pending and exception counts
 test('overview requests pending records directly and Inbox sends scenario with search and page offset', async () => {
   const previous = globalThis.fetch;
   const requests: URL[] = [];
+  const signals: AbortSignal[] = [];
   const ctrl = new AbortController();
   globalThis.fetch = async (path, options) => {
-    assert.equal(options?.signal, ctrl.signal);
+    assert.ok(options?.signal && !options.signal.aborted);
+    signals.push(options.signal);
     requests.push(new URL(String(path), 'https://console.test'));
     return Response.json({ items: [] });
   };
@@ -51,6 +53,8 @@ test('overview requests pending records directly and Inbox sends scenario with s
     await api.queue('', 'exceptions', '', '', 0, ctrl.signal, '', '__unassigned__');
     await api.queue('', 'all', '', 'refund_order', 0, ctrl.signal);
     assert.equal(requests.length, 4);
+    ctrl.abort();
+    assert.ok(signals.every(s => s.aborted && s.reason === ctrl.signal.reason));
     assert.ok(requests.every((url) => url.pathname === '/api/v1/intents'));
     const [overview, scenario, standalone, tool] = requests.map((url) => url.searchParams);
     assert.equal(overview.get('view'), 'attention');

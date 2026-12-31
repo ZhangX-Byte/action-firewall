@@ -772,10 +772,17 @@ func encodeScopeProjection(st persistedState) ([]byte, error) {
 		}
 		clients := make(map[string]ClientScope, len(p.ClientScopes))
 		for k, v := range p.ClientScopes {
+			// All managed events for a project/client use the same command.
+			// Never project the command itself or hash an observed shell command to disk.
+			var installed string
+			if len(v.ManagedHooks) != 0 {
+				installed = v.ManagedHooks[0].CommandSHA256
+			}
 			clients[k] = ClientScope{
-				ConfigPath: v.ConfigPath,
-				Categories: slices.Clone(v.Categories),
-				MCPTools:   slices.Clone(v.MCPTools),
+				ConfigPath:          v.ConfigPath,
+				Categories:          slices.Clone(v.Categories),
+				MCPTools:            slices.Clone(v.MCPTools),
+				IngestCommandSHA256: installed,
 			}
 		}
 		proj.Projects = append(proj.Projects, ScopeProject{
@@ -1817,7 +1824,7 @@ func (s *Store) readSpoolLocked() []spoolEntry {
 			continue
 		}
 		var ev ActivityEvent
-		if err := json.Unmarshal(raw, &ev); err != nil {
+		if err := json.Unmarshal(raw, &ev); err != nil || ValidateEventInput(&ev) != nil {
 			out = append(out, spoolEntry{path: full, malformed: true, reason: "malformed_spool"})
 			continue
 		}
@@ -2376,8 +2383,7 @@ func (s *Store) RemoveProject(projectID string, deleteEvents bool) error {
 			kept := make([]ActivityEvent, 0, len(events))
 			for _, ev := range events {
 				if ev.ProjectID == projectID {
-					st.Tombstones[ev.DedupKey] = now
-					delete(st.CommittedEvents, ev.DedupKey)
+					st.tombstoneEvent(ev, now)
 					continue
 				}
 				kept = append(kept, ev)
@@ -2737,6 +2743,14 @@ func (s *Store) ListEvents(f EventFilter) (EventPage, error) {
 	return page, err
 }
 
+func (st *persistedState) tombstoneEvent(ev ActivityEvent, now time.Time) {
+	st.Tombstones[ev.DedupKey] = now
+	if ev.ProxyDedupKey != "" {
+		st.Tombstones[ev.ProxyDedupKey] = now
+	}
+	delete(st.CommittedEvents, ev.DedupKey)
+}
+
 // DeleteEvent deletes one record, removes associated alerts, and writes a tombstone
 // so a stale spool entry or replay cannot resurrect it. Pending spool items are
 // durably committed first so an ErrNotFound never loses queued events.
@@ -2767,8 +2781,7 @@ func (s *Store) DeleteEvent(id string) error {
 			return ErrNotFound
 		}
 		target := events[idx]
-		st.Tombstones[target.DedupKey] = s.now()
-		delete(st.CommittedEvents, target.DedupKey)
+		st.tombstoneEvent(target, s.now())
 		events = append(events[:idx], events[idx+1:]...)
 		keptAlerts := make([]LocalAlert, 0, len(st.Alerts))
 		for _, al := range st.Alerts {
@@ -2804,8 +2817,7 @@ func (s *Store) ClearEvents(projectID string) (int, error) {
 		kept := make([]ActivityEvent, 0, len(events))
 		for _, ev := range events {
 			if projectID == "" || ev.ProjectID == projectID {
-				st.Tombstones[ev.DedupKey] = now
-				delete(st.CommittedEvents, ev.DedupKey)
+				st.tombstoneEvent(ev, now)
 				removed++
 				continue
 			}

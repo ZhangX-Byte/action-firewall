@@ -12,6 +12,8 @@ export interface VisualClause {
   key: string;
   operator: VisualOperator;
   valueKind: ValueKind;
+  // "100" and 100 are different CEL literals, even in a comma-separated input.
+  listKind?: 'number' | 'string';
   /** Raw text input in form; interpreted according to valueKind (numbers kept exact, never unit-converted). */
   value: string;
 }
@@ -187,11 +189,11 @@ function parseLiteralRHS(rhs: string): { valueKind: ValueKind; value: string } |
   return null;
 }
 
-function parseListLiteralRHS(rhs: string): { valueKind: 'list'; value: string } | null {
+function parseListLiteralRHS(rhs: string): Pick<VisualClause, 'listKind' | 'value'> | null {
   const s = rhs.trim();
   if (!s.startsWith('[') || !s.endsWith(']')) return null;
   const inner = s.slice(1, -1).trim();
-  if (!inner) return { valueKind: 'list', value: '' };
+  if (!inner) return { listKind: 'string', value: '' };
 
   const items: string[] = [];
   let quote: '"' | "'" | null = null;
@@ -226,11 +228,11 @@ function parseListLiteralRHS(rhs: string): { valueKind: 'list'; value: string } 
     if (!lit || (lit.valueKind !== 'string' && lit.valueKind !== 'number')) return null;
     if (elemKind && elemKind !== lit.valueKind) return null;
     elemKind = lit.valueKind;
-    // Reject strings containing commas because the compact comma-separated form input would be ambiguous.
-    if (lit.valueKind === 'string' && lit.value.includes(',')) return null;
+    // Keep ambiguous or whitespace-sensitive lists in the raw CEL editor.
+    if (lit.valueKind === 'string' && (!lit.value || lit.value.trim() !== lit.value || /[,\r\n]/.test(lit.value))) return null;
     parsed.push(lit.value);
   }
-  return { valueKind: 'list', value: parsed.join(', ') };
+  return { listKind: elemKind!, value: parsed.join(', ') };
 }
 
 function parseSingleClause(clause: string): VisualClause | null {
@@ -312,6 +314,7 @@ function parseSingleClause(clause: string): VisualClause | null {
       key: field.key,
       operator: 'in',
       valueKind: 'list',
+      listKind: list.listKind,
       value: list.value,
     };
   }
@@ -367,8 +370,10 @@ export function serializeVisualClause(clause: VisualClause): string {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
-    const allNumeric = rawItems.length > 0 && rawItems.every((x) => /^-?\d+(\.\d+)?$/.test(x));
-    const listExpr = rawItems.map((x) => (allNumeric ? x : JSON.stringify(x))).join(', ');
+    if (clause.listKind === 'number' && rawItems.some(x => !/^-?\d+(\.\d*)?$/.test(x))) {
+      throw new Error('Invalid numeric list');
+    }
+    const listExpr = rawItems.map((x) => clause.listKind === 'number' ? x : JSON.stringify(x)).join(', ');
     return `${lhs} in [${listExpr}]`;
   }
   if (clause.valueKind === 'boolean') {
@@ -482,9 +487,7 @@ export function serializePolicyYAML(doc: PolicyDraftDocument): string {
       } else if (r.approval_route.trim()) {
         lines.push(`    approval_route: ${yamlScalar(r.approval_route.trim())}`);
       }
-      if (r.disallow_self_approval) {
-        lines.push('    disallow_self_approval: true');
-      }
+      lines.push(`    disallow_self_approval: ${r.disallow_self_approval}`);
     }
     const notify = r.notify.map((n) => n.trim()).filter(Boolean);
     if (notify.length > 0) {

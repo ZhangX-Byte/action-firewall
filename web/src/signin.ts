@@ -1,6 +1,7 @@
 import { api, ApiError } from './api';
 import { isLive } from './live';
 import { getStoredToken, startSession } from './session';
+import { teamCallbackState } from './workspace';
 
 // The way to the page of an identity provider and back. The gateway makes state and verifier,
 // this tab keeps them: an answer that was not asked for here counts for nothing.
@@ -23,7 +24,7 @@ export function takeAnswer(): void {
     from = JSON.parse(sessionStorage.getItem(DEPARTURE) || 'null') as Departure | null;
     sessionStorage.removeItem(DEPARTURE);
   } catch { /* the answer is refused below */ }
-  history.replaceState(null, '', from?.back || '/');
+  history.replaceState(from ? teamCallbackState() : null, '', from?.back || '/');
   // A link with an answer that nobody here has asked for does not disturb who is signed in.
   if ((query.has('code') || query.has('error')) && (from || !getStoredToken())) answer = { query, from };
 }
@@ -61,5 +62,7 @@ export async function startSignIn(provider: string): Promise<void> {
 // The provider still knows the browser. Without this one click would sign the last person in again.
 export function noteSignedOut(): void {
   if (isLive) return;
+  answer = session = undefined;
+  try { sessionStorage.removeItem(DEPARTURE); } catch { /* not persisted */ }
   try { localStorage.setItem(SIGNED_OUT, '1'); } catch { /* the provider decides */ }
 }

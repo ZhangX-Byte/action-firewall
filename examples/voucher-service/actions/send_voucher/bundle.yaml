@@ -31,3 +31,4 @@ limits:
 
 approval:
   ttl: 2h
+  distinct_approvers: true

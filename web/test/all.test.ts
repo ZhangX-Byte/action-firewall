@@ -8,3 +8,5 @@ import './watches.test';
 import './policyBuilder.test';
 import './overview.test';
 import './local.test';
+import './recordRule.test';
+import './workspace.test';

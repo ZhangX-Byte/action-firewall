@@ -29,13 +29,14 @@ const (
 
 // Config configures an MCP Streamable HTTP downstream executor.
 type Config struct {
-	Endpoint           string
-	ToolName           string
-	QueryToolName      string
-	DownstreamToken    string
-	ToolContractSHA256 string
-	AllowLoopback      bool
-	VerifiesCredential bool
+	Endpoint                string
+	ToolName                string
+	QueryToolName           string
+	DownstreamToken         string
+	ToolContractSHA256      string
+	QueryToolContractSHA256 string
+	AllowLoopback           bool
+	VerifiesCredential      bool
 	// HTTPClient is optional (used in tests). If nil, a hardened per-call
 	// transport with redirect refusal and outbound IP validation is used.
 	HTTPClient *http.Client
@@ -178,6 +179,9 @@ func ValidateEndpoint(raw string, allowLoopback bool) (*url.URL, bool, error) {
 	isLoopbackHost := host == "localhost"
 	if ip := net.ParseIP(host); ip != nil {
 		isLoopbackHost = ip.IsLoopback()
+		if err := CheckOutboundIP(ip, isLoopbackHost); err != nil {
+			return nil, false, err
+		}
 	}
 	if isLoopbackHost {
 		if !allowLoopback {
@@ -195,10 +199,15 @@ func ValidateEndpoint(raw string, allowLoopback bool) (*url.URL, bool, error) {
 // MCP traffic, blocking link-local/metadata/multicast/unspecified targets and
 // enforcing strict loopback isolation.
 func CheckOutboundIP(ip net.IP, expectLoopback bool) error {
-	if ip == nil {
-		return errors.New("empty IP address")
+	if ip.To16() == nil {
+		return errors.New("invalid IP address")
 	}
-	if ip.IsUnspecified() || ip.IsMulticast() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
+	// Shared address space includes cloud metadata targets. Check To4 so
+	// IPv4-mapped IPv6 answers follow the same boundary as IPv4 literals.
+	v4 := ip.To4()
+	shared := v4 != nil && v4[0] == 100 && v4[1] >= 64 && v4[1] <= 127 // 100.64.0.0/10
+	if (v4 != nil && v4[0] == 0) || shared ||
+		ip.Equal(net.ParseIP("fd00:ec2::254")) || (!ip.IsLoopback() && !ip.IsGlobalUnicast()) {
 		return fmt.Errorf("refusing outbound connection to restricted IP %s", ip.String())
 	}
 	if expectLoopback {
@@ -227,8 +236,25 @@ func (e Executor) newHTTPClient(expectLoopback bool, tracker *writeTrackerTransp
 			},
 		}
 	}
+	tracker.base = NewOutboundTransport(expectLoopback)
+	return &http.Client{
+		Transport: tracker,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+}
+
+// NewOutboundTransport is shared by probe, gateway and worker connections.
+// Resolve once per dial, validate the entire answer and connect to a checked
+// numeric address. The request hostname remains the TLS verification name.
+func NewOutboundTransport(expectLoopback bool) *http.Transport {
+	return outboundTransport(expectLoopback, net.DefaultResolver.LookupIPAddr)
+}
+
+func outboundTransport(expectLoopback bool, lookup func(context.Context, string) ([]net.IPAddr, error)) *http.Transport {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: -1}
-	tr := &http.Transport{
+	return &http.Transport{
 		Proxy:               nil, // never silently route through ambient HTTP_PROXY
 		DisableKeepAlives:   true,
 		TLSHandshakeTimeout: 10 * time.Second,
@@ -237,7 +263,9 @@ func (e Executor) newHTTPClient(expectLoopback bool, tracker *writeTrackerTransp
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", errDialBeforeSend, err)
 			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
+			ctx, cancel := context.WithTimeout(ctx, dialer.Timeout)
+			defer cancel()
+			ips, err := lookup(ctx, host)
 			if err != nil || len(ips) == 0 {
 				return nil, fmt.Errorf("%w: resolve %s: %v", errDialBeforeSend, host, err)
 			}
@@ -255,13 +283,6 @@ func (e Executor) newHTTPClient(expectLoopback bool, tracker *writeTrackerTransp
 				lastErr = err
 			}
 			return nil, fmt.Errorf("%w: %v", errDialBeforeSend, lastErr)
-		},
-	}
-	tracker.base = tr
-	return &http.Client{
-		Transport: tracker,
-		CheckRedirect: func(*http.Request, []*http.Request) error {
-			return http.ErrUseLastResponse
 		},
 	}
 }
@@ -292,29 +313,27 @@ func (e Executor) connect(ctx context.Context, tracker *writeTrackerTransport) (
 	return session, nil
 }
 
-// verifyContractBeforeSend checks the downstream server's advertised tool list
-// against the pinned contract SHA-256 BEFORE sending any write tool call.
-// Controlled MCP execution strictly requires a pinned 64-hex SHA-256 digest so
-// schema/capability drift during approval always blocks execution (P1-1).
-func (e Executor) verifyContractBeforeSend(ctx context.Context, session *mcp.ClientSession, capture *ExactToolListCapture) error {
-	if !isValidSHA256Hex(e.cfg.ToolContractSHA256) {
-		return fmt.Errorf("%w: pinned mcp_tool_contract_sha256 is required before controlled MCP execution", executor.ErrNotSent)
-	}
+// Check a fresh, exact tools/list on the same session immediately before
+// every call. A read-only hint cannot replace the operator's contract pin.
+func verifyContractBeforeSend(ctx context.Context, session *mcp.ClientSession, capture *ExactToolListCapture, name, pin string, query bool) error {
 	tools, err := ListToolsExact(ctx, session, capture, 32)
 	if err != nil {
 		return fmt.Errorf("%w: failed to verify downstream tool contract: %v", executor.ErrNotSent, err)
 	}
-	matched, ok := tools[e.cfg.ToolName]
+	matched, ok := tools[name]
 	if !ok || matched == nil {
-		return fmt.Errorf("%w: downstream tool %q not advertised by MCP server", executor.ErrNotSent, e.cfg.ToolName)
+		return fmt.Errorf("%w: downstream tool %q not advertised by MCP server", executor.ErrNotSent, name)
+	}
+	if a := matched.Annotations; query && (a == nil || !a.ReadOnlyHint || a.DestructiveHint != nil && *a.DestructiveHint) {
+		return fmt.Errorf("%w: MCP query tool %q must explicitly declare read-only access", executor.ErrNotSent, name)
 	}
 	got, err := ToolContractSHA256(matched)
 	if err != nil {
 		return fmt.Errorf("%w: %v", executor.ErrNotSent, err)
 	}
-	if got != e.cfg.ToolContractSHA256 {
+	if got != pin {
 		return fmt.Errorf("%w: downstream tool %q contract drifted (expected %s, got %s); re-confirmation required",
-			executor.ErrNotSent, e.cfg.ToolName, e.cfg.ToolContractSHA256, got)
+			executor.ErrNotSent, name, pin, got)
 	}
 	return nil
 }
@@ -386,7 +405,7 @@ func (e Executor) Execute(ctx context.Context, r executor.Request) (json.RawMess
 	}
 	defer func() { _ = session.Close() }()
 
-	if err := e.verifyContractBeforeSend(ctx, session, tracker.toolCapture); err != nil {
+	if err := verifyContractBeforeSend(ctx, session, tracker.toolCapture, e.cfg.ToolName, e.cfg.ToolContractSHA256, false); err != nil {
 		return nil, err
 	}
 
@@ -427,6 +446,9 @@ func (q QueryExecutor) Query(ctx context.Context, req executor.QueryRequest) (ex
 	if strings.TrimSpace(q.cfg.QueryToolName) == "" {
 		return executor.QueryResult{Status: executor.QueryIndeterminate, VerifiesCredential: q.cfg.VerifiesCredential}, nil
 	}
+	if q.cfg.QueryToolName == q.cfg.ToolName || !isValidSHA256Hex(q.cfg.QueryToolContractSHA256) {
+		return executor.QueryResult{Status: executor.QueryIndeterminate, Reason: "QUERY_CONTRACT_REQUIRED"}, nil
+	}
 	tracker := &writeTrackerTransport{
 		downstreamToken: q.cfg.DownstreamToken,
 		credential:      req.Credential,
@@ -436,6 +458,7 @@ func (q QueryExecutor) Query(ctx context.Context, req executor.QueryRequest) (ex
 		attemptID:       req.AttemptID,
 		actionHash:      req.ActionHash,
 		trackWrites:     false,
+		toolCapture:     NewExactToolListCapture(),
 	}
 	session, err := q.connect(ctx, tracker)
 	if err != nil {
@@ -443,6 +466,9 @@ func (q QueryExecutor) Query(ctx context.Context, req executor.QueryRequest) (ex
 	}
 	defer func() { _ = session.Close() }()
 
+	if err := verifyContractBeforeSend(ctx, session, tracker.toolCapture, q.cfg.QueryToolName, q.cfg.QueryToolContractSHA256, true); err != nil {
+		return executor.QueryResult{Status: executor.QueryIndeterminate, Reason: "QUERY_CONTRACT_UNVERIFIED"}, nil
+	}
 	res, err := session.CallTool(ctx, &mcp.CallToolParams{
 		Name: q.cfg.QueryToolName,
 		Arguments: map[string]any{

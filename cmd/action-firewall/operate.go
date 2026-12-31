@@ -52,6 +52,9 @@ func runMigrate(args []string, out io.Writer) error {
 	for _, m := range applied {
 		fmt.Fprintln(out, "applied", m.Name)
 	}
+	if err := mysql.New(db).Ready(ctx); err != nil {
+		return fmt.Errorf("schema is not ready; use the migrations directory shipped with this binary (-migrations): %w", err)
+	}
 	fmt.Fprintf(out, "schema is up to date, %d new migrations\n", len(applied))
 	return nil
 }

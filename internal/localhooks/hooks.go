@@ -27,6 +27,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/ZhangX-Byte/action-firewall/internal/local"
 	"github.com/pelletier/go-toml/v2"
@@ -469,6 +470,9 @@ func eventsForClient(client string) []string {
 // buildCommand constructs a portable, properly quoted hook command invoking
 // `action-firewall hooks ingest` with explicit source, project, and data-dir.
 func buildCommand(binPath, client, projectPath, dataDir string) string {
+	if runtime.GOOS == "windows" && !safeWindowsHookArgs(binPath, client, projectPath, dataDir) {
+		return ""
+	}
 	args := []string{
 		quoteShellArg(binPath),
 		"hooks", "ingest",
@@ -483,10 +487,21 @@ func buildCommand(binPath, client, projectPath, dataDir string) string {
 
 func quoteShellArg(s string) string {
 	if runtime.GOOS == "windows" {
-		return `"` + strings.ReplaceAll(s, `"`, `\"`) + `"`
+		return `"` + s + `"`
 	}
 	// POSIX single-quote escaping: completely safe against $, `, spaces, Unicode.
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// Windows clients may interpret command strings with different shells. Do
+// not emit a command when quoting alone cannot preserve a literal argument.
+func safeWindowsHookArgs(args ...string) bool {
+	for _, s := range args {
+		if strings.ContainsAny(s, "\"%!$`&|<>^") || strings.HasSuffix(s, `\`) || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+			return false
+		}
+	}
+	return true
 }
 
 type hookOwnership int
@@ -988,7 +1003,13 @@ func buildPlan(op string, opts Options, hookLockHeld bool) (*Plan, error) {
 
 	events := eventsForClient(client)
 	matcher := buildMatcher(client, cats, opts.MCPTools)
-	cmd := buildCommand(binPath, client, canonProj, dataDir)
+	var cmd string
+	if op == "install" {
+		cmd = buildCommand(binPath, client, canonProj, dataDir)
+		if cmd == "" || (runtime.GOOS == "windows" && !safeWindowsHookArgs(cfgPath, strings.Join(opts.MCPTools, ","))) {
+			return nil, errors.New("unsafe Windows hook argument: use paths and tool names without shell expansion, control characters or trailing backslashes")
+		}
+	}
 	var snap local.ReadOnlySnapshot
 	if hookLockHeld {
 		snap, err = local.ReadStateUnderHookLock(dataDir)
@@ -2360,6 +2381,9 @@ func computeConfirmDigest(op, client, proj, cfg string, before, after []byte, au
 }
 
 func formatHooksCommand(verb, client, projectPath, dataDir, cfgPath string, categories, mcpTools []string, includeDataDir, includeConfig, includeTools bool, confirmDigest string, useApply bool) string {
+	if runtime.GOOS == "windows" && !safeWindowsHookArgs(projectPath, dataDir, cfgPath, strings.Join(mcpTools, ","), strings.Join(categories, ",")) {
+		return "" // Never suggest a potentially unsafe repair/removal command.
+	}
 	parts := []string{
 		"action-firewall", "hooks", verb,
 		"--client", client,

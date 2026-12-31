@@ -14,6 +14,13 @@ policies:
     decision: approve
     reason_code: LARGE_VOUCHER
     approval_route: support_lead
+    disallow_self_approval: true
+  - id: finance-review
+    condition: action.arguments["amount"] > 100
+    decision: approve
+    reason_code: FINANCE_REVIEW
+    approval_route: finance
+    disallow_self_approval: true
   - id: small-voucher
     condition: action.arguments["amount"] <= 100
     decision: allow

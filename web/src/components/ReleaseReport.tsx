@@ -2,6 +2,8 @@ import { AlertTriangle, ExternalLink } from 'lucide-react';
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { fill, useI18n } from '../i18n';
+import { useCatalog } from '../i18n/catalog';
+import { useWords } from '../i18n/words';
 import { bySeverity, isWeaker, pairsOf, shadowSummary, sumOf, untested, type Pair } from '../releases';
 import type { ReleaseReport, ReportAnswer, ReportChanges, ReportExample, RuleChange, ShadowCount } from '../types';
 import { HEADING, word } from './Checks';
@@ -42,11 +44,16 @@ function Pairs({ pairs }: { pairs: Pair[] }) {
 
 function Answer({ answer, foreign }: { answer: ReportAnswer; foreign?: boolean }) {
   const { t } = useI18n();
+  const cat = useCatalog();
+  const words = useWords();
   const P = t.releases.report;
   return (
     <div className="min-w-0 flex-1 basis-40">
       <p className="text-slate-800">{word(P.answers, answer.decision)}{answer.reason_code && <> · <code className="font-mono text-xs [overflow-wrap:anywhere]">{answer.reason_code}</code></>}</p>
       {!foreign && <p className="mt-0.5 text-xs text-slate-500 [overflow-wrap:anywhere]">{P.rules}: {answer.rules?.join(', ') || P.none}</p>}
+      {!foreign && Object.entries(answer.routes || {}).map(([id, blocked]) =>
+        <p key={id} className="text-xs [overflow-wrap:anywhere]">{cat('approver')}: {words.route(id)} · {blocked ? P.selfBanned : P.selfAllowed}</p>)}
+      {!foreign && <p className="text-xs [overflow-wrap:anywhere]">{cat('notify')}: {answer.notify?.join(', ') || P.none}</p>}
     </div>
   );
 }

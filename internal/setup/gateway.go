@@ -30,10 +30,7 @@ type gateway struct {
 func connect() (*gateway, error) {
 	raw := os.Getenv("AF_CONSOLE_URL")
 	tok := os.Getenv("AF_CONSOLE_TOKEN")
-	u, err := url.Parse(raw)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawPath != "" || (u.Path != "" && u.Path != "/") ||
-		strings.ContainsAny(raw, "?#") || strings.HasSuffix(u.Host, ":") ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())) {
+	if !ValidOrigin(raw) {
 		return nil, errors.New("set AF_CONSOLE_URL to a trusted HTTPS origin or an HTTP loopback IP origin")
 	}
 	if tok == "" || strings.ContainsAny(tok, " \r\n\t") {
@@ -42,6 +39,15 @@ func connect() (*gateway, error) {
 	return &gateway{strings.TrimSuffix(raw, "/"), tok, http.Client{Timeout: 45 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
+}
+
+// ValidOrigin is shared by the CLI and explicit, user-configured team links.
+// Never accept paths, credentials, query strings or browser URL backslashes.
+func ValidOrigin(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.Hostname() != "" && u.User == nil && u.RawPath == "" && (u.Path == "" || u.Path == "/") &&
+		!strings.ContainsAny(raw, "?#\\%") && !strings.HasSuffix(u.Host, ":") &&
+		(u.Scheme == "https" || u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback())
 }
 
 func (g *gateway) call(path string, body, dst any) error {
@@ -116,6 +122,7 @@ type registered struct {
 	CanEdit    bool                      `json:"can_edit,omitempty"`
 	CanRelease bool                      `json:"can_release,omitempty"`
 	Policy     string                    `json:"policy_version,omitempty"`
+	Scope      string                    `json:"policy_scope,omitempty"`
 	Seq        uint64                    `json:"policy_seq,omitempty"`
 	Watches    string                    `json:"watch_version,omitempty"`
 	RuleCount  int                       `json:"rule_count"`
@@ -125,15 +132,35 @@ type registered struct {
 	Routes     []string                  `json:"approval_routes,omitempty"`
 	Rules      []policy.RuleSummary      `json:"rules,omitempty"`
 	Alerts     []watch.PublicRuleSummary `json:"public_watches,omitempty"`
+	Connection *struct {
+		Mode   string            `json:"mode"`
+		Query  bool              `json:"supports_query"`
+		Direct string            `json:"direct_access"`
+		Last   *time.Time        `json:"last_received_at,omitempty"`
+		State  string            `json:"last_state,omitempty"`
+		Types  map[string]string `json:"fact_types"`
+	} `json:"connection,omitempty"`
 }
 
 type Request struct {
 	Command, Kind, Tool, Confirm string
 	Input, Cases                 []byte
 	AddRule                      bool
+	FromRecord                   string
+	Handoff                      *HandoffItem
+	Receipt                      string
 }
 
 func (r Request) check() error {
+	if r.Receipt != "" && (!receiptPattern.MatchString(r.Receipt) || r.Tool == "" || r.Command != "inspect" || r.Kind != "") {
+		return errors.New("--receipt requires an online handoff release id and --tool")
+	}
+	if r.Handoff != nil && (r.Command == "inspect" || r.Kind != "policy" && r.Kind != "watch" || r.FromRecord != "" || r.Cases != nil || r.AddRule || r.Handoff.Kind == "record") {
+		return errors.New("use one online policy or watch change; recording needs only inspect --online --tool NAME")
+	}
+	if r.FromRecord != "" && (!idPattern.MatchString(r.FromRecord) || r.Command == "inspect" || r.Kind != "policy" && r.Kind != "watch" || r.AddRule || r.Cases != nil) {
+		return errors.New("--from-record requires one online policy or watch change and no fixture")
+	}
 	if r.Tool != "" && (!toolPattern.MatchString(r.Tool) || redact.Text(r.Tool) != r.Tool) {
 		return errors.New("invalid tool name")
 	}
@@ -179,6 +206,9 @@ func Online(r Request) (any, error) {
 	if m.Who.ID == "" || m.Who.Tenant == "" {
 		return nil, errors.New("missing gateway identity")
 	}
+	if (r.Handoff != nil || r.Receipt != "") && m.Demo {
+		return nil, errors.New("handoffs require a team workspace")
+	}
 	result := map[string]any{"gateway": g.origin, "identity": m}
 	var a registered
 	var sc catalog
@@ -186,7 +216,11 @@ func Online(r Request) (any, error) {
 		Items []registered `json:"items"`
 	}
 	if r.Tool != "" {
-		if err := g.call("actions/"+r.Tool, nil, &a); err != nil {
+		path := "actions/" + r.Tool
+		if r.Command != "inspect" || r.Receipt != "" {
+			path += "?view=contract"
+		}
+		if err := g.call(path, nil, &a); err != nil {
 			return nil, err
 		}
 		if a.Tool != r.Tool {
@@ -204,6 +238,25 @@ func Online(r Request) (any, error) {
 		result["actions"] = tools.Items
 	}
 	if r.Command == "inspect" {
+		if r.Receipt != "" {
+			var v struct {
+				Tenant  string `json:"tenant_id"`
+				Release struct {
+					ID       string `json:"release_id"`
+					Tool     string `json:"tool"`
+					State    string `json:"state"`
+					Author   string `json:"author"`
+					Revision uint64 `json:"revision"`
+				} `json:"release"`
+			}
+			if err := g.call("policies/releases/"+r.Tool+"/"+r.Receipt, nil, &v); err != nil {
+				return nil, err
+			}
+			if v.Tenant != m.Who.Tenant || v.Release.ID != r.Receipt || v.Release.Tool != r.Tool || v.Release.Author == "" || v.Release.State == "" {
+				return nil, errBaseline
+			}
+			return map[string]any{"identity": m, "gateway": g.origin, "receipt": v.Release, "own_draft": v.Release.Author == m.Who.ID}, nil
+		}
 		if r.Kind == "watch" {
 			var options struct {
 				Tenant   string            `json:"tenant_id"`
@@ -300,6 +353,9 @@ func (g *gateway) prepareRules(r Request, m meta, a registered, result map[strin
 	if !a.Loaded || a.Policy == "" {
 		return nil, errors.New("unavailable action")
 	}
+	if r.FromRecord != "" || r.Handoff != nil {
+		return g.fromRecord(r, m, a)
+	}
 	if r.AddRule {
 		raw, err := g.appendRule(r, a, m.Who.Tenant)
 		if err != nil {
@@ -341,18 +397,30 @@ func (g *gateway) previewOrSave(r Request, a registered, result map[string]any, 
 	if r.Confirm != key {
 		return nil, errors.New("gateway change or baseline differs from preview, run plan again")
 	}
+	return g.save(r, a, result, path, body)
+}
+
+func (g *gateway) save(r Request, a registered, result map[string]any, path string, body any) (any, error) {
 	var receipt struct {
+		Tenant   string `json:"tenant_id,omitempty"`
 		Tool     string `json:"tool,omitempty"`
 		ID       string `json:"id,omitempty"`
 		Revision uint64 `json:"revision,omitempty"`
 		Release  *struct {
-			ID    string `json:"release_id"`
-			State string `json:"state"`
-			Tool  string `json:"tool"`
+			Author string `json:"author,omitempty"`
+			ID     string `json:"release_id"`
+			State  string `json:"state"`
+			Tool   string `json:"tool"`
 		} `json:"release,omitempty"`
 	}
 	if err := g.call(path, body, &receipt); err != nil {
 		return nil, err
+	}
+	if r.Handoff != nil {
+		m, ok := result["identity"].(meta)
+		if !ok || receipt.Tenant != m.Who.Tenant || receipt.Release == nil || receipt.Release.ID != result["handoff_id"] || receipt.Release.Author != m.Who.ID {
+			return nil, errors.New("uncertain handoff receipt, inspect the previewed id; do not resubmit")
+		}
 	}
 	if r.Kind == "policy" && (receipt.Release == nil || receipt.Release.ID == "" || receipt.Release.Tool != r.Tool || !strings.EqualFold(receipt.Release.State, "draft")) ||
 		r.Kind == "scenario" && (receipt.ID == "" || receipt.Revision == 0) || r.Kind == "gate" && !firewall.GateToolName(receipt.Tool) ||

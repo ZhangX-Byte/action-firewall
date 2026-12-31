@@ -1,14 +1,17 @@
 import { Check, CheckCircle2, Info, Link2, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, ApiError } from '../api';
 import { useAuth } from '../AuthContext';
 import { fill, useI18n } from '../i18n';
+import { useCatalog } from '../i18n/catalog';
 import { explainReleaseError } from '../i18n/explain';
-import { nextSteps, obstacle, PATH, reasonRequired, sharedWithOthers, validationTooOld, type ReleaseStep } from '../releases';
+import { findLiveHit, nextSteps, obstacle, PATH, reasonRequired, sharedWithOthers, validationTooOld, type MatchProgress, type ReleaseStep } from '../releases';
 import type { ActivePolicy, PolicyActivation, PolicyRelease, ReleaseState, ShadowCount, WaitingActions } from '../types';
 import { usePolling } from '../usePolling';
 import { HEADING, word } from './Checks';
 import { ReportView, ShadowView } from './ReleaseReport';
+import { RuleDiff } from './RuleDiff';
 import { CopyHash, Section, formatTime } from './ui';
 
 const PRIMARY = 'btn-primary';
@@ -58,6 +61,7 @@ function CopyLink() {
 // What becomes of the actions that wait, if this release replaces the policy in use.
 function Affected({ release, policy, waiting }: { release: PolicyRelease; policy: ActivePolicy; waiting?: WaitingActions }) {
   const { t } = useI18n();
+  const c = useCatalog();
   const R = t.releases;
   // The page shows the version of the file while the release in use does not fit.
   if (!policy.unavailable && release.policy_version === policy.policy_version) return <p>{R.waitingSame}</p>;
@@ -72,6 +76,7 @@ function Affected({ release, policy, waiting }: { release: PolicyRelease; policy
         </>
       )}
       {sharedWithOthers(policy) && <p>{R.waitingOthers}</p>}
+      {policy.policy_scope !== 'workspace' && !sharedWithOthers(policy) && <p>{c('scopeUnknown')}</p>}
     </div>
   );
 }
@@ -263,6 +268,44 @@ interface Shown {
 
 const PAGE = 5;
 
+function FirstMatch({ release, since }: { release: PolicyRelease; since: string }) {
+  const { token, meta } = useAuth();
+  const { t } = useI18n();
+  const c = useCatalog();
+  const [page, setPage] = useState<MatchProgress>();
+  const [state, setState] = useState<'idle' | 'loading' | 'error'>('idle');
+  const request = useRef<AbortController>();
+  const tenant = meta?.approver.tenant_id || '';
+  useEffect(() => {
+    setPage(undefined);
+    setState('idle');
+    return () => request.current?.abort();
+  }, [token, tenant, release.tool, release.release_id, release.policy_version, since]);
+  const search = async () => {
+    request.current?.abort();
+    const ctrl = request.current = new AbortController();
+    const prev = page?.done ? undefined : page;
+    setPage(prev);
+    setState('loading');
+    try {
+      await findLiveHit(tenant, release, since, prev?.offset || 0, ctrl.signal, offset =>
+        api.audit(token, { tool: release.tool, event_type: 'action.evaluated', oldest_since: since, offset, limit: 100 }, ctrl.signal), setPage);
+      if (!ctrl.signal.aborted) setState('idle');
+    } catch {
+      if (!ctrl.signal.aborted) setState('error');
+    }
+  };
+  return <div aria-live="polite" className="flex flex-wrap items-center gap-2">
+    {state === 'loading'
+      ? <button className="btn-quiet" type="button" onClick={() => { request.current?.abort(); setState('idle'); }}>{c('cancel')}</button>
+      : <button className="btn-quiet" type="button" disabled={!tenant} onClick={() => void search()}>{page && !page.done ? c('continueHits') : c('checkHits')}</button>}
+    {page && !page.done && <span>{c('checkedHits').replace('{count}', String(page.offset))}</span>}
+    {state === 'error' ? <span role="alert">{t.console.error}</span> : page?.done && state === 'idle' && (
+      page.id ? <Link className="btn-link" to={'/records?action_id=' + encodeURIComponent(page.id)}>{c('firstHit')} →</Link> : <span>{c('noHit')}</span>
+    )}
+  </div>;
+}
+
 export function Releases({ policy, selected, savedId, onSelect, onWrite, onActivated }: Props) {
   const { token, meta } = useAuth();
   const { t } = useI18n();
@@ -302,6 +345,7 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
   const current = shown?.tool === tool ? shown : undefined;
   const detail = current?.detail?.release.release_id === selected ? current.detail : undefined;
   const release = detail?.release;
+  const activation = current?.list.activations?.find(a => a.seq === policy.seq && a.release_id === release?.release_id);
 
   useEffect(() => {
     if (!release || !wantsFocus.current) return;
@@ -414,6 +458,9 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
                     </p>
                   </div>
                   <p className="leading-relaxed text-slate-800">{fill(word(R.stateHints, release.state), { person: release.reviewer || '—' })}</p>
+                  {activation && release.state === 'ACTIVE' && !policy.unavailable && policy.policy_version === release.policy_version &&
+                    release.report?.rules?.some(r => r.rule_id && (r.kind === 'added' || r.kind === 'changed')) &&
+                    <FirstMatch key={activation.seq} release={release} since={activation.activated_at}/>}
                   {(release.reviewer || release.review_reason) && (
                     <p className="text-slate-600 [overflow-wrap:anywhere]">
                       {['ACTIVE', 'RETIRED'].includes(release.state) && release.reviewer && `${fill(R.approvedBy, { person: release.reviewer })} `}
@@ -424,6 +471,7 @@ export function Releases({ policy, selected, savedId, onSelect, onWrite, onActiv
                 {/* What was found out, and beside it what one can do about it. */}
                 <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_18rem] 2xl:grid-cols-[minmax(0,1fr)_21rem]">
                   <div className="min-w-0 space-y-3 empty:hidden">
+                    {release.yaml && policy.yaml && release.yaml !== policy.yaml && <RuleDiff before={policy.yaml} after={release.yaml}/>}
                     {release.report && (['VALIDATED', 'SHADOW', 'APPROVED'].includes(release.state)
                       ? <section><h4 className={`mb-1.5 ${HEADING}`}>{R.report.title}</h4><ReportView key={release.report_hash} report={release.report} tenant={meta?.approver.tenant_id || ''} /></section>
                       : <Section title={R.report.title}><ReportView report={release.report} tenant={meta?.approver.tenant_id || ''} /></Section>)}

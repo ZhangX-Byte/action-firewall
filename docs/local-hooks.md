@@ -1,4 +1,4 @@
-# Personal local activity records and reminders (`v1.7.0`)
+# Personal local activity records and reminders
 
 `action-firewall local` gives an individual developer persistent local activity
 records and opt-in reminders for **Codex** and **Claude Code** without Docker,
@@ -42,6 +42,12 @@ If `action-firewall local` is stopped while you work, hooks write sanitized
 events into a bounded private offline queue (`~/.action-firewall/local/spool/`)
 and drain automatically when `action-firewall local` starts again.
 
+5. Open the record, choose **Create reminder for similar**, check the match
+   preview and save. Trigger the selected tool again to see the in-app reminder.
+   To propose one rule to a team, [export a checklist](workspaces.md#hand-off-one-action).
+   Optional `local --team https://review.example.org` adds a sign-in link for
+   this run; it does not synchronize your project, records or reminder rules.
+
 ## Supported clients and configuration locations
 
 | Client | Default project config | Registered events | Reload / trust steps |
@@ -54,6 +60,9 @@ and drain automatically when `action-firewall local` starts again.
 - Existing hooks, unrelated settings, and hook ordering are preserved. Ownership is tracked per client, project, config file, and install-time entry fingerprint so third-party hooks (even with similar arguments) are never claimed or removed, and manually edited Action Firewall entries are preserved with an explicit conflict notice instead of being silently overwritten. `hooks plan` previews only Action Firewall's managed hook entries and never echoes unrelated keys, secrets, or existing user hook commands. Concurrent user edits between `plan` and `install`/`remove` are detected and refused instead of overwritten.
 - Within a given `--data-dir`, each `(project, client)` pair binds to a single active hook configuration file; attempting to install a second `--config` path into the same store is refused with a removal command so authorization status stays unambiguous (use a separate `--data-dir` if you need independent test stores).
 - If the `action-firewall` binary is moved, upgraded, or uninstalled, `hooks status` reports `outdated` or `missing` and prints a repair command.
+- Only the exact installed terminal invocation is ignored as self-recursion. Searching documentation or running a compound command that mentions `hooks ingest` is still recorded. Older scopes without a command fingerprint keep observations.
+- Windows hook installation accepts spaces and Unicode but rejects control characters, shell expansion and redirection characters, embedded double quotes and trailing backslashes in command arguments. Choose a safe directory before installing.
+- Client-supplied call IDs are not proof of a shared invocation. Hook and proxy observations remain separate unless a trusted correlation uniquely identifies the same client, server and tool within 60 seconds. Proximity alone can only produce a possible-duplicate hint.
 
 ## What is collected and what is never collected
 
@@ -79,6 +88,8 @@ matching real captured fields: project, client source, tool name, action type,
 project-relative path (`exact`, `prefix`, or bounded `glob`), and outcome.
 
 - **Preview** is strictly read-only: it matches against stored local records and any pending offline queue entries without mutating files, discarding queued events, or sending notifications. By default, rules match completed outcomes (excluding `started` unless explicitly selected).
+- **From a record**: the form starts with that project, source, tool and retained relative path, or the selected MCP connection. Preview counts exclude records outside current authorization and identify missing paths. Cooldown estimates use observation times, not notification receipts. Review the conditions, preview and save. Changing a condition invalidates the preview. Disable or delete the rule to stop future reminders. Retained records and earlier alerts are separate from the rule.
+- **MCP reminders** follow the connection and exact tool name, including explicitly confirmed passthrough tools. They cover proxy-only calls and calls linked to a Hook record. A Hook alone cannot establish the connection. Paused or changed tool contracts require resuming or reconfirming the connection. If an older reminder also filters by project or client, clear those filters to cover both kinds of records.
 - **Deduplication, mute, and cooldown** prevent duplicate alerts on replayed events.
 - **OS desktop notifications** are opt-in (off by default) and strictly local (`osascript` on macOS, `notify-send` on Linux when a desktop session is active). Delivery status is shown explicitly (`delivered`, `unsupported`, `unauthorized`, `disabled`, `failed`, `throttled`). Reminders always stay recorded in the console even when desktop notifications are unavailable.
 - Reminders never block, approve, or modify tool execution.

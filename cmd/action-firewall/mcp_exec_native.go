@@ -10,12 +10,13 @@ import (
 
 func mcpBundleExecutor(e bundle.Executor, token string) executor.Executor {
 	return mcpexec.New(mcpexec.Config{
-		Endpoint:           e.Endpoint,
-		ToolName:           e.MCPTool,
-		QueryToolName:      e.MCPQueryTool,
-		DownstreamToken:    token,
-		ToolContractSHA256: e.MCPToolContractSHA256,
-		AllowLoopback:      e.MCPAllowLoopback,
-		VerifiesCredential: e.VerifiesCredential,
+		Endpoint:                e.Endpoint,
+		ToolName:                e.MCPTool,
+		QueryToolName:           e.MCPQueryTool,
+		DownstreamToken:         token,
+		ToolContractSHA256:      e.MCPToolContractSHA256,
+		QueryToolContractSHA256: e.MCPQueryToolContractSHA256,
+		AllowLoopback:           e.MCPAllowLoopback,
+		VerifiesCredential:      e.VerifiesCredential,
 	})
 }

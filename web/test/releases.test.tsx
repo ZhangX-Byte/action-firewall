@@ -6,6 +6,7 @@ import { api, ApiError } from '../src/api';
 import { ReevaluationNote } from '../src/components/ActionRecord';
 import { PolicySource } from '../src/components/PolicySource';
 import { ReportView, ShadowView } from '../src/components/ReleaseReport';
+import { RuleDiff } from '../src/components/RuleDiff';
 import { ActivationHistory, ReleaseSteps } from '../src/components/Releases';
 import { I18nProvider, type Lang } from '../src/i18n';
 import { en } from '../src/i18n/en';
@@ -18,7 +19,7 @@ import type { ActivePolicy, AuditEvent, IntentSummary, PolicyRelease, ReleaseRep
 
 const policy = (over: Partial<ActivePolicy> = {}): ActivePolicy => ({
   tool: 'refund_order', tool_version: '1', target_type: 'order', policy_path: 'p', policy_version: 'v2-active', rule_count: 1, rules: [], yaml: '',
-  source: 'file', seq: 0, ...over,
+  source: 'file', seq: 0, policy_scope: 'shared', ...over,
 });
 const none = { total: 0 };
 const report = (over: Partial<ReleaseReport> = {}): ReleaseReport => ({
@@ -107,11 +108,16 @@ test('shadow statistics are summed up over the hours', () => {
   assert.deepEqual(sum.stricter, [{ before: 'allow', after: 'approve', count: 3 }]);
 });
 
-test('a tool of a single tenant has no hidden waiting actions', () => {
-  assert.ok(sharedWithOthers(policy()));
-  assert.ok(sharedWithOthers(policy({ access: { tenants: ['*'], callers: ['a'] } })));
-  assert.ok(!sharedWithOthers(policy({ access: { tenants: ['acme'], callers: ['a'] } })));
-  assert.ok(sharedWithOthers(policy({ access: { tenants: ['acme'], caller_count: 3 } })), 'the server names the tenants only to one that is alone');
+test('only server scope distinguishes identical redacted access lists', () => {
+  const access = { tenants: ['acme'], callers: ['*'] };
+  assert.ok(sharedWithOthers(policy({ policy_scope:'shared', access })));
+  assert.ok(!sharedWithOthers(policy({ policy_scope:'workspace', access })));
+  assert.ok(!sharedWithOthers(policy({ policy_scope:undefined, access })));
+});
+
+test('source diff includes comments, inherited defaults, additions and final newline', () => {
+  const text = words(render(<RuleDiff before={'# old\ndisallow_self_approval: true\n'} after={'# new\ndisallow_self_approval: false\nnotify: [ops]'}/>));
+  has(text, '- # old', '- disallow_self_approval: true', '+ # new', '+ disallow_self_approval: false', '+ notify: [ops]', 'No final newline');
 });
 
 test('requests name what was shown', async () => {
@@ -232,7 +238,7 @@ test('each step says what happens to how many waiting actions', () => {
   const activate = words(steps({ release: release({ state: 'APPROVED', reviewer: 'omar' }) }));
   has(activate, 'From then on these rules decide about refund_order', 'that this affects: 6', 'Waiting for approval: 3', 'Permitted but not sent yet: 2', 'In quarantine: 1',
     'Other tenants may use this tool too', 'this one is taken back');
-  const back = words(steps({ release: release({ state: 'RETIRED' }), policy: policy({ access: { tenants: ['acme'], callers: ['a'] } }), waiting: { pending: 0, permitted: 0, quarantined: 0 } }));
+  const back = words(steps({ release: release({ state: 'RETIRED' }), policy: policy({ policy_scope:'workspace', access: { tenants: ['acme'], callers: ['*'] } }), waiting: { pending: 0, permitted: 0, quarantined: 0 } }));
   has(back, 'No second person is needed', 'nothing has to be evaluated again');
   hasNot(back, 'Other tenants may use');
   has(words(steps()), 'Waiting actions of your tenant: 6. None of them changes.');

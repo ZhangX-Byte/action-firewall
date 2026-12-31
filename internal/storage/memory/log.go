@@ -97,6 +97,12 @@ func (s *Store) SearchAudit(_ context.Context, q audit.Query) ([]audit.Event, in
 	if err != nil {
 		return nil, 0, err
 	}
+	if !q.OldestSince.IsZero() {
+		slices.Reverse(rows)
+		for len(rows) > 0 && rows[0].OccurredAt.Before(q.OldestSince) {
+			rows = rows[1:]
+		}
+	}
 	from := min(max(q.Offset, 0), len(rows))
 	out := []audit.Event{}
 	for _, row := range rows[from:min(from+columns.SearchLimit(q.Limit), len(rows))] {

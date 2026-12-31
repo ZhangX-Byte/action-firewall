@@ -18,6 +18,8 @@ import type {
   WatchSeverity,
 } from '../types';
 import { editableWatches, serializeWatchesYAML, slugifyWatchId } from '../watches';
+import { mergeRuleYAML } from '../ruleYaml';
+import { RuleDiff } from './RuleDiff';
 import { Art } from './art';
 import { CopyHash, formatTime, Note, Tabs } from './ui';
 
@@ -82,7 +84,19 @@ export function WatchStudio({ tool, isBundle, onActiveCount }: {
   if (!meta?.approver.watch_admin) {
     return <ReadOnlyWatchSummary tool={tool} token={token} />;
   }
-  return <AdminWatchEditor tool={tool} token={token} isBundle={!!isBundle} onActiveCount={onActiveCount} />;
+  return <AdminWatchEditor key={tool} tool={tool} token={token} isBundle={!!isBundle} onActiveCount={onActiveCount} />;
+}
+
+export function watchDraft(v: TenantWatchView) {
+  const rules = editableWatches(v.rules);
+  if (!v.mandatory_rules.length || v.source !== 'file') return { rules, text: v.watches_yaml, readOnly: false };
+  try {
+    const text = mergeRuleYAML(v.watches_yaml, 'watches', v.rules, rules, rows =>
+      serializeWatchesYAML({toolName: v.tool, toolVersion: v.tool_version, rules: rows}));
+    return { rules, text, readOnly: false };
+  } catch {
+    return { rules, text: v.watches_yaml, readOnly: true };
+  }
 }
 
 function ReadOnlyWatchSummary({ tool, token }: { tool: string; token: string }) {
@@ -176,6 +190,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
   const [tab, setTab] = useState<WatchTab>('visual');
   const [rules, setRules] = useState<WatchRuleSummary[]>([]);
   const [draftYAML, setDraftYAML] = useState('');
+  const [readOnly, setReadOnly] = useState(false);
   const [keywordInputs, setKeywordInputs] = useState<Record<number, string>>({});
 
   const [replaySource, setReplaySource] = useState<'history' | 'builtin' | 'upload'>('history');
@@ -196,14 +211,14 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
   const load = useCallback(async (signal?: AbortSignal) => {
     const v = await api.watch(token, tool, signal);
     if (signal?.aborted) return;
-    const editable = editableWatches(v.rules);
+    const draft = watchDraft(v);
     setView(v);
-    setRules(editable);
+    setRules(draft.rules);
     // Keep the original source until a visual edit actually changes it.
     // Mandatory file rules are inherited, so they cannot appear in a draft.
-    setDraftYAML(v.mandatory_rules.length && v.source === 'file'
-      ? serializeWatchesYAML({toolName: v.tool, toolVersion: v.tool_version, rules: editable})
-      : v.watches_yaml);
+    setDraftYAML(draft.text);
+    setReadOnly(draft.readOnly);
+    if (draft.readOnly) setTab('yaml');
     setYamlEdited(false);
     setKeywordInputs({});
     setReport(null);
@@ -220,22 +235,22 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
   }, [load]);
 
   const updateVisualRules = (next: WatchRuleSummary[]) => {
-    setRules(next);
-    if (view) {
-      setDraftYAML(
-        serializeWatchesYAML({
-          toolName: view.tool,
-          toolVersion: view.tool_version,
-          rules: next,
-        }),
-      );
-    }
     setReport(null);
     setAcked({});
+    if (!view || readOnly) return;
+    try {
+      const text = mergeRuleYAML(draftYAML, 'watches', rules, next, rows =>
+        serializeWatchesYAML({ toolName: view.tool, toolVersion: view.tool_version, rules: rows }));
+      setRules(next);
+      setDraftYAML(text);
+      setNotice(null);
+    } catch {
+      setNotice({kind: 'err', text: cat('mergeFailed')});
+    }
   };
 
   const onSwitchTab = async (nextTab: WatchTab) => {
-    if (busy) return;
+    if (busy || (readOnly && nextTab === 'replay')) return;
     if (nextTab === 'visual' && yamlEdited) {
       setBusy(true);
       setNotice(null);
@@ -338,6 +353,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
   };
 
   const onValidate = async () => {
+    if (readOnly) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -378,6 +394,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
   };
 
   const onReplay = async () => {
+    if (readOnly) return;
     setBusy(true);
     setNotice(null);
     setReport(null);
@@ -397,7 +414,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
   };
 
   const onPublish = async () => {
-    if (!view || !report) return;
+    if (!view || !report || readOnly) return;
     setBusy(true);
     setNotice(null);
     try {
@@ -469,6 +486,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
   return (
     <fieldset disabled={busy} aria-busy={busy} className="min-w-0 space-y-3">
       {notice && <Note kind={notice.kind}>{notice.text}</Note>}
+      {readOnly && <Note kind="warn">{cat('watchReadOnlySource')} <button type="button" className="btn-quiet" onClick={() => void load().catch((e) => setNotice({kind:'err', text:explainError(e,t,t.console.error)}))}>{t.common.refresh}</button></Note>}
 
       {/* Active Watch source & version header */}
       <section className="card px-4 py-3">
@@ -489,7 +507,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
                 {W.revertToFileBtn}
               </button>
             )}
-            <button type="button" disabled={busy || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">
+            <button type="button" disabled={busy || readOnly || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">
               {W.validateWatchBtn}
             </button>
           </div>
@@ -555,14 +573,14 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
         items={[
           { key: 'visual', label: W.tabVisual, badge: rules.length },
           { key: 'yaml', label: W.tabYaml },
-          { key: 'replay', label: W.tabReplay },
+          ...(!readOnly ? [{ key: 'replay' as const, label: W.tabReplay }] : []),
           { key: 'history', label: W.tabHistory, badge: view.activations?.length || 0 },
         ]}
       />
 
       {/* 1. VISUAL BUILDER */}
       {tab === 'visual' && (
-        <div className="space-y-3">
+        <fieldset disabled={readOnly} className="min-w-0 space-y-3">
           {rules.length > 0 && <div className="flex justify-end"><button className="btn-primary" type="button" onClick={addRule}><Plus size={15}/>{W.addRuleBtn}</button></div>}
           {rules.length === 0 ? (
             <div className="card p-6 text-center text-sm text-slate-600">
@@ -845,7 +863,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
               </button>
             </div>
           )}
-        </div>
+        </fieldset>
       )}
 
       {/* 2. YAML SOURCE */}
@@ -854,12 +872,12 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
           <div className="card-head">
             <h3 className="card-title">{W.tabYaml}</h3>
             <div className="flex items-center gap-2">
-              <button type="button" disabled={busy || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">
+              <button type="button" disabled={busy || readOnly || !draftYAML.trim()} onClick={() => void onValidate()} className="btn-quiet">
                 {W.validateWatchBtn}
               </button>
               <button
                 type="button"
-                disabled={busy || !draftYAML.trim()}
+                disabled={busy || readOnly || !draftYAML.trim()}
                 onClick={() => {
                   setTab('replay');
                   void onReplay();
@@ -873,6 +891,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
           </div>
           <textarea
             aria-label={W.tabYaml}
+            readOnly={readOnly}
             value={draftYAML}
             onChange={(e) => {
               setDraftYAML(e.target.value);
@@ -888,7 +907,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
       )}
 
       {/* 3. DUAL-TRACK REPLAY & BOUND PUBLISH */}
-      {tab === 'replay' && (
+      {tab === 'replay' && !readOnly && (
         <div className="space-y-3">
           <section className="card overflow-hidden">
             <div className="card-head">
@@ -985,6 +1004,7 @@ function AdminWatchEditor({ tool, token, isBundle, onActiveCount }: {
                   />
                 </div>
 
+                <RuleDiff before={view.watches_yaml} after={draftYAML} inherited={!!view.mandatory_rules.length && view.source === 'file'}/>
                 {/* Findings Acknowledgements & Bound Publish Form */}
                 <div className="rounded-[5px] border border-border bg-[#fafafa] p-4 space-y-3">
                   {blockedByInterference && <Note kind="err">{t.errors.interference_detected}</Note>}

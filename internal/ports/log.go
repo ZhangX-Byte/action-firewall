@@ -32,11 +32,12 @@ type AuditLog interface {
 
 	// SearchAudit returns one page of a tenant's events and the total number of
 	// matches, newest first: by time, then action id, then sequence, all
-	// descending. Filters compare exactly, but only the first 128 characters. The limit defaults to 100 and is capped
+	// descending. OldestSince selects events at or after that time in ascending
+	// order on all three keys. Filters compare exactly, but only the first 128 characters. The limit defaults to 100 and is capped
 	// at 1000. A missing TenantID is ErrInvalidInput.
 	SearchAudit(context.Context, audit.Query) ([]audit.Event, int, error)
 
-	// ExportAudit calls each for every match of the query in the same order. A
+	// ExportAudit calls each for every match newest first, ignoring OldestSince. A
 	// positive Limit is the maximum number of events, without a cap; Offset is
 	// ignored. Events appended meanwhile may be missing, but none is repeated. No
 	// lock is held while each runs, and its error ends the export.

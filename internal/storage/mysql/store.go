@@ -81,7 +81,7 @@ func Open(ctx context.Context, dsn string) (*sql.DB, error) {
 func (s *Store) Ready(ctx context.Context) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT i.reconcile_count, g.round, s.key_id, e.format_version, a.last_query_result, o.dead_at, u.settled,
   r.report_hash, h.seq, c.reason, v.beats, w.evaluations, i.escalated_at, g.delegation_id, t.assigned_at, d.ended_by, n.closed_at, l.last_hash, j.result
-FROM action_intents i FORCE INDEX (ix_intents_created), approval_grants g, idempotency_slots s, audit_events e, execution_attempts a, outbox_events o FORCE INDEX (ix_outbox_kind_due), usage_ledger u,
+FROM action_intents i FORCE INDEX (ix_intents_created, ix_intents_tenant_tool_time), approval_grants g, idempotency_slots s, audit_events e, execution_attempts a, outbox_events o FORCE INDEX (ix_outbox_kind_due), usage_ledger u,
   policy_releases r, policy_heads h, policy_activations c, policy_versions v, policy_shadow_stats w,
   approval_reassignments t, approval_delegations d, audit_anchors n, audit_anchor_chains l, audit_jobs j LIMIT 0`)
 	if err != nil {

@@ -50,7 +50,7 @@ func TestDisplayLanguages(t *testing.T) {
 			t.Fatal(lang, n)
 		}
 		titles[pkg.UI.Title], descriptions[pkg.UI.Description], prompts[pkg.UI.Prompt] = true, true, true
-		for _, ref := range []string{"plans.md", "gateway.md"} {
+		for _, ref := range []string{"plans.md", "gateway.md", "local-hooks.md", "mcp-connect.md", "handoff.md"} {
 			before, err := fs.ReadFile(pkg.files, "references/"+ref)
 			after, readErr := os.ReadFile(filepath.Join(path, "references", ref))
 			if err != nil || readErr != nil || !bytes.Equal(before, after) {

@@ -26,6 +26,7 @@ const (
 )
 
 func (s *Server) mountReleases() {
+	s.mux.Handle("POST /api/v1/policies/impact", s.requireApprover(s.handleImpact))
 	const one = "/api/v1/policies/releases/{tool}/{release_id}"
 	admin := func(next approverHandler) http.Handler {
 		return s.requireApprover(func(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
@@ -165,13 +166,15 @@ func (s *Server) handleGetRelease(w http.ResponseWriter, r *http.Request, approv
 	for _, c := range counts {
 		stats = append(stats, shadowView{Hour: c.Hour, Active: c.Active, Shadow: c.Shadow, Evaluations: c.Evaluations})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"release": toReleaseView(rel, approver.TenantID), "shadow_stats": stats})
+	writeJSON(w, http.StatusOK, map[string]any{"release": toReleaseView(rel, approver.TenantID), "shadow_stats": stats, "tenant_id": approver.TenantID})
 }
 
 func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request, approver identity.ApproverIdentity) {
 	var body struct {
-		Tool string `json:"tool"`
-		YAML string `json:"yaml"`
+		Preview string `json:"preview_id"`
+		Handoff string `json:"handoff_id"`
+		Tool    string `json:"tool"`
+		YAML    string `json:"yaml"`
 	}
 	if err := decodeStrictJSON(r.Body, 128<<10, &body); err != nil || body.Tool == "" || strings.TrimSpace(body.YAML) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "tool and yaml are required"})
@@ -181,17 +184,39 @@ func (s *Server) handleCreateRelease(w http.ResponseWriter, r *http.Request, app
 		writeJSON(w, 403, map[string]string{"error": "policy_admin_required"})
 		return
 	}
+	if body.Handoff != "" && (s.opts.DemoMode || body.Preview == "") {
+		writeJSON(w, 409, map[string]string{"error": "preview_outdated"})
+		return
+	}
 	if reg, ok := s.pickRegistration(approver.TenantID, body.Tool); ok {
 		if candidate, err := reg.Engine.Draft([]byte(body.YAML)); err == nil && !s.validateMembers(w, approver, reg, candidate, false) {
 			return
 		}
 	}
-	rel, err := s.opts.Service.CreateRelease(r.Context(), body.Tool, body.YAML, policyAdmin(approver))
+	var expected *release.Head
+	if body.Preview != "" {
+		expected = s.previews.check(body.Preview, approver, body.Tool, body.YAML, body.Handoff, true)
+		if expected == nil {
+			writeJSON(w, 409, map[string]string{"error": "preview_outdated"})
+			return
+		}
+	}
+	var rel release.Release
+	var err error
+	if body.Handoff != "" {
+		rel, err = s.opts.Service.CreateHandoffDraft(r.Context(), body.Tool, body.YAML, policyAdmin(approver), expected, body.Handoff)
+		if errors.Is(err, ports.ErrConflict) {
+			writeJSON(w, 409, map[string]string{"error": "handoff_exists", "release_id": body.Handoff})
+			return
+		}
+	} else {
+		rel, err = s.opts.Service.CreateReviewedDraft(r.Context(), body.Tool, body.YAML, policyAdmin(approver), expected)
+	}
 	if err != nil {
 		writeReleaseError(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"release": toReleaseView(rel, approver.TenantID)})
+	writeJSON(w, http.StatusCreated, map[string]any{"release": toReleaseView(rel, approver.TenantID), "tenant_id": approver.TenantID})
 }
 
 func policyAdmin(a identity.ApproverIdentity) firewall.PolicyAdmin {

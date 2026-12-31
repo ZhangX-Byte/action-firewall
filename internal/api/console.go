@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/ZhangX-Byte/action-firewall/internal/envelope"
+	"github.com/ZhangX-Byte/action-firewall/internal/executor"
 	"github.com/ZhangX-Byte/action-firewall/internal/firewall"
 	"github.com/ZhangX-Byte/action-firewall/internal/identity"
 	"github.com/ZhangX-Byte/action-firewall/internal/notify"
@@ -119,11 +120,11 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 		origin := "file"
 		execProto := ""
 		factsProto := ""
-		supportsQuery := false
+		_, supportsQuery := reg.Executor.(executor.Querier)
+		supportsQuery = supportsQuery && !reg.LocalGate()
 		if hasBundle {
 			origin = "bundle"
 			execProto = b.Executor.Protocol
-			supportsQuery = b.Executor.QueryEndpoint != ""
 			if b.Facts != nil {
 				factsProto = b.Facts.Protocol
 			}
@@ -183,16 +184,26 @@ func (s *Server) handleActions(w http.ResponseWriter, r *http.Request, a identit
 			items = append(items, item)
 			continue
 		}
+		if r.URL.Query().Get("view") != "contract" {
+			connection, err := s.connection(r.Context(), a.TenantID, reg)
+			if err != nil {
+				writeStoreError(w, r, err)
+				return
+			}
+			item["connection"] = connection
+		}
 		item["arguments"] = d.Arguments
+		item["policy_scope"] = policyScope(reg)
+		item["can_release"] = s.canReleaseTool(a, d.Tool.Name)
 		item["facts"] = append([]string{}, d.Facts.Requested...)
 		item["distinct_approvers"] = reg.DistinctApprovers
 		item["public_watches"] = pubWatches
 		item["has_limits"] = len(reg.Engine.Limits()) > 0
 		item["has_inspector"] = reg.Engine.Inspector() != nil
 		item["notify_channels"] = reg.Engine.NotifyChannels()
-		if pol.Seq > 0 {
-			item["policy_seq"] = pol.Seq
-		}
+		// Zero is a real baseline (the deployed policy file) and must be
+		// echoed back by clients for optimistic concurrency checks.
+		item["policy_seq"] = pol.Seq
 		if pol.ReleaseID != "" {
 			item["release_id"] = pol.ReleaseID
 		}

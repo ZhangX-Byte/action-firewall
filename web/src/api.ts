@@ -1,5 +1,6 @@
 import { isLive, liveRequest } from './live';
-import { present, type Grant } from './session';
+import { checkSession, present, type Grant } from './session';
+import { checkWorkspace, workspaceSignal } from './workspace';
 import type {
   ActivePolicy, ActionSummary, ActionInfo, QueueCounts, QueueOverview, QueueView, DemoRole,
   AlertCounts, AlertNotifyStatus, AlertPage,
@@ -18,7 +19,7 @@ import type {
   ReleaseState,
   ReplayReport,
   ResolveOutcome,
-  RuleSummary,
+  RuleSummary, RuleImpact,
   ShadowCount,
   StatsResponse,
   TenantWatchView,
@@ -77,15 +78,23 @@ async function bearer(token: string): Promise<string> {
 }
 
 async function request<T>(path: string, token: string, init: RequestInit = {}): Promise<T> {
+  const signal = workspaceSignal(init.signal);
+  checkWorkspace(signal);
+  if (!isLive && init.method === 'POST' && typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new UnreachableError('Offline');
+  }
   const headers = new Headers(init.headers);
   if (token) {
+    if (path !== '/api/v1/meta') checkSession(token);
     headers.set('Authorization', await bearer(token));
   }
   if (init.body && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  const res = await transport(path, { ...init, headers });
+  checkWorkspace(signal);
+  const res = await transport(path, { ...init, headers, signal, cache: 'no-store', redirect: 'error' });
   const text = await res.text();
+  checkWorkspace(signal);
   let data: unknown = null;
   if (text) {
     try {
@@ -208,10 +217,12 @@ export const api = {
     if (params.state) q.set('state', params.state);
     return request<{ total: number; items: PolicyRelease[]; activations?: PolicyActivation[] }>(`/api/v1/policies/releases?${q}`, token);
   },
-  release: (token: string, tool: string, id: string) =>
-    request<{ release: PolicyRelease; shadow_stats: ShadowCount[] }>(releasePath({ tool, release_id: id }), token),
-  createRelease: (token: string, body: { tool: string; yaml: string }) =>
-    request<{ release: PolicyRelease }>('/api/v1/policies/releases', token, { method: 'POST', body: JSON.stringify(body) }),
+  release: (token: string, tool: string, id: string, signal?: AbortSignal) =>
+    request<{ tenant_id?:string; release: PolicyRelease; shadow_stats: ShadowCount[] }>(releasePath({ tool, release_id: id }), token, { signal }),
+  impact: (token: string, body: { tool: string; policy_version: string; policy_seq: number; action_id?: string; change?: object; yaml?: string; unchanged_rules?: string[]; handoff?: boolean }, signal?: AbortSignal) =>
+    request<RuleImpact>('/api/v1/policies/impact', token, { method: 'POST', body: JSON.stringify(body), signal }),
+  createRelease: (token: string, body: { tool: string; yaml: string; preview_id?: string; handoff_id?: string }, signal?: AbortSignal) =>
+    request<{ tenant_id?:string; release: PolicyRelease }>('/api/v1/policies/releases', token, { method: 'POST', body: JSON.stringify(body), signal }),
   // Every step names the revision that was shown. acknowledged_report is the hash of the
   // report whose findings an approver has accepted.
   changeRelease: (token: string, shown: PolicyRelease, step: 'validate' | 'shadow' | 'approve' | 'reject',
@@ -235,18 +246,20 @@ export const api = {
   },
   replay: (token: string, body: { tool: string; draft_yaml?: string; fixture_name?: string; cases_jsonl?: string }) =>
     request<ReplayReport>('/api/v1/replay', token, { method: 'POST', body: JSON.stringify(body) }),
-  audit: (token: string, params: { action_id?: string; actor_id?: string; tool?: string; decision?: string; state?: string; scope?: 'installation'; limit?: number; offset?: number } = {}) => {
+  audit: (token: string, params: { action_id?: string; actor_id?: string; tool?: string; event_type?: string; decision?: string; state?: string; scope?: 'installation'; limit?: number; offset?: number; oldest_since?: string } = {}, signal?: AbortSignal) => {
     const q = new URLSearchParams();
     if (params.scope) q.set('scope', params.scope);
+    if (params.event_type) q.set('event_type', params.event_type);
     if (params.action_id) q.set('action_id', params.action_id);
     if (params.actor_id) q.set('actor_id', params.actor_id);
     if (params.tool) q.set('tool', params.tool);
     if (params.decision) q.set('decision', params.decision);
     if (params.state) q.set('state', params.state);
+    if (params.oldest_since) q.set('oldest_since', params.oldest_since);
     if (params.limit) q.set('limit', String(params.limit));
     if (params.offset) q.set('offset', String(params.offset));
     const qs = q.toString();
-    return request<{ total: number; events: AuditEvent[] }>(`/api/v1/audit${qs ? `?${qs}` : ''}`, token);
+    return request<{ total: number; events: AuditEvent[]; order?: 'asc' }>(`/api/v1/audit${qs ? `?${qs}` : ''}`, token, { signal });
   },
   // One chain in order: of a delegation, or of a policy in the scope of the installation.
   auditChain: (token: string, actionId: string, scope?: 'installation') => {
@@ -261,11 +274,16 @@ export const api = {
     if (params.actor_id) q.set('actor_id', params.actor_id);
     if (params.tool) q.set('tool', params.tool);
     if (params.decision) q.set('decision', params.decision);
+    const signal = workspaceSignal();
+    checkSession(token);
+    const auth = await bearer(token);
+    checkWorkspace(signal);
     const res = await transport(`/api/v1/audit/export?${q.toString()}`, {
-      headers: { Authorization: await bearer(token) },
+      headers: { Authorization: auth }, signal, cache: 'no-store', redirect: 'error',
     });
     if (!res.ok) throw new ApiError(res.status, `Export failed (HTTP ${res.status})`);
     const blob = await res.blob();
+    checkWorkspace(signal);
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;

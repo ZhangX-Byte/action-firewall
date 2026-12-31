@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/ZhangX-Byte/action-firewall/internal/mcpexec"
 )
 
 const (
@@ -537,14 +539,70 @@ func (s *Store) UpdateMCPToolMode(bindingID, toolName, mode string) (MCPBinding,
 	return out, err
 }
 
+// mcpReminderScope checks the current binding for both replay and live reminders.
+func mcpReminderScope(st *persistedState, ev ActivityEvent) bool {
+	if st.Settings.Paused || ev.MCPBindingID == "" || ev.MCPTool == "" {
+		return false
+	}
+	pinned := func(digest string, version int, drifted bool) bool {
+		return !drifted && version >= mcpexec.ToolContractVersion && len(digest) == 64
+	}
+	for _, b := range st.MCPBindings {
+		if b.ID != ev.MCPBindingID || b.Paused {
+			continue
+		}
+		for _, t := range b.SelectedTools {
+			if t.Name == ev.MCPTool {
+				return pinned(t.ContractSHA256, t.ContractVersion, t.RequiresReconfirm)
+			}
+		}
+		return slices.Contains(b.PassthroughTools, ev.MCPTool) && slices.ContainsFunc(b.PassthroughBindings, func(t MCPPassthroughBinding) bool {
+			return t.Name == ev.MCPTool && pinned(t.ContractSHA256, t.ContractVersion, t.RequiresReconfirm)
+		})
+	}
+	return false
+}
+
+// crossEvidenceMatch accepts only a single, unused pair of observations.
+// Wire identifiers never populate CorrelationID. A trusted producer must also
+// agree on the client, exact tool identity, project (if known) and time window.
+func crossEvidenceMatch(events []ActivityEvent, ev ActivityEvent) int {
+	if ev.ActionType != "mcp" || ev.CorrelationID == "" || ev.MCPServer == "" || ev.MCPTool == "" ||
+		ev.Source == "" || ev.ObservedAt.IsZero() || ev.HookAttached {
+		return -1
+	}
+	match := -1
+	for i := range events {
+		cur := &events[i]
+		if cur.ActionType != "mcp" || cur.HookAttached || cur.ObservedAt.IsZero() ||
+			cur.CorrelationID != ev.CorrelationID || cur.Source != ev.Source ||
+			cur.MCPServer != ev.MCPServer || cur.MCPTool != ev.MCPTool ||
+			cur.ObservedAt.Sub(ev.ObservedAt).Abs() > time.Minute {
+			continue
+		}
+		hook, proxy := &ev, cur
+		if cur.EvidenceTier == EvidenceClient {
+			hook, proxy = cur, &ev
+		}
+		if hook.EvidenceTier != EvidenceClient || hook.MCPBindingID != "" || proxy.MCPBindingID == "" ||
+			proxy.EvidenceTier == EvidenceClient || (proxy.ProjectID != "mcp_"+proxy.MCPBindingID && proxy.ProjectID != hook.ProjectID) {
+			continue
+		}
+		if match >= 0 {
+			return -1 // an ambiguous hint never chooses a winner
+		}
+		match = i
+	}
+	return match
+}
+
 // IngestMCPEvent persists a sanitized MCP proxy or gateway observation event.
 // Authorization is checked strictly against registered MCPBindings (never
 // inheriting v1.7.0 Hook project authorization).
 //
 // Correlation rules (M7):
-//   - If CorrelationID is non-empty and matches an existing event for the same
-//     MCP server + tool, both observations attach deterministically to the same
-//     record, retaining the higher EvidenceTier without duplicating alerts.
+//   - Only a unique trusted pair satisfying crossEvidenceMatch can attach,
+//     retaining the higher EvidenceTier without duplicating alerts.
 //   - If CorrelationID is empty or does not match, two observations are NEVER
 //     merged by time proximity; both records are preserved and PossibleDuplicate
 //     is flagged when a different evidence tier observed the same server+tool
@@ -570,10 +628,6 @@ func (s *Store) IngestMCPEvent(ev ActivityEvent) (IngestResult, error) {
 	if ev.ToolName == "" {
 		ev.ToolName = "mcp__" + ev.MCPServer + "__" + ev.MCPTool
 	}
-	if ev.Source == "" {
-		ev.Source = "mcp-proxy"
-	}
-
 	var res IngestResult
 	err := s.withLock(func() error {
 		if err := s.ensureNoPendingHookJournalLocked(); err != nil {
@@ -605,6 +659,11 @@ func (s *Store) IngestMCPEvent(ev ActivityEvent) (IngestResult, error) {
 			res.Suppressed = true
 			return nil
 		}
+		if ev.Source != "" && ev.Source != binding.Client {
+			ev.CorrelationID = ""
+		}
+		ev.Source = binding.Client
+		ev.ProxyDedupKey, ev.HookAttached = "", false
 		if _, deleted := st.Tombstones[ev.DedupKey]; deleted {
 			res.Suppressed = true
 			return nil
@@ -640,22 +699,19 @@ func (s *Store) IngestMCPEvent(ev ActivityEvent) (IngestResult, error) {
 		matchIdx := -1
 		for i := range events {
 			cur := &events[i]
-			if cur.DedupKey == ev.DedupKey {
+			if cur.MCPBindingID == ev.MCPBindingID && (cur.DedupKey == ev.DedupKey || cur.ProxyDedupKey == ev.DedupKey) {
 				matchIdx = i
 				break
 			}
-			if ev.CorrelationID != "" && cur.EvidenceTier == EvidenceClient &&
-				cur.CorrelationID == ev.CorrelationID &&
-				strings.EqualFold(cur.MCPServer, ev.MCPServer) &&
-				strings.EqualFold(cur.MCPTool, ev.MCPTool) {
-				matchIdx = i
-				break
-			}
+		}
+		if matchIdx < 0 {
+			matchIdx = crossEvidenceMatch(events, ev)
 		}
 
 		if matchIdx >= 0 {
 			cur := &events[matchIdx]
 			beforeOutcome := cur.Outcome
+			attached := cur.MCPBindingID == ""
 			if evidenceRank(ev.EvidenceTier) > evidenceRank(cur.EvidenceTier) {
 				cur.EvidenceTier = ev.EvidenceTier
 				cur.VerificationStatus = ev.VerificationStatus
@@ -664,8 +720,11 @@ func (s *Store) IngestMCPEvent(ev ActivityEvent) (IngestResult, error) {
 				cur.Outcome = ev.Outcome
 				cur.Phase = ev.Phase
 			}
-			if cur.MCPBindingID == "" {
+			if attached {
 				cur.MCPBindingID = ev.MCPBindingID
+				cur.MCPTool = ev.MCPTool
+				cur.ProxyDedupKey = ev.DedupKey
+				cur.HookAttached = true
 			}
 			if ev.MCPActionID != "" {
 				cur.MCPActionID = ev.MCPActionID
@@ -687,9 +746,9 @@ func (s *Store) IngestMCPEvent(ev ActivityEvent) (IngestResult, error) {
 			cur.DuplicateHintID = ""
 
 			var added int
-			// Only evaluate rules if outcome actually advanced (never double-alert
-			// when Hook and MCP proxy both report the same correlated call).
-			if cur.Outcome != beforeOutcome {
+			// A Hook can already have the final outcome before a connection is
+			// known. Evaluate once on attachment; alerts still dedupe by rule/key.
+			if cur.Outcome != beforeOutcome || attached {
 				added, pendingDesktop = s.evaluateRulesLocked(&st, *cur)
 			}
 			st.Stats.LastEventAt = &now
@@ -783,10 +842,10 @@ func flagPossibleDuplicate(ev *ActivityEvent, existing []ActivityEvent) {
 		if other.ActionType != "mcp" {
 			continue
 		}
-		if !strings.EqualFold(other.MCPServer, ev.MCPServer) || !strings.EqualFold(other.MCPTool, ev.MCPTool) {
+		if other.Source != ev.Source || other.MCPServer != ev.MCPServer || other.MCPTool != ev.MCPTool {
 			continue
 		}
-		if other.EvidenceTier == ev.EvidenceTier {
+		if (other.EvidenceTier == EvidenceClient) == (ev.EvidenceTier == EvidenceClient) {
 			continue
 		}
 		if ev.CorrelationID != "" && other.CorrelationID != "" && ev.CorrelationID != other.CorrelationID {

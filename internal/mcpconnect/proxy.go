@@ -920,13 +920,12 @@ func forwardGatewayStatus(ctx context.Context, store *local.Store, binding local
 }
 
 func connectGatewaySession(ctx context.Context, gwURL, callerToken string, allowLoopback bool) (*mcp.ClientSession, *mcpexec.ExactToolListCapture, func(), error) {
-	_, _, err := mcpexec.ValidateEndpoint(gwURL, allowLoopback)
+	_, expectLoopback, err := mcpexec.ValidateEndpoint(gwURL, allowLoopback)
 	if err != nil {
 		return nil, nil, nil, err
 	}
 	capture := mcpexec.NewExactToolListCapture()
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.DisableKeepAlives = true
+	tr := mcpexec.NewOutboundTransport(expectLoopback)
 	httpClient := &http.Client{
 		Transport: &bearerRoundTripper{base: tr, token: callerToken, toolCapture: capture},
 		CheckRedirect: func(*http.Request, []*http.Request) error {
@@ -1098,24 +1097,25 @@ func recordProxyEvent(store *local.Store, binding local.MCPBinding, proxySession
 	// collapse two separate real tool calls or sessions into one record!
 	dedup := "mcp:" + binding.ID + ":" + proxySessionID + ":" + local.NewTxID("mcpcall")
 	ev := local.ActivityEvent{
-		DedupKey:      dedup,
-		Source:        binding.Client,
-		EvidenceTier:  tier,
-		SessionID:     proxySessionID,
-		CallID:        corrID,
-		MCPBindingID:  binding.ID,
-		MCPServer:     binding.ServerName,
-		MCPTool:       toolName,
-		MCPActionID:   actionID,
-		MCPDecision:   decision,
-		CorrelationID: corrID,
-		ToolName:      "mcp__" + binding.ServerName + "__" + toolName,
-		ActionType:    "mcp",
-		Outcome:       outcome,
-		Phase:         "post",
-		Summary:       redact.Text(summary),
-		ObservedAt:    now,
-		UpdatedAt:     now,
+		DedupKey:     dedup,
+		Source:       binding.Client,
+		EvidenceTier: tier,
+		SessionID:    proxySessionID,
+		CallID:       corrID,
+		MCPBindingID: binding.ID,
+		MCPServer:    binding.ServerName,
+		MCPTool:      toolName,
+		MCPActionID:  actionID,
+		MCPDecision:  decision,
+		// Client metadata is a display hint (CallID), never evidence for
+		// merging a proxy invocation with a separately observed Hook.
+		ToolName:   "mcp__" + binding.ServerName + "__" + toolName,
+		ActionType: "mcp",
+		Outcome:    outcome,
+		Phase:      "post",
+		Summary:    redact.Text(summary),
+		ObservedAt: now,
+		UpdatedAt:  now,
 	}
 	_, err := store.IngestMCPEvent(ev)
 	return err

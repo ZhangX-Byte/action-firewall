@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
@@ -18,6 +19,35 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/mcpexec"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
+
+func TestGatewaySessionIgnoresAmbientProxy(t *testing.T) {
+	var attempted, authorized atomic.Bool
+	srv := mcp.NewServer(&mcp.Implementation{Name: "gateway", Version: "1"}, nil)
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return srv }, &mcp.StreamableHTTPOptions{Stateless: true})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer gateway-test" {
+			authorized.Store(true)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	old := http.DefaultTransport
+	tr := old.(*http.Transport).Clone()
+	tr.Proxy = func(*http.Request) (*url.URL, error) {
+		attempted.Store(true)
+		return nil, errors.New("ambient proxy consulted")
+	}
+	http.DefaultTransport = tr
+	defer func() { http.DefaultTransport = old }()
+	_, _, closeSession, err := connectGatewaySession(t.Context(), server.URL, "gateway-test", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeSession()
+	if attempted.Load() || !authorized.Load() {
+		t.Fatalf("proxy consulted=%v, gateway received credential=%v", attempted.Load(), authorized.Load())
+	}
+}
 
 // TestGatewayStatusHonestyExpiryAndInvalidation permanently verifies every P2-1
 // state transition: no gateway, configured pending, plain MCP handshake (no

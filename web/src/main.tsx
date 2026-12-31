@@ -3,8 +3,9 @@ import { createRoot } from 'react-dom/client';
 import App from './App';
 import { fill, loadStartupMessages, startupMessages } from './i18n';
 import { isLive, startLive } from './live';
-import { setStoredToken } from './session';
+import { setStoredToken, enableConsoleSessions } from './session';
 import { takeAnswer } from './signin';
+import { beginTeamVisit, endWorkspace, guardTeamVisit } from './workspace';
 import './index.css';
 
 const root = createRoot(document.getElementById('root')!);
@@ -55,8 +56,18 @@ async function openDemo() {
   }
 }
 
+enableConsoleSessions();
 if (isLive) void openDemo();
 else {
+  if (beginTeamVisit()) setStoredToken('');
+  guardTeamVisit(window, () => setStoredToken(''));
+  window.addEventListener('pagehide', () => {
+    endWorkspace();
+    document.documentElement.style.visibility = 'hidden';
+  });
+  window.addEventListener('pageshow', e => {
+    if (e.persisted) location.reload();
+  });
   takeAnswer();
   showApp();
 }

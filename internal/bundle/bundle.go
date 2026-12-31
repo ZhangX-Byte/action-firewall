@@ -86,11 +86,12 @@ type Executor struct {
 	// of this tool, see CredentialKeys. Without it that of the gateway does.
 	SecretEnv string `yaml:"-"`
 	// MCP downstream settings (only valid when Protocol == ExecutorMCP).
-	MCPTool               string `yaml:"mcp_tool"`
-	MCPQueryTool          string `yaml:"mcp_query_tool"`
-	MCPTokenEnv           string `yaml:"mcp_token_env"`
-	MCPToolContractSHA256 string `yaml:"mcp_tool_contract_sha256"`
-	MCPAllowLoopback      bool   `yaml:"mcp_allow_loopback"`
+	MCPTool                    string `yaml:"mcp_tool"`
+	MCPQueryTool               string `yaml:"mcp_query_tool"`
+	MCPTokenEnv                string `yaml:"mcp_token_env"`
+	MCPToolContractSHA256      string `yaml:"mcp_tool_contract_sha256"`
+	MCPQueryToolContractSHA256 string `yaml:"mcp_query_tool_contract_sha256"`
+	MCPAllowLoopback           bool   `yaml:"mcp_allow_loopback"`
 }
 
 // Approval holds what a bundle adds to the approve rules of its policy.

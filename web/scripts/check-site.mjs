@@ -4,6 +4,9 @@ import { join } from 'node:path';
 import { JSDOM, VirtualConsole } from 'jsdom';
 
 const out = process.argv[2];
+for (const file of ['product-direction-review.md', 'ui-ux-review.md']) {
+  assert(!existsSync(join(out, file)), `Internal review in public site: ${file}`);
+}
 const read = name => readFileSync(join(out, name), 'utf8');
 const primary = 'https://insight-into.life/';
 const mirror = 'https://zhangx-byte.github.io/action-firewall/';

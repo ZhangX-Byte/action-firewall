@@ -2,6 +2,7 @@
 .github
 .idea
 .local
+sampling_film/
 .action-firewall
 .cache
 .env

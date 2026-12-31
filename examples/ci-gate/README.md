@@ -1,13 +1,17 @@
 # CI/CD Pull Request Merge Gate Example
 
-This directory shows how to use Action Firewall with [`blueprints/ci-merge-gate.yaml`](../../blueprints/ci-merge-gate.yaml) to govern automated or coding-agent-assisted PR merges.
+This job checks a specific revision before a merge or deployment. **It does not merge code.**
+Keep the required workflow, Python 3 helper, CLI, facts collector and [policy](../../blueprints/ci-merge-gate.yaml)
+on a protected baseline. Never run a candidate's scripts with these credentials.
+Use a repository-bound identity and require a fresh check for the current source head and target branch.
+For a release, check the exact commit being promoted; protect the promotion step separately.
 
 ## Platform Integrations
 
 | Platform | Template / Guide | Offline Mode (`eval --ci-exit-code`) | Online Mode (`POST /v1/actions/submit`) | Best Fit |
 | --- | --- | --- | --- | --- |
 | **GitHub Actions** | [`github-actions-pr-gate.yml`](github-actions-pr-gate.yml) | Yes | Yes | Public & Enterprise GitHub repositories |
-| **GitLab CI (Self-Hosted & GitLab.com)** | [`gitlab-ci-pr-gate.yml`](gitlab-ci-pr-gate.yml) | Yes (`GIT_DEPTH: "0"`, protected target-branch policy fetch) | Yes (private VPC + Commit Status / Retry unblock) | Private GitLab instances & GitLab.com |
+| **GitLab CI (Self-Hosted & GitLab.com)** | [`gitlab-ci-pr-gate.yml`](gitlab-ci-pr-gate.yml) | Protected runner image | HTTPS gateway | Private GitLab instances & GitLab.com |
 | **Alibaba Cloud Yunxiao Flow (云效)** | [`yunxiao-flow-guide.md`](yunxiao-flow-guide.md) | Yes (separate read-only policy Code Source + ACR image) | Yes (VPC-internal serve + DingTalk / Feishu alerts) | Alibaba Cloud Codeup / Yunxiao pipelines |
 
 ## Files
@@ -15,12 +19,12 @@ This directory shows how to use Action Firewall with [`blueprints/ci-merge-gate.
 - `action-definition.yaml` — Tool schema (`merge_pull_request@1`) binding `base_branch` and `head_sha` into the deterministic `ActionHash` and declaring trusted facts (`ci_passed`, `security_scan_passed`, `touches_sensitive_path`, `ai_authored`, `changed_lines`, `recent_merges_1h`).
 - `pr-cases.jsonl` — 7 offline evaluation and replay fixtures covering `allow`, `deny`, `approve` (with `disallow_self_approval: true`), and `quarantine`.
 - `github-actions-pr-gate.yml` — Reference GitHub Actions workflow demonstrating both offline and online modes.
-- `gitlab-ci-pr-gate.yml` — Reference GitLab CI template for self-hosted GitLab and GitLab.com (internal registry image, anti-shallow-clone `GIT_DEPTH: "0"`, target-branch policy extraction, strict exit-code and `jq` checks).
-- `yunxiao-flow-guide.md` — Step-by-step Alibaba Cloud Yunxiao Flow integration guide (ACR image packaging, read-only policy source isolation, copy-paste offline/online scripts, DingTalk/Feishu alerts).
+- `gate.py` — Shared check. Treat all nonzero exits as blocking. Online is required in the supplied YAML; add the independent offline job with `AF_OFFLINE_CHECK=enabled`. For an offline-only deployment require that job unconditionally and omit the online job.
+- In GitLab use a protected, digest-pinned `ACTION_FIREWALL_TRUSTED_IMAGE`. In GitHub install a required workflow outside PR control and pin the checkout action to your reviewed revision. Forks without the protected credentials fail closed.
 
 ## Mode A: Offline Evaluation with `--ci-exit-code`
 
-Use `action-firewall eval --ci-exit-code` directly in CI pipelines to evaluate trusted runner-collected PR facts and fail/branch deterministically on exit code while still writing complete JSON to stdout:
+The runner supplies `TARGET_ID` (`pr_123` or `mr_123`), `BASE_BRANCH`, `HEAD_SHA` (full lowercase commit ID), and a read-only `PR_FACTS_JSONL` containing **one** event from its trusted collector with all six facts, counter and replay flag. Run `python3 -I examples/ci-gate/gate.py offline`. No fallback to a fixture. No business execution or outbound notification. To exercise the underlying CLI with **synthetic** input:
 
 ```sh
 set +e
@@ -33,6 +37,7 @@ action-firewall eval \
 code=$?
 set -e
 cat decision.json
+exit "$code"
 ```
 
 > **Important CI wiring notes:**
@@ -58,6 +63,11 @@ Without `--ci-exit-code`, `action-firewall eval` preserves its legacy behavior (
 For live staging, non-self teammate approvals (`disallow_self_approval: true`), MySQL idempotency, and audit trails, submit actions to a running `action-firewall serve` instance:
 
 - **Trust boundary**: `/v1/actions/submit` accepts **only** `untrusted_action` (`tool`, `target`, `arguments`). It rejects client-supplied `trusted_context` and never accepts client-supplied `facts`.
-- **Never gate on HTTP 2xx alone**: `/v1/actions/submit` returns HTTP `200` for `REJECTED`, `QUARANTINED`, and `shadow_mode: true`, and HTTP `202` for `PENDING_APPROVAL`. Always validate the response body with `jq -e '.status == "SUCCEEDED" and .executed == true and (.shadow_mode != true)'` and fail the CI step otherwise. After required human approvals complete, re-verify the committed `head_sha` and intent status before merging.
+- Set the same revision variables, `AF_URL` (trusted HTTPS origin; HTTP only for IP loopback tests) and `AF_CALLER_TOKEN` in protected settings. Run `python3 -I examples/ci-gate/gate.py online`. The helper requires HTTP 200, an action ID, `SUCCEEDED`, `executed:true`, `shadow_mode:false`, no audit warning and a matching downstream receipt. Pending, unknown, shadow, rejected, quarantined, invalid or unavailable all block. Inspect the original action after an uncertain response; never resubmit to resolve `UNKNOWN`.
 - Configure a server-side Fact Provider (backed by the GitHub/GitLab API) to supply authoritative `ci_passed`, `security_scan_passed`, `touches_sensitive_path`, `ai_authored`, `changed_lines`, and `recent_merges_1h` values.
 - Configure `ACTION_FIREWALL_NOTIFY_CHANNELS` with `team-ci-alerts` to post redacted decision alerts and console approval deep links to Slack/Feishu/DingTalk/WeCom/Webhook.
+- The small green case requests a notification without human approval. Sending it is independent of the decision. A check executor must compare the live repository revision again before recording the status, returning this SDK result inside `execution_result`. A receipt for an earlier commit does not count. The repo integration, trusted collector and protected credentials are deployment inputs, not bundled Git hosting connectors.
+
+```json
+{"status":"SUCCEEDED","result":{"check_passed":true,"target_id":"pr_101","base_branch":"main","head_sha":"1111111111111111111111111111111111111111"}}
+```

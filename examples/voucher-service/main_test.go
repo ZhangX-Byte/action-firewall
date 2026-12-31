@@ -107,7 +107,7 @@ func throughTheGateway(t *testing.T, s store, sent func() int) {
 	if wrong := submit("cust_1", "damaged", 80); wrong.State != sdk.StateRejected || wrong.Reason != "NO_REASON_FOR_VOUCHER" || !wrong.Terminal {
 		t.Errorf("wrong reason = %+v", wrong)
 	}
-	if large := submit("cust_2", "damaged", 300); large.State != sdk.StatePendingApproval || len(large.ApprovalRoutes) != 1 || large.ExpiresAt == nil {
+	if large := submit("cust_2", "damaged", 300); large.State != sdk.StatePendingApproval || len(large.ApprovalRoutes) != 2 || large.ExpiresAt == nil {
 		t.Errorf("large = %+v", large)
 	}
 	var refused *sdk.Error
@@ -157,7 +157,10 @@ func gateway(t *testing.T, url string) *sdk.Client {
 	if err != nil {
 		t.Fatal(err)
 	}
-	approvers, err := identity.NewStaticApproverTokens(map[string]identity.ApproverIdentity{"approver-token-0123456789": {ApproverID: "lead", TenantID: "shop", AllowedRoutes: []string{"support_lead"}}})
+	approvers, err := identity.NewStaticApproverTokens(map[string]identity.ApproverIdentity{
+		"approver-token-0123456789": {ApproverID: "lead", TenantID: "shop", AllowedRoutes: []string{"support_lead"}},
+		"finance-token-0123456789":  {ApproverID: "finance", TenantID: "shop", AllowedRoutes: []string{"finance"}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

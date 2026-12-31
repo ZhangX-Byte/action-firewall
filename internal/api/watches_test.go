@@ -249,6 +249,21 @@ watches:
 		PolicyVersion string `json:"policy_version"`
 	}
 	_ = json.Unmarshal(subRec.Body.Bytes(), &subBody)
+	var baseline struct {
+		Version string `json:"watch_version"`
+		Policy  string `json:"policy_version"`
+	}
+	if err := json.Unmarshal(view.Body.Bytes(), &baseline); err != nil {
+		t.Fatal(err)
+	}
+	change := map[string]any{"id": "notify-new", "kind": "watch", "source": "all", "name": "Every call", "channel": "tenant-a-alerts", "watch_version": baseline.Version, "watch_seq": 0}
+	req := map[string]any{"tool": "execute_sql", "policy_version": baseline.Policy, "policy_seq": 0, "action_id": subBody.ActionID, "change": change}
+	if rec := do("POST", "/api/v1/policies/impact", tokRegularA, req); rec.Code != 403 {
+		t.Fatal(rec.Code, rec.Body)
+	}
+	if rec := do("POST", "/api/v1/policies/impact", tokWatchOnlyA, req); rec.Code != 200 || !strings.Contains(rec.Body.String(), `"business_decisions_changed":0`) || !strings.Contains(rec.Body.String(), `"alerts_added":1`) {
+		t.Fatal(rec.Code, rec.Body)
+	}
 	detail := do("GET", "/api/v1/intents/"+subBody.ActionID, tokRegularA, nil)
 	if detail.Code != http.StatusOK || !strings.Contains(detail.Body.String(), `"alerts_unavailable":true`) || strings.Contains(detail.Body.String(), "private alert storage diagnostic") {
 		t.Fatalf("optional alerts must not break approval detail or leak internal errors, status=%d", detail.Code)

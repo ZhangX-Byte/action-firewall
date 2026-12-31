@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/ZhangX-Byte/action-firewall/internal/audit"
 	"github.com/ZhangX-Byte/action-firewall/internal/ports"
@@ -152,6 +153,21 @@ func (s *Store) SearchAudit(ctx context.Context, q audit.Query) ([]audit.Event, 
 	if err != nil {
 		return nil, 0, err
 	}
+	order := newestFirst
+	if !q.OldestSince.IsZero() {
+		where += ` AND occurred_at >= ?`
+		// DATETIME(6) cannot represent a fractional microsecond. Round the
+		// lower bound up, never back into the previous activation.
+		lower := utc(q.OldestSince)
+		if lower.Before(q.OldestSince) {
+			lower = lower.Add(time.Microsecond)
+			if lower.Year() > 9999 {
+				return []audit.Event{}, 0, nil
+			}
+		}
+		args = append(args, lower)
+		order = ` ORDER BY occurred_at ASC, action_id ASC, seq ASC LIMIT ?`
+	}
 	var total int
 	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM audit_events `+auditIndex(q)+` WHERE `+where, args...).Scan(&total); err != nil {
 		return nil, 0, fmt.Errorf("count audit events: %w", err)
@@ -160,7 +176,7 @@ func (s *Store) SearchAudit(ctx context.Context, q audit.Query) ([]audit.Event, 
 	if total == 0 {
 		return out, 0, nil
 	}
-	records, err := s.auditPage(ctx, `SELECT `+auditColumns+` FROM audit_events `+auditIndex(q)+` WHERE `+where+newestFirst+` OFFSET ?`,
+	records, err := s.auditPage(ctx, `SELECT `+auditColumns+` FROM audit_events `+auditIndex(q)+` WHERE `+where+order+` OFFSET ?`,
 		append(args, columns.SearchLimit(q.Limit), max(q.Offset, 0))...)
 	if err != nil {
 		return nil, 0, err

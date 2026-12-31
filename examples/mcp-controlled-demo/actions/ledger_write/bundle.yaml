@@ -10,6 +10,7 @@ executor:
   endpoint: "http://127.0.0.1:18950/mcp"
   mcp_tool: ledger_write
   mcp_query_tool: ledger_query
+  mcp_query_tool_contract_sha256: ab8920f4833caf8bd46a8114a6e89f5cf5b0bf58d010dace6ed7687b8d936932
   mcp_token_env: LEDGER_MCP_TOKEN
   mcp_tool_contract_sha256: cf97723af10a9409a8ba112d286480c7774c99a8950a53ec0529e2512e797a51
   mcp_allow_loopback: true

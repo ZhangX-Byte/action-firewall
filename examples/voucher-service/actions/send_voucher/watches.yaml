@@ -1,0 +1,9 @@
+apiVersion: actionfirewall/v1
+kind: WatchSet
+tool: {name: send_voucher, version: "1"}
+watches:
+  - id: small-voucher-request
+    name: Small voucher requested
+    severity: info
+    # A request notification, not proof that a voucher has been issued.
+    condition: 'action.arguments["amount"] <= 100 && facts["customer_active"] == true && facts["reason_confirmed"] == true'

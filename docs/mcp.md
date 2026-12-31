@@ -181,6 +181,27 @@ Firewall without replacing your coding client:
    metadata even if the client config file is temporarily unreadable, so
    `mcp detach --apply` always restores the original client config cleanly.
 
+### Moving one tool to controlled execution
+
+First [review the intended rule](workspaces.md) on the registered gateway
+action. A team bookmark does not change the MCP route. Check `mcp status`,
+`mcp discover CLIENT` and `hooks status --client CLIENT --project .` (for
+supported hooks). Look for other aliases, unmanaged server entries and old
+project hooks reporting the same tool. These checks cover known profiles only.
+The gateway cannot establish that another client lacks direct credentials.
+
+Close clients and drain writes first. Restrict the downstream so only the
+reviewed gateway can write. Pause duplicate collection; preview any changes
+before applying them. Replace the selected binding and verify the pinned tool
+and query contracts, reviewer, result lookup and status before reopening the
+client. Do not submit both a direct and a controlled call to compare results.
+If coverage is unclear, keep writes paused. `detach` restores a former entry;
+it does not revoke downstream access. To undo the change, first disable the
+controlled path and reconcile outstanding results, then review what `detach`
+would restore. Never restore an obsolete credential or silently enable direct
+access. Hook and proxy records with only a possible duplicate hint remain
+distinct observations, not proof of multiple business effects.
+
 ### Transport & capability compatibility
 
 | Upstream MCP Server | Personal observe / remind / local deny (`mcp proxy`) | Controlled gateway + worker execution (`protocol: mcp/v1`) |
@@ -191,6 +212,37 @@ Firewall without replacing your coding client:
 See [examples/mcp-controlled-demo/README.md](../examples/mcp-controlled-demo/README.md)
 for a self-contained zero-account walkthrough demonstrating record-only,
 notify-and-continue, pause-for-approval, and direct-deny on the same write tool.
+
+### Controlled query contract
+
+Starting with v2.0.0, an `mcp/v1` bundle that sets `executor.mcp_query_tool`
+must also set `executor.mcp_query_tool_contract_sha256`. Keep the write
+tool's `mcp_tool_contract_sha256` separate. Before attaching the proxy,
+inspect the **actual downstream** from a trusted client configuration:
+
+```sh
+action-firewall mcp discover cursor --probe ledger --json
+```
+
+Review the query tool's name, purpose, input schema and permissions against
+the downstream implementation. Check `probe.tools[]` for its `contract_sha256`
+and `read_only_hint: true`. Do not automatically accept a changed digest:
+annotations are assertions by the server, not a substitute for read-only
+permissions. Use the reviewed 64-character lowercase digest in the bundle.
+Validate the bundle with `action-firewall bundle check YOUR_ACTIONS_DIR`.
+
+Before each reconciliation the worker checks the live contract on the same
+MCP session. A missing tool, contract drift, a missing read-only declaration
+or an explicit destructive hint leaves the result unresolved without calling
+the tool. Remove both query fields to use manual evidence only.
+
+The HTTP probe, gateway client and worker connect directly without using
+environment proxy settings. They validate all resolved addresses before
+connecting and enforce the loopback boundary. Link-local addresses, shared
+address space (`100.64.0.0/10`) and the IPv6 metadata endpoint
+`fd00:ec2::254` are blocked, including when returned alongside an otherwise
+permitted address. For an overlay network using the shared range, use a
+trusted HTTPS endpoint outside that range.
 
 ## Integration test
 

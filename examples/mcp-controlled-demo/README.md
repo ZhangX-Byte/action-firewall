@@ -25,7 +25,12 @@ go build -buildvcs=false -o "$DEMO_DIR/action-firewall" ./cmd/action-firewall
 go build -buildvcs=false -o "$DEMO_DIR/ledger-mcp-server" ./examples/mcp-controlled-demo/server
 ```
 
-### Step 1. Validate the controlled `mcp/v1` bundle (includes pinned `mcp_tool_contract_sha256`)
+### Step 1. Validate the controlled `mcp/v1` bundle
+
+The example pins `ledger_write` with `mcp_tool_contract_sha256` and the
+read-only `ledger_query` with `mcp_query_tool_contract_sha256`. For your
+own server, [review both contracts](../../docs/mcp.md#controlled-query-contract)
+before replacing either digest.
 
 ```sh
 "$DEMO_DIR/action-firewall" bundle check examples/mcp-controlled-demo/actions
@@ -130,6 +135,7 @@ With the gateway + MySQL 8.4 + Worker running and `AF_CALLER_TOKEN` exported:
 - `amount = 500`: returns `PENDING_APPROVAL` + `action_id` immediately (0 writes in `$DEMO_DIR/ledger.jsonl`); poll `get_action_status`, approve as a distinct reviewer, and verify exactly 1 write; if the downstream schema changes before execution, the pinned `mcp_tool_contract_sha256` blocks execution with 0 writes.
 - `amount = 50000`: denied immediately with 0 writes.
 - Lost response (`-fault drop_after_write`): enters `UNKNOWN` with 0 automatic retries and reconciles via read-only `ledger_query` without adding a second write.
+- If `ledger_query` changes after review or stops declaring read-only access, the worker leaves the result unresolved without calling it.
 
 ### Step 4B. Reversible detach and cleanup
 

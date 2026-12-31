@@ -187,12 +187,14 @@ type SignOfLife struct {
 const PolicyLockWait = 3 * time.Second
 
 type CreateReleaseInput struct {
-	ToolName  string
-	ReleaseID string
-	Policy    string // must compile, which is for the caller to check
-	Author    string
-	Now       time.Time
-	Audit     PolicyAuditFunc
+	// Optional for legacy clients. Checked under the same head lock as the insert.
+	ExpectedHead *release.Head
+	ToolName     string
+	ReleaseID    string
+	Policy       string // must compile, which is for the caller to check
+	Author       string
+	Now          time.Time
+	Audit        PolicyAuditFunc
 }
 
 type ChangeReleaseInput struct {
@@ -229,6 +231,7 @@ type ReleaseFilter struct {
 }
 
 type RecentFilter struct {
+	TenantID string // empty only for installation-wide release validation
 	ToolName string
 	Since    time.Time // created_at is not before it
 	Limit    int       // 1 to MaxRecent

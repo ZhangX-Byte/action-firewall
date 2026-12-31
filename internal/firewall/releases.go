@@ -2,6 +2,8 @@ package firewall
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -77,9 +79,38 @@ func (s *Service) audited(eventType string, by PolicyAdmin, now time.Time, writt
 
 // CreateRelease stores a policy text as DRAFT. It has to compile already.
 func (s *Service) CreateRelease(ctx context.Context, tool, text string, by PolicyAdmin) (release.Release, error) {
+	return s.CreateReviewedDraft(ctx, tool, text, by, nil)
+}
+
+// CreateReviewedDraft binds a preview to both the active document and the
+// activation sequence (even if a rollback restored the same document).
+func (s *Service) CreateReviewedDraft(ctx context.Context, tool, text string, by PolicyAdmin, expected *release.Head) (release.Release, error) {
+	return s.createDraft(ctx, tool, text, by, expected, "")
+}
+
+// HandoffID identifies the target change, not a local machine or event. Two
+// independent previews of the same import contend on the release primary key.
+func HandoffID(tenant string, reg ActionRegistration, text string) string {
+	b, _ := json.Marshal([]any{"handoff/v1", tenant, reg.Engine.Definition().Tool.Name, reg.WorkspaceScoped(),
+		reg.Policy().Seq, reg.Engine.Version(), text})
+	sum := sha256.Sum256(b)
+	return fmt.Sprintf("rel_h_%x", sum[:16])
+}
+
+func (s *Service) CreateHandoffDraft(ctx context.Context, tool, text string, by PolicyAdmin, expected *release.Head, id string) (release.Release, error) {
+	if expected == nil || id == "" {
+		return release.Release{}, ports.ErrInvalidInput
+	}
+	return s.createDraft(ctx, tool, text, by, expected, id)
+}
+
+func (s *Service) createDraft(ctx context.Context, tool, text string, by PolicyAdmin, expected *release.Head, handoff string) (release.Release, error) {
 	reg, err := s.deployed(ctx, tool)
 	if err != nil && !errors.Is(err, ErrPolicyUnavailable) { // a new release may be the way out
 		return release.Release{}, err
+	}
+	if expected != nil && (err != nil || expected.Seq != reg.Policy().Seq || expected.Current != reg.Engine.Version()) {
+		return release.Release{}, &ports.PolicyMovedError{ToolName: tool, Seq: reg.Policy().Seq}
 	}
 	engine, err := s.draft(reg, text)
 	if err != nil {
@@ -88,14 +119,25 @@ func (s *Service) CreateRelease(ctx context.Context, tool, text string, by Polic
 	if engine.HasMemberSteps() && !reg.bundle.Access.PermitsTenant(by.TenantID) {
 		return release.Release{}, &PolicyTextError{errors.New("invalid approval workspace")}
 	}
-	id, err := identity.RandomID("rel_")
-	if err != nil {
-		return release.Release{}, err
+	id := handoff
+	var details func(ports.PolicyChange) map[string]any
+	if handoff != "" {
+		if handoff != HandoffID(by.TenantID, reg, text) {
+			return release.Release{}, &ports.PolicyMovedError{ToolName: tool, Seq: reg.Policy().Seq}
+		}
+		details = func(ports.PolicyChange) map[string]any {
+			return map[string]any{"source": "handoff", "workspace_scoped": reg.WorkspaceScoped()}
+		}
+	} else {
+		id, err = identity.RandomID("rel_")
+		if err != nil {
+			return release.Release{}, err
+		}
 	}
 	now := s.clock()
 	var events []audit.Event
-	r, err := s.store.CreateRelease(ctx, ports.CreateReleaseInput{ToolName: tool, ReleaseID: id, Policy: text, Author: by.ID, Now: now,
-		Audit: s.audited("policy.release_created", by, now, &events, nil)})
+	r, err := s.store.CreateRelease(ctx, ports.CreateReleaseInput{ExpectedHead: expected, ToolName: tool, ReleaseID: id, Policy: text, Author: by.ID, Now: now,
+		Audit: s.audited("policy.release_created", by, now, &events, details)})
 	if err == nil {
 		s.mirror(events...)
 	}
@@ -120,7 +162,14 @@ func (s *Service) ValidateRelease(ctx context.Context, step ReleaseStep) (releas
 	if err != nil {
 		return r, &PolicyTextError{err}
 	}
-	report, err := s.replayUnder(ctx, step.Tool, reg.Engine, candidate)
+	// Interactive previews must never take this privileged validation slot.
+	select {
+	case s.validating <- struct{}{}:
+		defer func() { <-s.validating }()
+	default:
+		return r, ErrValidationRunning
+	}
+	report, err := s.replayUnder(ctx, step.Tool, "", reg.Engine, candidate, s.replayBudget, release.MaxRecent)
 	if err != nil {
 		return r, err
 	}
@@ -139,28 +188,37 @@ func (s *Service) seen(ctx context.Context, step ReleaseStep) (release.Release, 
 	return r, err
 }
 
-func (s *Service) replayUnder(ctx context.Context, tool string, active, candidate *policy.Engine) (*release.Report, error) {
-	// A replay keeps a processor busy, which running actions need.
-	select {
-	case s.validating <- struct{}{}:
-		defer func() { <-s.validating }()
-	default:
-		return nil, ErrValidationRunning
+// PreviewImpact is read-only and never evaluates another tenant's samples.
+// Full release validation remains a separate, privileged operation.
+func (s *Service) PreviewImpact(ctx context.Context, tenant string, reg ActionRegistration, candidate *policy.Engine) (*release.Report, error) {
+	if tenant == "" {
+		return nil, ports.ErrInvalidInput
 	}
+	rep, err := s.replayUnder(ctx, reg.Engine.Definition().Tool.Name, tenant, reg.Engine, candidate, 4*time.Second, 500)
+	if err == nil {
+		rep.At = s.clock().UTC()
+	}
+	return rep, err
+}
+
+func (s *Service) replayUnder(ctx context.Context, tool, tenant string, active, candidate *policy.Engine, budget time.Duration, limit int) (*release.Report, error) {
 	v, err := policy.NewValidation(active, candidate)
 	if err != nil {
 		return nil, err
 	}
-	limited, cancel := context.WithTimeout(ctx, s.replayBudget)
+	limited, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	// timeUp tells the end of the budget from the end of the request.
 	timeUp := func() bool { return ctx.Err() == nil && limited.Err() != nil }
-	recent, err := s.store.RecentDecisions(limited, ports.RecentFilter{ToolName: tool, Since: s.clock().Add(-release.ReplayWindow), Limit: release.MaxRecent})
+	recent, err := s.store.RecentDecisions(limited, ports.RecentFilter{TenantID: tenant, ToolName: tool, Since: s.clock().Add(-release.ReplayWindow), Limit: limit})
 	if err != nil && !timeUp() {
 		return nil, err
 	}
 	former := make([]string, len(recent))
 	for i, d := range recent {
+		if tenant != "" && d.TenantID != tenant {
+			return nil, ports.ErrInvalidInput
+		}
 		former[i] = d.Decision
 		v.Found(d.Decision, 1)
 	}
@@ -178,6 +236,9 @@ func (s *Service) replayUnder(ctx context.Context, tool string, active, candidat
 		if err == nil {
 			err = v.Replay(limited, rows)
 		}
+		if err != nil && timeUp() {
+			break
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -185,6 +246,9 @@ func (s *Service) replayUnder(ctx context.Context, tool string, active, candidat
 	}
 	if timeUp() {
 		v.OutOfTime(len(chosen))
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return v.Report()
 }

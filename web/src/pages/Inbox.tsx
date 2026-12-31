@@ -6,6 +6,8 @@ import { approvalBy, firstWay, keepWay, marksOf, rejectWith, routesOf, waysOf, t
 import { NotificationPreviewCard } from '../components/NotificationPreview';
 import { AlertDeliveryBadge, WatchSeverityBadge } from '../components/WatchBuilder';
 import { useAuth } from '../AuthContext';
+import type { RecordsMemory } from '../components/Layout';
+import { RecordRule } from '../components/RecordRule';
 import { credentialLiveUntil, currentGrants, isFinal, isRunning, movesByItself, nextRefresh } from '../execution';
 import { fill, useI18n } from '../i18n';
 import { useMemberLabels } from '../components/MemberApprovals';
@@ -44,7 +46,7 @@ const focusOnMount = (el: HTMLElement | null) => el?.focus();
 
 const holder = (allowed?: string[] | null) => (route: string) => !!allowed && (allowed.includes('*') || allowed.includes(route));
 
-export function Inbox() {
+export function Inbox({ records = false }: { records?: boolean }) {
   const { token, meta, loading: changingRole, switchDemoRole } = useAuth();
   const cat = useCatalog();
   const G = useGovernance();
@@ -56,7 +58,7 @@ export function Inbox() {
   const people = usePeople();
   const I = people.inbox;
   const c = t.console;
-  const {refreshBadge} = useOutletContext<{refreshBadge: () => void}>();
+  const {refreshBadge, records: memory} = useOutletContext<{refreshBadge: () => void; records?: React.MutableRefObject<RecordsMemory>}>();
   const listSeq = useRef(0);
   const listAbort = useRef<AbortController>();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -66,10 +68,10 @@ export function Inbox() {
   const toolFilter = searchParams.get('tool_name') || '';
   const scenarioFilter = searchParams.get('scenario_id') || '';
   const linked = searchParams.get('action_id') || '';
-  const firstLoad = useRef(!view && !linked && !stateFilter && !toolFilter && !scenarioFilter);
+  const firstLoad = useRef(!records && !view && !linked && !stateFilter && !toolFilter && !scenarioFilter);
   const [defaultView, setDefaultView] = useState<QueueView>('actionable_by_me');
   const combined = view === 'attention' || view === 'exceptions';
-  const tab = combined || VIEWS.includes(view) ? view : stateFilter === 'QUARANTINED' ? 'quarantined'
+  const tab = records ? 'all' : combined || VIEWS.includes(view) ? view : stateFilter === 'QUARANTINED' ? 'quarantined'
     : stateFilter === 'UNKNOWN' ? 'unknown' : linked || stateFilter || toolFilter || scenarioFilter ? 'all' : defaultView;
   const queueHeader = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -128,11 +130,28 @@ export function Inbox() {
 
   const [counts,setCounts] = useState<QueueCounts>();
   const [listed,setListed] = useState<QueueView>();
-  const [query,setQuery] = useState('');
-  const [search,setSearch] = useState('');
-  const [offset,setOffset] = useState(0);
+  const recordParams = new URLSearchParams();
+  for (const key of ['action_id','tool_name','scenario_id','state','view']) {
+    const value = searchParams.get(key);
+    if (value && /^[a-z0-9_.:-]{1,128}$/i.test(value)) recordParams.set(key, value);
+  }
+  const paramsKey = recordParams.toString();
+  const [saved] = useState(() => records && memory?.current.params === paramsKey ? memory.current : undefined);
+  const [query,setQuery] = useState(saved?.search || '');
+  const [search,setSearch] = useState(saved?.search || '');
+  const [offset,setOffset] = useState(saved?.offset || 0);
   const [width,setWidth] = useState(366);
   const listPane = useRef<HTMLElement>(null);
+  const restoreTop = useRef(saved?.scroll);
+  useEffect(() => {
+    if (!records || !memory) return;
+    memory.current = { params: paramsKey, search, offset, scroll: memory.current.scroll };
+    if (listed && restoreTop.current !== undefined) {
+      const list = listPane.current?.querySelector('.request-list');
+      if (list) list.scrollTop = restoreTop.current;
+      restoreTop.current = undefined;
+    }
+  }, [records, memory, paramsKey, search, offset, listed]);
   const [totalRows,setTotalRows] = useState(0);
   const resize = (value: number) => setWidth(Math.max(340,Math.min(420,value)));
   const [items, setItems] = useState<IntentSummary[]>([]);
@@ -175,9 +194,10 @@ export function Inbox() {
   const [outdated, setOutdated] = useState<{ id: string; version: string }>();
 
   useEffect(() => {
+    if (query.trim() === search) return;
     const id = window.setTimeout(() => { setOffset(0); setSearch(query.trim()); }, 220);
     return () => window.clearTimeout(id);
-  }, [query]);
+  }, [query, search]);
 
   useEffect(() => {
     if (view || linked || stateFilter || toolFilter || scenarioFilter) firstLoad.current = false;
@@ -373,7 +393,7 @@ export function Inbox() {
   const choose = (id: string) => {
     pinned.current = id;
     select(id);
-    const next = new URLSearchParams(searchParams);
+    const next = new URLSearchParams(records ? recordParams : searchParams);
     next.set('view',tab);
     if (id) next.set('action_id',id); else next.delete('action_id');
     setSearchParams(next,{replace: true});
@@ -422,7 +442,7 @@ export function Inbox() {
   const intentReady = Boolean(detail && !detailLoading && selectedId && detail.intent.action_id === selectedId);
   const intent = intentReady ? detail!.intent : null;
   const actionDisabled = busy || changingRole || loading || !intentReady;
-  const { evaluation: evalResult, matched, reason: decisionReason, primary } = policyRecord(intent, timeline?.data?.events);
+  const { evaluation: evalResult, matched, reason: decisionReason, primary, decision } = policyRecord(intent, timeline?.data?.events);
   const grants = currentGrants(detail);
   const earlierGrants = (detail?.approval_grants || []).filter((g) => !grants.includes(g));
   const grantedSet = new Set(grants.map((g) => g.route_id));
@@ -491,8 +511,9 @@ export function Inbox() {
   return (
     <div className={'inbox' + (selectedId ? ' showing' : '')}>
       <header className="queues" ref={queueHeader}>
-        <h1 className="page-title">{c.inbox}</h1>
-        <Tabs label={ui.status} value={tab} disabled={busy || changingRole} onChange={key => switchTab(key)} items={options}/>
+        <h1 className="page-title">{records ? c.records : c.inbox}</h1>
+        {records ? <><span className="text-sm">{c.all} · {listed ? totalRows : '—'}</span><Link className="btn-link text-xs" to="/audit">{cat('history')} →</Link></> :
+          <Tabs label={ui.status} value={tab} disabled={busy || changingRole} onChange={key => switchTab(key)} items={options}/>}
         <button title={t.common.refresh} aria-label={t.common.refresh} disabled={busy || changingRole} onClick={() => {void loadList(); void loadDetail(selectedId); refreshBadge();}} className="icon-button ml-auto">
           <RefreshCw className={loading ? 'motion-safe:animate-spin' : ''} size={15}/>
         </button>
@@ -566,7 +587,9 @@ export function Inbox() {
               </div>
             )}
           </div>
-          <div className="request-list" key={tab+offset+search+scenarioFilter}>
+          <div className="request-list" key={tab+offset+search+scenarioFilter} onScroll={e => {
+            if (records && memory) memory.current.scroll = e.currentTarget.scrollTop;
+          }}>
             {listed !== tab ? <p className="empty">{loading ? t.overview.loadingIntents : B.loadListErr}</p> :
               items.length===0 ? <div className="empty">{search || toolFilter || scenarioFilter ? c.noMatch : c.empty}
                 {tab !== 'all' && <button className="btn-link mt-3" onClick={() => switchTab('all')}>{c.all} ({counts?.all}) →</button>}
@@ -588,7 +611,7 @@ export function Inbox() {
                     <span className="request-meta">
                       <small>
                         {scNames && scNames.length > 0 && <>{activeScenarioBucket?.title || scNames[0]} · </>}
-                        {it.actor_id}
+                        {it.agent_id ? `${it.agent_id} · ${it.actor_id}` : it.actor_id}
                         {!!it.required_routes?.length && <> · {it.required_routes.map(id => {
                           const record = it.routes?.find(v => v.route_id === id);
                           return record?.members ? members.slot(record) : id.startsWith('m.') ? cat('byMember') : legacyRoute(id);
@@ -693,6 +716,14 @@ export function Inbox() {
                     </p>
                   )}
                 </section>
+
+                {unknownState && <Note kind="warn">{cat('waitOutcome')}</Note>}
+                {decision && <div className="flex items-center gap-2 text-xs">{t.watches.colBusinessDecision} <StatusBadge value={decision}/></div>}
+                {byTool.get(intent.tool_name)?.origin === 'local_gate' && <Note kind="warn">{cat('receiptOnly')}</Note>}
+                {!!detail?.alerts?.length && <div className="flex flex-wrap items-center gap-2 text-xs">
+                  {cat('notify')} · {detail.alerts.map(a => <AlertDeliveryBadge key={a.alert_id} status={a.notify_status}/>)}
+                </div>}
+                {byTool.get(intent.tool_name)?.loaded && <RecordRule it={intent} key={intent.action_id}/>}
 
                 {/* STEP 2: Side-by-Side Comparison: What's Requested vs What System Verified */}
                 <div className="grid gap-3 lg:grid-cols-2">

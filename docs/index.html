@@ -200,7 +200,7 @@ go run ./cmd/action-firewall version</code></pre>
               <pre><code id="skill-starter"></code></pre>
               <button type="button" class="copy-btn" data-copy-group="skill-start"><svg aria-hidden="true"><use href="#copy-icon"/></svg><span>Copy</span></button>
             </div>
-            <p data-i18n="skill.offline">The Skill saves a draft locally after you confirm. To check real requests, connect your tool to the gateway and publish the rules.</p>
+            <p data-i18n="skill.offline">A saved plan stays on your machine. To see activity, choose a project and enable its hook or connect an MCP tool.</p>
             <a class="source-link" href="#connect"><span data-i18n="skill.mcp">Connect over MCP</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
           </div>
         </div>
@@ -208,6 +208,8 @@ go run ./cmd/action-firewall version</code></pre>
           <summary data-i18n="skill.scope">What can I configure with the Skill?</summary>
           <p data-i18n="skill.local">Locally, you can define actions, set conditions and choose when to get alerts. You can also group related actions into a scenario. The Skill lists changes and missing information before you save. Saving leaves live rules unchanged.</p>
           <p data-i18n="skill.connected">With the right gateway permissions, you can save scenarios, draft policies and preview alerts. New actions block requests by default. Once allowed, they return a receipt only. Issuing a voucher or a refund requires a connection to the relevant service.</p>
+          <p data-i18n="skill.handoff">In v2.0, select one action for team review. Check the file before saving it. History stays local. The team chooses its own conditions and reviewers before saving a draft.</p>
+          <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/workspaces.md"><span data-i18n="skill.transferGuide">Team review and upgrades</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
         </details>
       </div>
     </section>
@@ -250,9 +252,9 @@ go run ./cmd/action-firewall version</code></pre>
         <div class="scale-stage">
           <article class="scale-flow" id="scale-personal" role="tabpanel" aria-labelledby="stage-personal">
             <div class="scale-flow-copy">
-              <h3 data-i18n="scale.personal.title">Block an unintended full-table update</h3>
-              <p data-i18n="scale.personal.desc">You ask Codex to update one order. Its SQL filters a subquery but leaves the outer UPDATE without a WHERE clause. Action Firewall blocks the statement before it can change every order.</p>
-              <a class="source-link" href="#playground" data-jump-tab="sql" data-jump-sql="subquery_deny" data-show-sql><span data-i18n="scale.personal.link">Inspect the SQL</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
+              <h3 data-i18n="scale.personal.title">Get a reminder when release.yml changes</h3>
+              <p data-i18n="scale.personal.desc">Run action-firewall local and enable file events for one project. When Claude Code reports an edit to release.yml, open the record and set a reminder for the next edit.</p>
+              <a class="source-link" href="https://github.com/ZhangX-Byte/action-firewall/blob/main/docs/local-hooks.md"><span data-i18n="scale.personal.link">Set up local records</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
             <figure class="scale-diagram">
               <svg viewBox="0 0 800 240" aria-hidden="true">
@@ -260,24 +262,31 @@ go run ./cmd/action-firewall version</code></pre>
                 <path class="wire" d="M235 120H318"/>
                 <path class="signal" pathLength="1" d="M235 120H318"/>
                 <use href="#scale-gate" x="400" y="120"/>
-                <path class="wire inactive" d="M482 120H603"/>
-                <path class="signal outbound" pathLength="1" d="M482 120H536"/>
-                <use class="stop-seal" href="./scenes.svg#blocked" x="543" y="120"/>
-                <use href="./scenes.svg#database-drawing" x="605" y="38"/>
+                <path class="wire" d="M482 120H580"/>
+                <path class="signal outbound" pathLength="1" d="M482 120H580"/>
+                <g transform="translate(580 46)">
+                  <rect x="5" y="5" width="165" height="132" rx="8" fill="#e4e4e7"/>
+                  <rect width="165" height="132" rx="8"/>
+                  <path d="M0 31h165M15 15h1m10 0h1m10 0h1M20 56h117M20 76h81M20 96h63"/>
+                  <g transform="translate(132 97)"><g class="stamp">
+                    <circle r="27" fill="white"/>
+                    <use href="#bell" x="-15" y="-15" width="30" height="30" fill="none" stroke="#2563eb"/>
+                  </g></g>
+                </g>
               </svg>
               <figcaption>
-                <span><b><img src="./clients/codex.svg" width="16" height="16" alt="">Codex</b><small>MCP · SQL</small></span>
-                <span><b>Action Firewall</b><small data-i18n="scale.personal.check">No WHERE on UPDATE</small></span>
-                <span><b data-i18n="scale.personal.target">Demo database</b><small data-i18n="scale.personal.result">0 rows changed</small></span>
+                <span><b><img src="./clients/claudecode.svg" width="16" height="16" alt="">Claude Code</b><small>Edit · release.yml</small></span>
+                <span><b>Action Firewall</b><small data-i18n="scale.personal.check">Local record</small></span>
+                <span><b data-i18n="scale.personal.target">Reminder</b><small data-i18n="scale.personal.result">On this device</small></span>
                 <span class="scale-notice">
                   <span><svg aria-hidden="true"><use href="#bell"/></svg><span data-i18n="notice.preview">Notification preview</span></span>
-                  <code>#team-db-alerts</code>
-                  <span data-i18n="scale.personal.notice">Full-table update blocked</span>
+                  <code>release.yml</code>
+                  <span data-i18n="scale.personal.notice">Edit reported by Claude Code</span>
                 </span>
               </figcaption>
             </figure>
             <div class="scale-dependency">
-              <span><b data-i18n="scale.need">Local demo</b><code data-i18n="scale.personal.depMain">Action Firewall CLI, optionally with MCP</code></span>
+              <span><b data-i18n="scale.need">On your machine</b><code data-i18n="scale.personal.depMain">CLI and a project hook</code></span>
               <span><b data-i18n="scale.skip">No need for</b><code>Docker / MySQL / OIDC</code></span>
             </div>
           </article>
@@ -285,7 +294,7 @@ go run ./cmd/action-firewall version</code></pre>
           <article class="scale-flow" id="scale-team" role="tabpanel" aria-labelledby="stage-team" hidden>
             <div class="scale-flow-copy">
               <h3 data-i18n="scale.team.title">Notify the team about a hotfix</h3>
-              <p data-i18n="scale.team.desc">Pull request #418 passes CI and security checks and can be merged. The word “hotfix” in the summary alerts Engineering without adding an approval step.</p>
+              <p data-i18n="scale.team.desc">PR #418 passes the checks for this commit. In this example, “hotfix” in the summary alerts Engineering without adding a review. The repository still controls the merge.</p>
               <a class="source-link" href="#playground" data-jump-tab="ci" data-jump-ci="hotfix"><span data-i18n="scale.team.link">Check the merge rules</span><svg aria-hidden="true"><use href="#arrow"/></svg></a>
             </div>
             <figure class="scale-diagram">
@@ -311,17 +320,17 @@ go run ./cmd/action-firewall version</code></pre>
               </svg>
               <figcaption>
                 <span><b>PR #418</b><small>CI · hotfix</small></span>
-                <span><b>Action Firewall</b><small data-i18n="scale.team.check">Checks passed</small></span>
-                <span><b>main</b><small data-i18n="scale.team.result">Merge allowed</small></span>
+                <span><b>Action Firewall</b><small data-i18n="scale.team.check">Commit checked</small></span>
+                <span><b>main</b><small data-i18n="scale.team.result">Checked, not merged</small></span>
                 <span class="scale-notice">
                   <span><svg aria-hidden="true"><use href="#bell"/></svg><span data-i18n="notice.preview">Notification preview</span></span>
                   <code id="ci-preview-channel">#team-ci-alerts</code>
-                  <span data-i18n="scale.team.notice">PR #418 · Merge allowed</span>
+                  <span data-i18n="scale.team.notice">PR #418 · Checks passed</span>
                 </span>
               </figcaption>
             </figure>
             <div class="scale-dependency">
-              <span><b data-i18n="scale.add">Example setup</b><code data-i18n="scale.team.depMain">MySQL and shared action bundles</code></span>
+              <span><b data-i18n="scale.add">Example setup</b><code data-i18n="scale.team.depMain">Gateway, MySQL and trusted CI results</code></span>
               <span><b data-i18n="scale.optional">Optional</b><code data-i18n="scale.team.depOptional">Notification webhook</code></span>
             </div>
           </article>

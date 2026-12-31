@@ -25,5 +25,5 @@ export function policyRecord(intent: IntentSummary | null, events: AuditEvent[] 
   const matched = hits.length ? hits : (evaluation?.matched_rules ?? record?.matched_rules ?? [])
     .map(rule_id => ({ rule_id, decision: undefined, reason_code: '' }));
   const primary = reason && hits.some(hit => hit.reason_code === reason) ? reason : undefined;
-  return { evaluation, matched, reason, primary };
+  return { evaluation, matched, reason, primary, decision: evaluation?.decision || record?.decision };
 }

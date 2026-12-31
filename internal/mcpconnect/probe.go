@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"sort"
@@ -245,36 +244,7 @@ func connectUpstreamSession(lifeCtx, handshakeCtx context.Context, opts ProbeOpt
 			}
 			token = strings.TrimSpace(os.Getenv(opts.UpstreamTokenEnv))
 		}
-		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: -1}
-		baseTr := &http.Transport{
-			Proxy:               nil,
-			DisableKeepAlives:   true,
-			TLSHandshakeTimeout: 10 * time.Second,
-			DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
-				host, port, err := net.SplitHostPort(addr)
-				if err != nil {
-					return nil, err
-				}
-				ips, err := net.DefaultResolver.LookupIPAddr(dctx, host)
-				if err != nil || len(ips) == 0 {
-					return nil, fmt.Errorf("resolve %s: %w", host, err)
-				}
-				for _, ip := range ips {
-					if err := mcpexec.CheckOutboundIP(ip.IP, expectLoopback); err != nil {
-						return nil, err
-					}
-				}
-				var lastErr error
-				for _, ip := range ips {
-					conn, err := dialer.DialContext(dctx, network, net.JoinHostPort(ip.IP.String(), port))
-					if err == nil {
-						return conn, nil
-					}
-					lastErr = err
-				}
-				return nil, lastErr
-			},
-		}
+		baseTr := mcpexec.NewOutboundTransport(expectLoopback)
 		httpClient := &http.Client{
 			Transport: &bearerRoundTripper{base: baseTr, token: token, toolCapture: capture},
 			CheckRedirect: func(*http.Request, []*http.Request) error {

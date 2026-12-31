@@ -6,7 +6,14 @@ out=${1:-.local/site}
 mkdir -p "$(dirname "$out")"
 mkdir "$out"
 out=$(cd "$out" && pwd)
-cp -R docs/. "$out/"
+# Both Pages and the primary host publish this directory verbatim. Keep new
+# root-level working notes private until explicitly added to the public set.
+for entry in .nojekyll index.html favicon.png mark.svg scenes.svg style.css fonts \
+  analytics.js i18n.js language.js site.js adr clients operations releases \
+  action-bundles.md approvals.md local-hooks.md mcp.md policy-releases.md \
+  sdk.md skill.md workspaces.md; do
+  cp -R "docs/$entry" "$out/"
+done
 # Re-evaluate the landing page examples and check the exact SQL bundle shown.
 AF_SITE_PREVIEW_DIR="$out" go test -count=1 -run '^TestSitePreviews$' ./cmd/action-firewall
 test -s "$out/previews.js"

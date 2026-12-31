@@ -15,6 +15,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,9 +24,12 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/local"
 	"github.com/ZhangX-Byte/action-firewall/internal/localhooks"
 	"github.com/ZhangX-Byte/action-firewall/internal/mcpconnect"
+	"github.com/ZhangX-Byte/action-firewall/internal/setup"
+	"github.com/ZhangX-Byte/action-firewall/internal/webui/headers"
 )
 
 const (
+	MaxTeamOrigins    = 16
 	sessionCookieName = "af_local_session"
 	csrfHeaderName    = "X-AF-Local-CSRF"
 	maxBodyBytes      = 64 << 10
@@ -39,6 +43,7 @@ type Options struct {
 	UI          http.Handler
 	BinaryPath  string
 	DefaultProj string
+	TeamOrigins []string // operator-supplied bookmarks, not proxy destinations
 }
 
 type sessionRecord struct {
@@ -68,12 +73,67 @@ func randomHex(n int) (string, error) {
 	return hex.EncodeToString(b), nil
 }
 
+// TeamOrigin is shared by flag parsing and the server constructor.
+func TeamOrigin(raw string) (string, error) {
+	if !setup.ValidOrigin(raw) {
+		return "", errors.New("expected a team HTTPS origin or HTTP loopback IP")
+	}
+	u, _ := url.Parse(raw)
+	host := strings.ToLower(u.Hostname())
+	if ip := net.ParseIP(host); ip != nil {
+		host = ip.String()
+		if ip.To4() == nil {
+			host = "[" + host + "]"
+		}
+	} else {
+		// Reject shorthand numeric hosts that browsers normalize to an IP.
+		last := strings.TrimSuffix(host, ".")
+		last = last[strings.LastIndexByte(last, '.')+1:]
+		if strings.Trim(last, "0123456789") == "" || strings.HasPrefix(last, "0x") || strings.ContainsAny(u.Host, "[]") {
+			return "", errors.New("invalid team host")
+		}
+	}
+	if u.Port() != "" {
+		n, err := strconv.ParseUint(u.Port(), 10, 16)
+		if err != nil || n == 0 {
+			return "", errors.New("invalid team port")
+		}
+		if !(u.Scheme == "https" && n == 443 || u.Scheme == "http" && n == 80) {
+			host += ":" + strconv.Itoa(int(n))
+		}
+	}
+	return u.Scheme + "://" + host, nil
+}
+
 // New constructs a loopback-only local mode HTTP server with fresh random
 // per-process session credentials.
 func New(opts Options) (*Server, error) {
 	if opts.Store == nil {
 		return nil, errors.New("localapi requires a store")
 	}
+	if len(opts.TeamOrigins) > MaxTeamOrigins {
+		return nil, errors.New("too many team origins")
+	}
+	bound := strings.Trim(opts.BoundHost, "[]")
+	if ip := net.ParseIP(bound); ip != nil {
+		bound = ip.String()
+	}
+	seen := make(map[string]bool)
+	var teams []string
+	for _, raw := range opts.TeamOrigins {
+		origin, err := TeamOrigin(raw)
+		if err != nil || seen[origin] {
+			return nil, errors.New("invalid or duplicate team origin")
+		}
+		u, _ := url.Parse(origin)
+		// Cookies do not isolate ports. Check even for non-CLI callers.
+		if bound == "" || strings.EqualFold(strings.TrimSuffix(u.Hostname(), "."), strings.TrimSuffix(bound, ".")) {
+			return nil, errors.New("use different hostnames for personal and team consoles (e.g. [::1] and 127.0.0.1)")
+		}
+		seen[origin] = true
+		teams = append(teams, origin)
+	}
+	opts.TeamOrigins = teams
 	launchCode, err := randomHex(20)
 	if err != nil {
 		return nil, err
@@ -180,10 +240,7 @@ func (s *Server) mount() {
 func (s *Server) guardLoopbackAndOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Security headers on every response.
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Cache-Control", "no-store")
+		headers.Apply(w.Header())
 
 		// Verify Host header against allowed loopback host:port (prevents DNS rebinding).
 		host := strings.ToLower(strings.TrimSpace(r.Host))
@@ -390,6 +447,7 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request, _ sessionR
 	writeJSON(w, http.StatusOK, map[string]any{
 		"mode":          "local",
 		"version":       s.opts.Version,
+		"team_origins":  s.opts.TeamOrigins,
 		"store":         snap,
 		"hook_statuses": hookStatuses,
 		"mcp_bindings":  mcpStatuses,

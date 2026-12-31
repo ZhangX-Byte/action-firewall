@@ -158,6 +158,15 @@ export interface ActionSummary {
   facts_status?: IntegrationStatus;
 }
 export interface ActionInfo extends ActionSummary {
+  connection?: {
+    mode: 'admission' | 'downstream' | 'shadow' | 'unavailable' | 'unconfigured' | 'demo';
+    supports_query: boolean;
+    direct_access: 'unverified';
+    last_received_at?: string;
+    last_state?: IntentState;
+    fact_types: Record<string, 'integer' | 'boolean' | 'currency'>;
+  };
+  policy_scope?: 'workspace' | 'shared';
   arguments: { required?: string[]; properties: Record<string, { type: string; minimum?: number; maximum?: number; enum?: string[]; max_length?: number }> };
   facts: string[]; rules: RuleSummary[];
   public_watches?: PublicWatchRuleSummary[];
@@ -386,6 +395,7 @@ export interface InspectSettings {
 }
 
 export interface ActivePolicy extends PolicyMeta {
+  policy_scope?: 'workspace' | 'shared';
   member_approvals?: boolean;
   display_name?: string;
   rules: RuleSummary[];
@@ -477,10 +487,25 @@ export interface ReportExample {
 }
 
 export interface ReportAnswer {
+  routes?: Record<string, boolean>;
   decision: string;
   reason_code?: string;
   rules?: string[];
   notify?: string[];
+}
+
+export interface RuleImpact {
+  handoff_id?: string;
+  base_yaml?: string;
+  tool: string;
+  tenant_id: string;
+  scope: 'workspace' | 'shared';
+  preview_id?: string;
+  yaml?: string;
+  report?: ReleaseReport;
+  watch?: WatchReplayReport;
+  window_days?: number;
+  findings?: string[];
 }
 
 export interface RuleChange {
@@ -806,6 +831,7 @@ export interface WatchActivationItem {
 }
 
 export interface TenantWatchView {
+  scope: 'workspace';
   tenant_id: string;
   tool: string;
   tool_version: string;

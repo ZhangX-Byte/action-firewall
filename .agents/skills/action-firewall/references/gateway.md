@@ -14,6 +14,14 @@ Use this path only for an explicitly requested gateway. The operator configures 
 5. Show the origin, tenant, affected actions, current and proposed behavior, scope, replay evidence and gaps. After explicit approval of the particular change, repeat the plan command with `apply` instead of `plan` and add `--confirm DIGEST`. Scenario edits, gate creation and renames take effect immediately. A policy creates a draft only. Finish validation, independent review and activation in the console. Watch candidates are preview-only here. Use the console to review and publish. Never approve, impersonate a reviewer, publish or roll back on the user's behalf.
 6. Re-read the catalog after a catalog write. Check the returned release ID and draft state after creating a draft. Stop on a conflict, partial completion or uncertain response and check state before any retry. A scenario and a rule are separate operations. Report each outcome independently.
 
+## Start from a record
+
+When the user identifies a gateway record, prefer `action-firewall plan --online --tool NAME --from-record ACTION_ID --kind policy --file - --json` or the same flags with `--kind watch`. Use the selected action ID only; do not fetch raw records into chat. Never substitute a client hook ID, request body, free text, YAML, `--cases` or `--add-rule`.
+
+Supply one JSON object with a new `id`, `kind`, `source` (`arguments` or `facts`), `field`, `operator` and string `value`. Ask for the intended threshold; never reuse personal data or request identifiers. Confirm the currency and storage units before converting money exactly to an integer and adding `currency`. Omit unusable, missing, private and time fields. `approve` requires an existing `route` or one eligible workspace `member`; `deny` prohibits; `allow` requires a verified numeric or boolean fact. A `watch` requires a `name`, with an optional authorized `channel`; omit it for console only. For a watch on every call, use `source: "all"` and omit the comparison fields.
+
+Show the proposed addition, effective scope, workspace sample counts, skipped cases and any relaxation. No samples means no evidence. A watch is preview-only here. For a policy, only after explicit confirmation repeat the exact command with `apply` and the complete `--confirm` value. This creates one inactive draft. An expired or consumed confirmation, a different gateway, actor, baseline or changed impact requires a new plan. Do not retry using an unbound replacement.
+
 ## Add one rule to an existing tool
 
 Use `plan --online --kind policy --tool NAME --add-rule --file - --json` or the same flags with `--kind watch`. The CLI reads the active version internally and appends a single JSON rule. It does not show existing watch terms. Treat version mismatches or duplicate IDs as conflicts. Do not fall back to replacing the entire document. Never submit a local free-text rule as a compiled rule.

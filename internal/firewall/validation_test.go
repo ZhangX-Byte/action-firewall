@@ -133,3 +133,52 @@ func TestOneValidationAtATime(t *testing.T) {
 		}
 	})
 }
+
+type blockedPreviewStore struct {
+	Store
+	started chan ports.RecentFilter
+}
+
+func (s blockedPreviewStore) RecentDecisions(ctx context.Context, f ports.RecentFilter) ([]ports.RecentDecision, error) {
+	if f.TenantID == "" {
+		return s.Store.RecentDecisions(ctx, f)
+	}
+	s.started <- f
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestInteractivePreviewDoesNotBlockReleaseValidation(t *testing.T) {
+	logBuffer(t)
+	synctest.Test(t, func(t *testing.T) {
+		r := newQueuedRig(t, &countingExec{}, nil)
+		r.submit(t, "db1", "5")
+		step := r.drafted(t, smallDenied)
+		reg := r.reg()
+		candidate, err := reg.Engine.Draft([]byte(smallDenied))
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := make(chan ports.RecentFilter)
+		r.svc.store = blockedPreviewStore{r.store, started}
+		done := make(chan error, 1)
+		began := time.Now()
+		go func() {
+			rep, err := r.svc.PreviewImpact(t.Context(), "other", reg, candidate)
+			if err == nil && !rep.OutOfTime {
+				err = errors.New("preview omitted timeout")
+			}
+			done <- err
+		}()
+		if f := <-started; f.TenantID != "other" || f.Limit != 500 {
+			t.Errorf("unexpected preview scope: %+v", f)
+		}
+		rel, err := r.svc.ValidateRelease(t.Context(), step)
+		if err != nil || time.Since(began) != 0 || reportOf(t, rel).Replayed != 1 {
+			t.Errorf("validation blocked or incomplete: %v", err)
+		}
+		if err := <-done; err != nil || time.Since(began) != 4*time.Second {
+			t.Errorf("preview after %s: %v", time.Since(began), err)
+		}
+	})
+}

@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GOVERNANCE } from '../src/i18n/governance';
+import { parse } from 'yaml';
+import { createPolicyRule } from '../src/components/PolicyEditor';
+import { mergeRuleYAML } from '../src/ruleYaml';
 import {
   parseConditionToVisual,
   ruleSummaryToEditable,
@@ -9,7 +12,7 @@ import {
   summarizeReplayReport,
   summarizeRuleTrigger,
 } from '../src/policyBuilder';
-import type { ReplayReport, RuleSummary } from '../src/types';
+import type { ActionInfo, ReplayReport, RuleSummary } from '../src/types';
 
 test('parseConditionToVisual round-trips simple arguments, facts, counters, usage, and identity expressions', () => {
   const cases = [
@@ -19,6 +22,8 @@ test('parseConditionToVisual round-trips simple arguments, facts, counters, usag
     'context.actor.id != "user_bot" && action.arguments["env"] in ["prod", "staging"]',
     'facts["customer_active"] == true',
     'action.target.id == "db_prod_orders"',
+    'action.arguments["code"] in ["100", "200"]',
+    'facts["level"] in [100, 200]',
   ];
 
   for (const expr of cases) {
@@ -39,6 +44,7 @@ test('complex CEL expressions fail closed into advanced mode and are preserved v
     '(facts["a"] == 1 || facts["b"] == 2) && facts["c"] == 3',
     '!facts["order_exists"]',
     'idempotency_key_seen',
+    'facts["code"] in ["", " A "]',
   ];
 
   for (const expr of complexExpressions) {
@@ -60,6 +66,70 @@ test('complex CEL expressions fail closed into advanced mode and are preserved v
     });
     assert.ok(yaml.includes(JSON.stringify(expr)), `advanced CEL must be emitted verbatim: ${yaml}`);
   }
+});
+
+test('visual add, edit, move and delete retain original conditions, approval inheritance and comments', () => {
+  const source = `# original source
+tool: {name: credit, version: "1"}
+disallow_self_approval: true
+policies:
+  - {id: red, condition: 'action.arguments["code"] in ["100", "200"]', decision: deny, reason_code: RED}
+  - id: complex # keep review
+    condition: |-
+      (facts["ok"] == true && action.arguments["units"] > 1)
+      || action.arguments["units"] > 100
+    decision: approve
+    reason_code: REVIEW
+    approval_steps: [{mode: all, members: [alice, bob]}]
+    notify: [ops]
+  - {id: exception, condition: 'true', decision: approve, approval_route: ops, reason_code: EX, disallow_self_approval: false}
+`;
+  const original = parse(source);
+  const rows = original.policies.map((r: RuleSummary) => ruleSummaryToEditable({...r, disallow_self_approval:r.id==='complex'}));
+  const serialize = (rules: typeof rows) => serializePolicyYAML({toolName:'credit', toolVersion:'1', rules});
+  const add = createPolicyRule(rows, {approval_routes:['ops'], arguments:{properties:{units:{type:'integer'}}}} as ActionInfo);
+  const next = [...rows,add];
+  const appended = mergeRuleYAML(source, 'policies', rows, next, serialize);
+  assert.ok(appended.startsWith(source));
+  assert.equal(parse(appended).policies.at(-1).disallow_self_approval, true);
+  const renamed = mergeRuleYAML(appended,'policies',next,[...rows,{...add,id:'approved_by_ops'}],serialize);
+  assert.ok(renamed.startsWith(source));
+  assert.equal(parse(renamed).policies.at(-1).id,'approved_by_ops');
+  const override = mergeRuleYAML(source,'policies',rows,[rows[0],{...rows[1],disallow_self_approval:false},rows[2]],serialize);
+  assert.equal(parse(override).policies[1].disallow_self_approval,false);
+  assert.ok(override.includes('# keep review'));
+  const changed = [{...rows[0],reason_code:'UPDATED'},...next.slice(1)];
+  const edited = mergeRuleYAML(appended, 'policies', next, changed, serialize);
+  assert.ok(edited.includes('# keep review'));
+  assert.equal(parse(edited).disallow_self_approval,true);
+  assert.deepEqual(parse(edited).policies[0], {...original.policies[0],reason_code:'UPDATED'});
+  assert.deepEqual(parse(edited).policies.slice(1,3),original.policies.slice(1));
+  const sorted = [changed[1],changed[0],changed[2]];
+  const removed = mergeRuleYAML(edited, 'policies', changed, sorted, serialize);
+  assert.deepEqual(parse(removed).policies[0],original.policies[1]);
+  assert.throws(()=>mergeRuleYAML(removed,'policies',next,changed,serialize));
+});
+
+test('replacing the local gate placeholder drops its metadata; ordinary renames keep it', () => {
+  const source = `# keep document
+tool: {name: local_gate, version: "1"}
+policies:
+  - id: unconfigured # placeholder only
+    decision: deny
+    condition: 'true'
+    reason_code: UNCONFIGURED
+    extra_setting: old
+`;
+  const before = [ruleSummaryToEditable(parse(source).policies[0])];
+  const next = [{...before[0], id:'first', reason_code:'FIRST'}];
+  const serialize = (rules: typeof before) => serializePolicyYAML({toolName:'local_gate',toolVersion:'1',rules});
+  const added = mergeRuleYAML(source, 'policies', before, next, serialize, {replaceAt:0});
+  assert.deepEqual(parse(added).policies, parse(serialize(next)).policies);
+  assert.match(added, /# keep document/);
+  assert.doesNotMatch(added, /placeholder only|extra_setting|unconfigured/);
+  const renamed = mergeRuleYAML(source, 'policies', before, next, serialize);
+  assert.match(renamed, /# placeholder only/);
+  assert.equal(parse(renamed).policies[0].extra_setting, 'old');
 });
 
 test('require rules round-trip cleanly without converting to fake condition strings', () => {

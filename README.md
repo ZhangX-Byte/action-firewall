@@ -2,13 +2,10 @@
 
 [Website](https://insight-into.life/) · [Try Live Demo](https://insight-into.life/demo/) · [Interactive playground](https://insight-into.life/#playground) · [Downloads](https://github.com/ZhangX-Byte/action-firewall/releases/latest) · [Release notes](https://github.com/ZhangX-Byte/action-firewall/releases) · [GitHub Pages mirror](https://zhangx-byte.github.io/action-firewall/)
 
-Action Firewall is a Go service that checks agent tool calls against trusted
-facts and CEL policies before they can change business state.
-
-Hardcode your happy paths. Action Firewall is for the messy 10%—legacy
-migrations, unstructured disputes, cross-system reconciliations—where you
-already rely on AI to glue things together, and cannot afford to let AI grade
-its own homework before touching real money or production state.
+Action Firewall records selected AI tool calls on your machine. On a team
+gateway it can check business facts, notify a reviewer, request approval or
+block a write. If the downstream result is uncertain, the gateway looks up
+the original attempt instead of sending the write again.
 
 ## License
 
@@ -29,9 +26,27 @@ separate signed commercial agreement.
 
 ## Quickstart
 
+### Choose where to start
+
+| Where | First step | Evidence |
+| --- | --- | --- |
+| Personal | Install the binary, select a project and [enable a hook](docs/local-hooks.md) or [connect an MCP tool](docs/mcp.md) | Local activity and optional reminders; a client report is unverified |
+| Engineering | [Check one CI revision](examples/ci-gate/) against trusted inputs | Offline decision or online check receipt; the repository controls the merge |
+| Support and Finance | [Run the voucher sample](examples/voucher-service/) in a test installation | Two distinct reviewers for larger amounts; MySQL voucher and receipt |
+| Enterprise | [Deploy and operate the gateway](docs/workspaces.md#upgrade-and-operate) | Tenant-scoped history, business receipts, query results and independently stored audit anchors |
+
+### Start with a gateway record
+
+Open **Records** and choose a request. **Notify me about similar requests**
+adds an alert without changing whether the action runs. **Set execution rule**
+compares a proposed approval, denial or allowance with recent requests from
+your workspace. Review the affected workspaces and sample gaps before saving
+a draft. Deployed Demo policies are preview-only. See [policy releases](docs/policy-releases.md)
+and the [Skill workflow](docs/skill.md#start-from-a-gateway-record).
+
 ### Personal local mode (Codex & Claude Code records and reminders)
 
-With a v1.7.0 build, an individual developer can record tool activity and set
+Since v1.7.0 an individual developer can record tool activity and set
 local reminders in chosen projects without Docker, MySQL, OIDC, or model API
 keys:
 
@@ -66,9 +81,19 @@ See [Connect a coding tool to Action Firewall](docs/mcp.md) and the
 self-contained four-mode walkthrough in
 [examples/mcp-controlled-demo](examples/mcp-controlled-demo/README.md).
 
+### Propose one change to a team (v2.0)
+
+`action-firewall local --team https://review.example.org` adds a sign-in link
+for this run. It does not synchronize projects or grant access. On a record or
+reminder, choose **Prepare for team review**. Check the file contents, then
+open a registered team action and choose **Review a personal configuration**.
+Map one item to team fields, check the scope and compare recent requests.
+Policy changes start as inactive drafts; alerts stop at preview. See
+[workspaces, CLI examples and recovery](docs/workspaces.md).
+
 ### Set up Action Firewall with your AI assistant
 
-With a v1.6.0 build, run `action-firewall init` and choose your AI client.
+With v1.6.0 or later, run `action-firewall init` and choose your AI client.
 The skill uses your terminal language for setup. Choose English, Chinese,
 Japanese or Korean explicitly with `--lang en`, `zh`, `ja` or `ko`.
 Open your project and ask it to use the Action Firewall skill. Describe one
@@ -274,6 +299,15 @@ cannot approve them (`409 policy_changed`). Any number of processes can share on
 settings and secrets**. Apply migrations once before they start, with
 `action-firewall migrate`. Give a process 90 seconds to stop; it finishes what it has
 begun and logs the exact figure for its settings.
+
+**Upgrading to v2.0.0:** Back up MySQL and run the new binary with
+`action-firewall migrate -migrations /path/to/v2.0.0/migrations` before restarting
+workers and APIs. Use the SQL files from the same release archive or source tag;
+the quick-install scripts install only the executable. Migration 013 adds the
+tenant-scoped preview index and is required when upgrading from v1.8.0.
+See the [compatibility and rollback matrix](docs/workspaces.md#compatibility).
+Controlled MCP bundles that name a query tool
+also require its [separate read-only contract digest](docs/mcp.md#controlled-query-contract).
 
 ### Your own tools
 

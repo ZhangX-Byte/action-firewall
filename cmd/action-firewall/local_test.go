@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/ZhangX-Byte/action-firewall/internal/local"
+	"github.com/ZhangX-Byte/action-firewall/internal/localapi"
 )
 
 func TestHooksCLIEndToEndFlow(t *testing.T) {
@@ -177,6 +178,27 @@ func TestHooksCLIEndToEndFlow(t *testing.T) {
 	// 6. Remove hooks cleanly.
 	if err := run([]string{"hooks", "remove", "--client", "claude-code", "--project", projA, "--data-dir", dataDir, "--apply"}, strings.NewReader(""), ioDiscard{}); err != nil {
 		t.Fatalf("hooks remove: %v", err)
+	}
+}
+
+func TestPersonalTeamBookmarks(t *testing.T) {
+	for raw, want := range map[string]string{
+		"https://TEAM.example:443/": "https://team.example",
+		"http://127.0.0.1:8080":     "http://127.0.0.1:8080",
+		"http://[::1]:80":           "http://[::1]",
+	} {
+		if got, err := localapi.TeamOrigin(raw); err != nil || got != want {
+			t.Fatalf("unexpected team origin: %s, %v", got, err)
+		}
+	}
+	for _, raw := range []string{"http://team.example", "https://a@team.example", "https://team.example/token",
+		"https://team.example:65536", "https://team.example?token", "https://team.example#code", "https://team.example:0"} {
+		if _, err := localapi.TeamOrigin(raw); err == nil {
+			t.Fatal("unsafe team origin accepted")
+		}
+	}
+	if err := runLocal([]string{"--addr", "127.0.0.1:0", "--data-dir", t.TempDir(), "--team", "http://127.0.0.1:8080"}, ioDiscard{}); err == nil || !strings.Contains(err.Error(), "different hostnames") {
+		t.Fatalf("team must not share personal cookie host: %v", err)
 	}
 }
 

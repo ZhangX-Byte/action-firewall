@@ -91,11 +91,13 @@ jobs:
             GOOS="${OS}" GOARCH="${ARCH}" go build -trimpath -ldflags="${LDFLAGS}" \
               -o "${STAGE}/action-firewall${EXTENSION}" ./cmd/action-firewall
             cp LICENSE README.md "${STAGE}/"
+            mkdir -p "${STAGE}/migrations"
+            cp migrations/*_mysql.sql "${STAGE}/migrations/"
 
             if [ "${OS}" = windows ]; then
-              (cd "${STAGE}" && zip -q "../${ARCHIVE}" action-firewall.exe LICENSE README.md)
+              (cd "${STAGE}" && zip -qr "../${ARCHIVE}" action-firewall.exe LICENSE README.md migrations)
             else
-              tar -czf "dist/${ARCHIVE}" -C "${STAGE}" action-firewall LICENSE README.md
+              tar -czf "dist/${ARCHIVE}" -C "${STAGE}" action-firewall LICENSE README.md migrations
             fi
             rm -rf "${STAGE}"
           done

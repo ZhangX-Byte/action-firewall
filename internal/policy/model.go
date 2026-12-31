@@ -46,12 +46,12 @@ type Document struct {
 // Require (registered boolean facts that must all be true) is set.
 type Rule struct {
 	ID                   string         `yaml:"id" json:"id,omitempty"`
-	Condition            string         `yaml:"condition" json:"condition,omitempty"`
-	Require              []string       `yaml:"require" json:"require,omitempty"`
+	Condition            string         `yaml:"condition,omitempty" json:"condition,omitempty"`
+	Require              []string       `yaml:"require,omitempty" json:"require,omitempty"`
 	Decision             Decision       `yaml:"decision" json:"decision,omitempty"`
 	Reason               string         `yaml:"reason_code" json:"reason_code,omitempty"`
 	Steps                []ApprovalStep `yaml:"approval_steps,omitempty" json:"approval_steps,omitempty"`
-	Route                string         `yaml:"approval_route" json:"approval_route,omitempty"`
+	Route                string         `yaml:"approval_route,omitempty" json:"approval_route,omitempty"`
 	DisallowSelfApproval *bool          `yaml:"disallow_self_approval,omitempty" json:"disallow_self_approval,omitempty"`
 	Notify               []string       `yaml:"notify,omitempty" json:"notify,omitempty"`
 }

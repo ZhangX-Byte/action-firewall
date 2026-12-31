@@ -540,7 +540,10 @@ func TestTheOldAndTheNewSecretSideBySide(t *testing.T) {
 	in.useSecrets(after, before)
 	link := newProxy(t, in.dsn)
 	begins := link.add(fault{sent: []string{first}, nth: 1, wait: goOn})
-	in.serve("worker", link)
+	// The paused execution must occupy this worker's only slot. Otherwise
+	// a second slot can claim the next request, see both keys and correctly
+	// reject it before the new-key-only process gets to exercise the conflict.
+	in.serve("worker", link, "ACTION_FIREWALL_WORKER_CONCURRENCY=1")
 	happens(t, "the start of the execution", begins.hit)
 
 	in.useSecrets(after, "")

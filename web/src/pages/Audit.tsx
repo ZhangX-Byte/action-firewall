@@ -4,6 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { api } from '../api';
 import { useAuth } from '../AuthContext';
 import { fill, useI18n } from '../i18n';
+import { useCatalog } from '../i18n/catalog';
 import { usePeople } from '../i18n/people';
 import { money, useWords } from '../i18n/words';
 import { CopyHash, formatTime, Note, PageHead, Section, StatusBadge, useRows } from '../components/ui';
@@ -67,6 +68,7 @@ function OtherChain({ id, scope }: { id: string; scope?: 'installation' }) {
 }
 
 export function Audit() {
+  const cat = useCatalog();
   const { token, meta } = useAuth();
   const { t, lang } = useI18n();
   const { ui, state, tool: toolWord, reason, day } = useWords();
@@ -82,7 +84,7 @@ export function Audit() {
   const scope = wide && admin ? 'installation' as const : undefined;
   const [error, setError] = useState('');
   const [actorId, setActorId] = useState('');
-  const [tool, setTool] = useState('');
+  const [tool, setTool] = useState(searchParams.get('tool') || searchParams.get('tool_name') || '');
   const [decision, setDecision] = useState('');
   const [events, setEvents] = useState<AuditEvent[]>([]);
   const [total, setTotal] = useState<number>(); // undefined until it is known
@@ -146,7 +148,7 @@ export function Audit() {
 
   return (
     <div className="space-y-3">
-      <PageHead title={t.console.records} />
+      <PageHead title={cat('history')} />
 
       {error && <Note kind="err">{error}</Note>}
 

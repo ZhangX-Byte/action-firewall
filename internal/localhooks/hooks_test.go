@@ -8,11 +8,81 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/ZhangX-Byte/action-firewall/internal/local"
 )
+
+func TestWindowsHookArgumentsAreLiteral(t *testing.T) {
+	if !safeWindowsHookArgs(`C:\Program Files\Action Firewall\action-firewall.exe`, `D:\项目\Alice's repo (2)`) {
+		t.Fatal("ordinary Windows paths must be supported")
+	}
+	for _, s := range []string{`C:\repo\`, `"`, `%TEMP%`, `!VAR!`, "&", "|", "<", ">", "^", "$", "`", "\t", "\n", "\r", "\x00", "\x7f"} {
+		if safeWindowsHookArgs(`C:\safe`, s) {
+			t.Errorf("accepted unsafe argument %q", s)
+		}
+		if runtime.GOOS == "windows" && buildCommand(`C:\safe\af.exe`, ClientCodex, s, `C:\data`) != "" {
+			t.Errorf("generated a Windows command with %q", s)
+		}
+	}
+}
+
+func TestOnlyInstalledIngestCommandIsIgnored(t *testing.T) {
+	for _, client := range []string{ClientCodex, ClientClaudeCode} {
+		t.Run(client, func(t *testing.T) {
+			project, data := t.TempDir(), t.TempDir()
+			binary := filepath.Join(t.TempDir(), "action-firewall")
+			if err := os.WriteFile(binary, []byte("test"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			plan, err := PlanInstall(Options{Client: client, ProjectDir: project, DataDir: data, BinaryPath: binary, Tools: []string{"terminal", "mcp"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := Apply(plan, plan.ConfirmDigest); err != nil {
+				t.Fatal(err)
+			}
+			scope, err := local.LoadScope(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := plan.managedRecords[0].Command
+			tool, key := "exec_command", "cmd"
+			if client == ClientClaudeCode {
+				tool, key = "Bash", "command"
+			}
+			for _, tc := range []struct {
+				tool   string
+				input  map[string]string
+				ignore bool
+			}{
+				{tool, map[string]string{key: cmd}, true},
+				{tool, map[string]string{key: `rg -F "action-firewall hooks ingest" docs/local-hooks.md`}, false},
+				{tool, map[string]string{key: "echo test # action-firewall hooks ingest"}, false},
+				{tool, map[string]string{key: cmd + " && echo test"}, false},
+				{tool, map[string]string{key: cmd + "\necho test"}, false},
+				{tool, map[string]string{"cmd": cmd, "command": cmd}, false},
+				{"mcp__ledger__write", map[string]string{key: cmd}, false},
+			} {
+				raw, err := json.Marshal(map[string]any{"cwd": project, "hook_event_name": "PostToolUse", "tool_name": tc.tool, "tool_input": tc.input, "call_id": "test-1", "correlation_id": "client-value"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := local.SanitizeHookPayload(client, project, raw, false, scope, time.Now())
+				if err != nil || got.Ignored != tc.ignore || tc.ignore && got.IgnoreCause != "self_recursion" {
+					t.Fatalf("input %v: %+v, %v", tc.input, got, err)
+				}
+				b, _ := json.Marshal(got.Event)
+				if bytes.Contains(b, []byte("hooks ingest")) || got.Event.CorrelationID != "" {
+					t.Fatalf("untrusted input escaped sanitization: %s", b)
+				}
+			}
+		})
+	}
+}
 
 func TestPlanInstallIdempotentRemoveAndConcurrentEditProtection(t *testing.T) {
 	base := t.TempDir()

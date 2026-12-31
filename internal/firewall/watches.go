@@ -1040,6 +1040,7 @@ func (s *Service) ReconcileWatchAlerts(ctx context.Context, tenantID string, lim
 // TenantWatchView describes the active Watch configuration of one (tenant, tool)
 // for authorized watch_admin callers.
 type TenantWatchView struct {
+	Scope              string                  `json:"scope"`
 	TenantID           string                  `json:"tenant_id"`
 	Tool               string                  `json:"tool"`
 	ToolVersion        string                  `json:"tool_version"`
@@ -1170,6 +1171,7 @@ func (s *Service) GetTenantWatch(ctx context.Context, tenantID, toolName string,
 	}
 
 	view := TenantWatchView{
+		Scope:              "workspace",
 		TenantID:           tenantID,
 		Tool:               def.Tool.Name,
 		ToolVersion:        def.Tool.Version,

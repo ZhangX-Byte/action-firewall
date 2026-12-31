@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { api, ApiError } from '../src/api';
 import { NotificationPreviewCard } from '../src/components/NotificationPreview';
-import { AlertDeliveryBadge, WatchSeverityBadge } from '../src/components/WatchBuilder';
+import { AlertDeliveryBadge, WatchSeverityBadge, watchDraft } from '../src/components/WatchBuilder';
 import {
   applyAlertReadTransition,
   openAlertRequest,
@@ -18,8 +18,53 @@ import { explainError } from '../src/i18n/explain';
 import { ja } from '../src/i18n/ja';
 import { ko } from '../src/i18n/ko';
 import { zh } from '../src/i18n/zh';
-import type { AlertNotifyStatus, StepNotificationGroup, WatchSeverity } from '../src/types';
+import type { AlertNotifyStatus, StepNotificationGroup, TenantWatchView, WatchSeverity } from '../src/types';
 import { editableWatches, serializeWatchesYAML, slugifyWatchId } from '../src/watches';
+import { mergeRuleYAML } from '../src/ruleYaml';
+import { parse } from 'yaml';
+
+test('unsafe mandatory watch extraction is read-only, preserves source and recovers on reload', () => {
+  const source = `tool: {name: credit, version: "1"}
+watches:
+  - {id: platform, mandatory: true, severity: high, condition: &expr 'true', name: Platform}
+  - {id: local, name: Local, severity: warning, condition: *expr} # retain
+`;
+  const rules = parse(source).watches;
+  const view = {tool:'credit', tool_version:'1', source:'file', rules, mandatory_rules:[rules[0]], watches_yaml:source} as TenantWatchView;
+  const safe = source.replace('&expr ', '').replace('*expr', "'true'");
+  for (const text of [source, safe.replace('id: local', 'id: another')]) {
+    const draft = watchDraft({...view, watches_yaml:text});
+    assert.equal(draft.readOnly, true);
+    assert.equal(draft.text, text);
+    assert.deepEqual(draft.rules.map(r => r.id), ['local']);
+  }
+  const fixed = watchDraft({...view, watches_yaml:safe});
+  assert.equal(fixed.readOnly, false);
+  assert.deepEqual(parse(fixed.text).watches, [rules[1]]);
+  assert.match(fixed.text, /# retain/);
+  assert.equal(view.rules.length, 2);
+});
+
+test('watch edits preserve unrelated comments, notification settings and raw CEL, excluding inherited rules', () => {
+  const source = `tool: {name: credit, version: "1"}
+watches:
+  - {id: platform, mandatory: true, severity: high, condition: 'true', name: Platform}
+  - id: old # retain
+    name: Original
+    severity: warning
+    condition: 'facts["risk"] == true'
+    notify: [{channel: ops, include_summary: true}]
+`;
+  const rows = parse(source).watches;
+  const serialize = (rules: typeof rows) => serializeWatchesYAML({toolName:'credit',toolVersion:'1',rules});
+  const ordinary = editableWatches(rows);
+  const draft = mergeRuleYAML(source,'watches',rows,ordinary,serialize);
+  const next = [{...ordinary[0],id:'new',name:'Added'},...ordinary];
+  const edited = mergeRuleYAML(draft,'watches',ordinary,next,serialize);
+  assert.ok(edited.includes('# retain'));
+  assert.ok(!edited.includes('platform'));
+  assert.deepEqual(parse(edited).watches[1],rows[1]);
+});
 
 function render(node: React.ReactNode, lang: Lang = 'en'): string {
   Object.assign(globalThis, { localStorage: { getItem: () => lang, setItem: () => undefined } });

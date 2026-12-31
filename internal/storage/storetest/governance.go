@@ -615,6 +615,10 @@ func testRecentDecisions(f governed) {
 	if got, _ := recent(ports.RecentFilter{Limit: 2}); !slices.Equal(got, ids(want[:2])) {
 		f.Errorf("the newest two: %v, want %v", got, ids(want[:2]))
 	}
+	tenant := slices.DeleteFunc(slices.Clone(want), func(it staging.Intent) bool { return it.TenantID != "tenant_1" })
+	if got, _ := recent(ports.RecentFilter{TenantID: "tenant_1", Limit: 2}); !slices.Equal(got, ids(tenant)) {
+		f.Errorf("tenant must be filtered before limit: %v, want %v", got, ids(tenant))
+	}
 	if got, _ := recent(ports.RecentFilter{Since: f.now.Add(2 * time.Minute), Limit: 10}); !slices.Equal(got, ids(want[:3])) {
 		f.Errorf("since two minutes: %v, want %v", got, ids(want[:3]))
 	}

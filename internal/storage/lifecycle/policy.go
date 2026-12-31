@@ -173,6 +173,9 @@ func (a Actions) CreateRelease(ctx context.Context, in ports.CreateReleaseInput)
 		return release.Release{}, err
 	}
 	if _, err := a.changePolicy(ctx, in.ToolName, in.Now, func(tx Tx, c *ports.PolicyChange) error {
+		if h := in.ExpectedHead; h != nil && (c.Head.Seq != h.Seq || c.Head.Current != "" && c.Head.Current != h.Current) {
+			return moved(c.Head)
+		}
 		c.Release = &r
 		return tx.InsertRelease(ctx, r)
 	}, in.Audit); err != nil {

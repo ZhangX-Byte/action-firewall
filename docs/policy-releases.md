@@ -1,5 +1,19 @@
 # Policy releases
 
+## Drafts proposed from personal use
+
+In [team handoff](workspaces.md#hand-off-one-action) the browser or CLI sends
+only a fresh target mapping to `POST /api/v1/policies/impact` with `handoff:true`.
+It includes `tool`, `policy_version`, `policy_seq` and a typed `change` without
+local IDs or text. For policies the server returns the preview, scope and,
+for authorized administrators, a single-use `preview_id`, complete candidate
+and deterministic `handoff_id`. The existing `POST /api/v1/policies/releases`
+uses both IDs, tool and the exact candidate YAML to save one inactive draft.
+`409 handoff_exists` means check the original release with
+`GET /api/v1/policies/releases/{tool}/{handoff_id}`. A stale preview requires
+another comparison. The draft's author cannot approve it. Watch handoffs only
+preview; no watch is published by either endpoint.
+
 How to change the rules of a tool from the console, without a deployment, and how to go back.
 This page is for the person who writes or approves rules. The decisions behind it are in
 [ADR 0001, section 11](adr/0001-upgrade-to-v1.md#11-governance-v06).
@@ -17,6 +31,61 @@ This page is for the person who writes or approves rules. The decisions behind i
 - [Before you approve](#before-you-approve)
 
 ## In short
+
+From **Records**, select a request, choose **Set execution rule**, select
+a field and enter a threshold. The gateway appends one rule to the loaded
+policy. It does not copy a customer's data into the rule. Only a verified
+numeric or boolean fact can be used to propose an allowance here. New
+approval rules forbid self-approval. Shared tools use existing approval
+routes; a single-workspace bundle can also name an eligible member.
+String comparisons from records are limited to declared argument enums.
+Free-text fields, string facts, personal identifiers and order numbers are
+excluded. Amount comparisons require a matching three-letter currency
+from the same source (arguments or facts). If that source declares
+`currency`, ambiguous integers are currency-scoped by default. Check the
+stored unit before choosing a threshold.
+
+The visual editor merges changes into the loaded YAML. Before saving, expand
+the full YAML diff to compare the active and proposed documents, including
+comments, defaults, approval steps and notification targets. The server checks
+the compiled rules marked `unchanged_rules` against the active version before
+issuing a preview receipt. If an edit cannot be preserved, review the source
+in the YAML editor instead. Mandatory file watches stay inherited, not copied
+into a tenant release. If they cannot be separated without changing the
+source, the editor shows the original YAML read-only. Correct the file
+baseline and refresh before editing.
+
+`POST /api/v1/policies/impact` accepts `tool`, `policy_version`, `policy_seq`
+and either `action_id` with a typed `change` (see [Skill](skill.md#start-from-a-gateway-record))
+or the administrator's candidate `yaml`. The server returns `scope`,
+`tenant_id`, sample coverage, skipped cases and differences. The preview
+only samples your workspace, even if the policy governs other workspaces.
+Execution-rule previews use the latest 500 requests for that tool in the
+last seven days. Interactive previews have a four-second budget. Read-only
+previews, administrator previews and CLI receipt checks use independent
+limits (one per workspace and two per server process in each group).
+When rate limited, wait for `Retry-After` before trying again.
+The subsequent formal release validation still covers the full policy scope.
+Nothing is executed or delivered during either replay. Empty or partial
+history cannot establish that a rule is safe.
+
+For an authorized author, pass the exact returned `yaml`, `tool` and
+`preview_id` to `POST /api/v1/policies/releases`. The ID is single-use,
+bound to the author, tenant, tool, exact YAML and active policy, and valid
+for up to ten minutes on the issuing process. The server retains at most
+eight confirmations per identity, 32 per workspace and 1,024 per process.
+A restart, eviction, replica change or conflict requires a new preview.
+The older direct draft API remains available to authorized
+administrators. Watch changes require `watch_admin`, `watch_version` and
+`watch_seq`; they return a signed Watch replay for the separate publish
+endpoint. They never grant permission to execute.
+
+On an active release, checking the first live match searches this workspace's
+retained `action.evaluated` events from the activation time forward. Audit
+search accepts `oldest_since` (RFC 3339, inclusive) and confirms ascending
+order with `order: "asc"`. The console stops at the first live match or after
+ten pages; you can cancel or resume. Default audit search and exports remain
+newest first.
 
 A release is one policy text for one tool. It goes live in steps: you save a draft, the
 gateway compares it with what happened lately, you watch it in shadow, **another person**

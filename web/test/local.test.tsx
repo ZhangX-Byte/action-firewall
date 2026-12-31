@@ -4,7 +4,24 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { MemoryRouter } from 'react-router-dom';
 import { I18nProvider, type Lang } from '../src/i18n';
 import { LOCAL_I18N } from '../src/i18n/local';
-import { LocalApp } from '../src/local/LocalApp';
+import { LocalApp, reminderFromRecord } from '../src/local/LocalApp';
+
+test('proxy-only and Hook-linked records seed the same connection reminder', () => {
+  const target = {binding:'mcpb_1', tool:'WriteEntry'};
+  const proxy = reminderFromRecord({...target, source:'mcp-proxy', project_id:'mcp_mcpb_1'}, 'New');
+  const hook = reminderFromRecord({...target, source:'codex', project_id:'proj_1', action_type:'mcp', path:'local.txt'}, 'New');
+  assert.deepEqual(proxy, hook);
+  assert.equal(proxy.mcp_binding_id, target.binding);
+  assert.deepEqual(proxy.tools, ['WriteEntry']);
+  assert.equal(proxy.project_id, '');
+  assert.deepEqual(proxy.sources, []);
+  assert.deepEqual(proxy.action_types, []);
+  assert.equal(proxy.path_pattern, '');
+  const file = reminderFromRecord({source:'codex', project_id:'proj_1', action_type:'file_edit', path:'local.txt'}, 'New');
+  assert.equal(file.project_id, 'proj_1');
+  assert.equal(file.path_pattern, 'local.txt');
+  assert.deepEqual(file.sources, ['codex']);
+});
 
 test('all 4 personal local mode locales (en, zh, ja, ko) define non-empty strings across all keys', () => {
   const walk = (base: unknown, cur: unknown, path: string): void => {

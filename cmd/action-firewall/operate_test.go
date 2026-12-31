@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +105,70 @@ func TestVerifyAuditReadsEveryPage(t *testing.T) {
 	want := fmt.Sprintf("%d chains with %d events verified, 0 broken", ports.MaxBatch+6, 2*(ports.MaxBatch+5))
 	if err := verifyAudit(t.Context(), store, "", "", &out); err != nil || !strings.Contains(out.String(), want) {
 		t.Fatalf("%v %s, want %s", err, &out, want)
+	}
+}
+
+func TestMigrateV18RequiresTenantPreviewIndex(t *testing.T) {
+	const current = "../../migrations"
+	legacy := t.TempDir()
+	files, err := filepath.Glob(current + "/*_mysql.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range files {
+		name := filepath.Base(path)
+		if name >= "013_" {
+			continue
+		}
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(legacy, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dsn := mysqltest.Empty(t)
+	t.Setenv("ACTION_FIREWALL_MYSQL_DSN", dsn)
+	db, err := mysql.Open(t.Context(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := mysql.AutoMigrate(t.Context(), db, legacy); err != nil {
+		t.Fatal(err)
+	}
+	store := mysql.New(db)
+	if err := store.Ready(t.Context()); err == nil || !strings.Contains(err.Error(), "ix_intents_tenant_tool_time") {
+		t.Fatalf("unexpected readiness for v1.8: %v", err)
+	}
+	var out bytes.Buffer
+	if err := runMigrate([]string{"-migrations", legacy}, &out); err == nil || !strings.Contains(err.Error(), "-migrations") || strings.Contains(out.String(), "up to date") {
+		t.Fatalf("old migration directory: %v, %s", err, &out)
+	}
+	for _, tenant := range []string{"acme", "bravo"} {
+		_, err := db.Exec(`INSERT INTO action_intents (tenant_id, action_id, actor_id, tool_name, idempotency_key, action_hash,
+			policy_version, state, action_payload, required_routes, expires_at, created_at, updated_at)
+			VALUES (?, 'act_1', 'alice', 'refund', ?, ?, 'p1', 'PENDING_APPROVAL', '{}', '["ops"]', NOW(), NOW(), NOW())`,
+			tenant, strings.Repeat("a", 64), strings.Repeat("b", 64))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, want := range []string{"applied 013_", "0 new migrations"} {
+		out.Reset()
+		if err := runMigrate([]string{"-migrations", current}, &out); err != nil || !strings.Contains(out.String(), want) {
+			t.Fatalf("upgrade: %v, %s", err, &out)
+		}
+		if err := store.Ready(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		for _, tenant := range []string{"acme", "bravo"} {
+			items, err := store.RecentDecisions(t.Context(), ports.RecentFilter{TenantID: tenant, ToolName: "refund", Limit: 10})
+			if err != nil || len(items) != 1 || items[0].TenantID != tenant || items[0].ActionID != "act_1" {
+				t.Fatalf("tenant preview after upgrade: %+v, %v", items, err)
+			}
+		}
 	}
 }
 

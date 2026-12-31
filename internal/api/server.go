@@ -13,7 +13,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"os"
 	"runtime"
 	"slices"
 	"strconv"
@@ -32,9 +31,10 @@ import (
 	"github.com/ZhangX-Byte/action-firewall/internal/ports"
 	"github.com/ZhangX-Byte/action-firewall/internal/redact"
 	"github.com/ZhangX-Byte/action-firewall/internal/staging"
+	"github.com/ZhangX-Byte/action-firewall/internal/webui/headers"
 )
 
-const Version = "1.5.0"
+const Version = "2.0.0"
 
 // DemoWorkspace describes one isolated demo tenant workspace surfaced only when demo_mode=true.
 type DemoWorkspace struct {
@@ -95,8 +95,12 @@ type Options struct {
 
 // Server holds the configured HTTP mux.
 type Server struct {
-	opts Options
-	mux  *http.ServeMux
+	previews      draftPreviews
+	impact        impactAdmission // policy/watch administrators
+	readImpact    impactAdmission // read-only previews cannot starve administrators
+	confirmImpact impactAdmission // receipt checks never replay history
+	opts          Options
+	mux           *http.ServeMux
 }
 
 // New builds a Server and mounts every route.
@@ -211,8 +215,8 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		headers.Apply(w.Header())
 		if strings.HasPrefix(r.URL.Path, "/api/v1/demo/") {
-			w.Header().Set("Cache-Control", "no-store")
 			if !s.opts.DemoMode || s.opts.Demo == nil {
 				writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
 				return
@@ -1031,12 +1035,6 @@ func (s *Server) handleActivePolicies(w http.ResponseWriter, _ *http.Request, ap
 	items := make([]map[string]any, 0, len(visible))
 	for _, reg := range visible {
 		d := reg.Engine.Definition()
-		yamlStr := string(reg.PolicyYAML)
-		if yamlStr == "" && reg.PolicyPath != "" {
-			if b, err := os.ReadFile(reg.PolicyPath); err == nil {
-				yamlStr = string(b)
-			}
-		}
 		item := map[string]any{
 			"tool":             d.Tool.Name,
 			"tool_version":     d.Tool.Version,
@@ -1046,7 +1044,8 @@ func (s *Server) handleActivePolicies(w http.ResponseWriter, _ *http.Request, ap
 			"rule_count":       reg.Engine.Count(),
 			"rules":            reg.Engine.RuleSummaries(),
 			"member_approvals": reg.WorkspaceScoped() || s.opts.DemoMode,
-			"yaml":             yamlStr,
+			"yaml":             reg.Engine.SourceYAML(),
+			"policy_scope":     policyScope(reg),
 		}
 		if name, _ := reg.GateLabel(); name != "" {
 			item["display_name"] = name

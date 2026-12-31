@@ -22,6 +22,10 @@ import { BrandMark } from '../components/art';
 import { formatTime, Note } from '../components/ui';
 import { fill, LangToggle, useI18n } from '../i18n';
 import { useLocalTexts, type LocalTexts } from '../i18n/local';
+import { useCatalog } from '../i18n/catalog';
+import { endWorkspace, teamLink } from '../workspace';
+import { useWorkspaceText } from '../i18n/workspace';
+import { LocalHandoff } from './Handoff';
 import {
   localApi,
   LocalApiError,
@@ -34,6 +38,7 @@ import {
 
 export function LocalApp({ version }: { version: string }) {
   const { t } = useI18n();
+  const w = useWorkspaceText();
   const L = useLocalTexts();
   const [csrf, setCsrf] = useState('');
   const [ready, setReady] = useState(false);
@@ -45,6 +50,7 @@ export function LocalApp({ version }: { version: string }) {
   const [compact, setCompact] = useState(false);
   const [mobile, setMobile] = useState(false);
   const statusSeq = useRef(0);
+  const launch = useRef<ReturnType<typeof localApi.exchange>>();
 
   // Immediately consume and strip one-time ?local_code= from URL history before rendering.
   useEffect(() => {
@@ -55,8 +61,10 @@ export function LocalApp({ version }: { version: string }) {
       sp.delete('local_code');
       const nextSearch = sp.toString();
       window.history.replaceState({}, '', window.location.pathname + (nextSearch ? '?' + nextSearch : '') + window.location.hash);
-      localApi
-        .exchange(code)
+      launch.current = localApi.exchange(code);
+    }
+    if (launch.current) {
+      launch.current
         .then((res) => {
           if (active) setCsrf(res.csrf_token);
         })
@@ -99,6 +107,7 @@ export function LocalApp({ version }: { version: string }) {
       } catch (e) {
         if (signal?.aborted || seq !== statusSeq.current) return;
         if (e instanceof LocalApiError && e.status === 401) {
+          endWorkspace();
           setCsrf('');
           setStatus(null);
           return;
@@ -139,11 +148,15 @@ export function LocalApp({ version }: { version: string }) {
   };
 
   const handleLock = async () => {
+    ++statusSeq.current;
+    endWorkspace();
     try {
       await localApi.logout(csrf);
     } catch {
       // ignore
     }
+    ++statusSeq.current;
+    endWorkspace();
     setCsrf('');
     setStatus(null);
   };
@@ -213,6 +226,7 @@ export function LocalApp({ version }: { version: string }) {
 
   const unread = status?.store.unread_alerts || 0;
   const paused = Boolean(status?.store.settings.paused);
+  const teams = status?.team_origins?.map(raw => teamLink(raw, location.hostname)).filter((link):link is string => !!link);
   const links = [
     ['/local/records', L.navRecords, Activity, undefined],
     ['/local/alerts', L.navAlerts, Bell, unread > 0 ? unread : undefined],
@@ -235,7 +249,13 @@ export function LocalApp({ version }: { version: string }) {
           <BrandMark className="h-5 w-5" />
           <span>{t.common.brand}</span>
         </div>
-        <span className="workspace">{L.modeBadge}</span>
+        {teams?.length ? <details className="relative min-w-0">
+          <summary className="workspace cursor-pointer">{L.modeBadge} ▾</summary>
+          <div className="absolute left-0 z-50 mt-2 w-max max-w-[70vw] rounded-md border border-border bg-white p-2">
+            <strong className="block px-2 py-1 text-xs">{w('team')}</strong>
+            {teams.map(link => <a key={link} className="block break-all rounded px-2 py-2 hover:bg-[#fafafa]" rel="noreferrer" referrerPolicy="no-referrer" href={link}>{new URL(link).origin} ↗</a>)}
+          </div>
+        </details> : <span className="workspace">{L.modeBadge}</span>}
         <div className="ml-auto flex items-center gap-2">
           {status && (
             <button type="button" className="btn-quiet !min-h-[30px] !px-2.5 text-xs" onClick={() => void toggleGlobalPause()}>
@@ -273,7 +293,7 @@ export function LocalApp({ version }: { version: string }) {
       </nav>
       <main className="console-main">
         {paused && <Note kind="warn">{L.pausedBanner}</Note>}
-        {statusError && <Note kind="err">{statusError}</Note>}
+        {statusError && <Note kind="err">{statusError} · {w('offline')}</Note>}
         {status && (status.store.ingest_stats.dropped_count > 0 || status.store.ingest_stats.error_count > 0) && (
           <Note kind="warn">
             {fill(L.ingestHealthWarn, {
@@ -886,6 +906,8 @@ function RecordsPage({
                                 project_id: selected.project_id,
                                 source: selected.source,
                                 action_type: selected.action_type,
+                                binding: selected.mcp_binding_id,
+                                tool: selected.mcp_tool || selected.tool_name,
                                 path: selected.relative_path || '',
                               },
                             },
@@ -895,6 +917,7 @@ function RecordsPage({
                         <Bell size={13} aria-hidden="true" />
                         {L.createReminderFromEvent}
                       </button>
+                      <LocalHandoff key={selected.id}/>
 
                       {!(deleteTarget && deleteTarget.id === selected.id && deleteTarget.projectId === selected.project_id) ? (
                         <button
@@ -953,6 +976,32 @@ const emptyRuleDraft = (): Omit<LocalReminderRule, 'id'> => ({
   desktop_notify: false,
 });
 
+interface ReminderSeed {
+  project_id?: string;
+  source?: string;
+  action_type?: string;
+  path?: string;
+  binding?: string;
+  tool?: string;
+}
+
+export function reminderFromRecord(seed: ReminderSeed, defaultName: string): Omit<LocalReminderRule, 'id'> {
+  // The same MCP invocation can arrive via the proxy alone or with Hook
+  // evidence. Only the connection and exact tool name are stable across both.
+  const { path, action_type, source, project_id } = seed.binding ? {} : seed;
+  return {
+    ...emptyRuleDraft(),
+    name: (path || seed.tool || action_type || defaultName).slice(0, 100),
+    mcp_binding_id: seed.binding,
+    project_id: project_id || '',
+    sources: source ? [source] : [],
+    action_types: action_type ? [action_type] : [],
+    tools: seed.tool ? [seed.tool] : [],
+    path_pattern: path || '',
+    path_match: path ? 'exact' : '',
+  };
+}
+
 function AlertsPage({
   csrf,
   status,
@@ -963,6 +1012,7 @@ function AlertsPage({
   onRefreshStatus: (signal?: AbortSignal) => Promise<void>;
 }) {
   const L = useLocalTexts();
+  const cat = useCatalog();
   const location = useLocation();
   const navigate = useNavigate();
   const [rules, setRules] = useState<LocalReminderRule[]>([]);
@@ -972,12 +1022,7 @@ function AlertsPage({
   const [showForm, setShowForm] = useState(false);
   const [draft, setDraft] = useState<Omit<LocalReminderRule, 'id'>>(emptyRuleDraft);
   const [toolsText, setToolsText] = useState('');
-  const [preview, setPreview] = useState<{
-    fingerprint: string;
-    total_evaluated: number;
-    matched_count: number;
-    samples: LocalActivityEvent[];
-  } | null>(null);
+  const [preview, setPreview] = useState<(Awaited<ReturnType<typeof localApi.previewRule>> & { fingerprint: string }) | null>(null);
   const [previewStale, setPreviewStale] = useState(false);
   const previewSeq = useRef(0);
   const [saving, setSaving] = useState(false);
@@ -985,25 +1030,12 @@ function AlertsPage({
 
   // Pre-fill reminder draft via in-memory router state (zero file paths in browser URL).
   useEffect(() => {
-    const state = (location.state as {
-      fromEvent?: { project_id?: string; source?: string; action_type?: string; path?: string };
-    } | null)?.fromEvent;
+    const state = (location.state as { fromEvent?: ReminderSeed } | null)?.fromEvent;
     if (!state) return;
-    const path = state.path || '';
-    const act = state.action_type || '';
-    const src = state.source || '';
-    const proj = state.project_id || '';
-    if (path || act || src || proj) {
-      setDraft({
-        ...emptyRuleDraft(),
-        name: path ? path : act || 'Local reminder',
-        project_id: proj,
-        sources: src ? [src] : [],
-        action_types: act ? [act] : [],
-        path_pattern: path,
-        path_match: path ? 'exact' : '',
-      });
-      setToolsText('');
+    if (state.binding || state.path || state.action_type || state.source || state.project_id) {
+      const next = reminderFromRecord(state, L.newRuleBtn);
+      setDraft(next);
+      setToolsText(next.tools?.join(', ') || '');
       setEditingId(null);
       setPreview(null);
       setPreviewStale(false);
@@ -1070,7 +1102,7 @@ function AlertsPage({
 
   const handleSaveRule = async (e: FormEvent) => {
     e.preventDefault();
-    if (saving) return;
+    if (saving || preview?.fingerprint !== currentFingerprint) return;
     setSaving(true);
     setError('');
     try {
@@ -1161,7 +1193,11 @@ function AlertsPage({
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
               />
             </label>
-            <label className="block">
+            {draft.mcp_binding_id && <div className="min-w-0">
+              <span className="label">{cat('mcpReminderConnection')}</span>
+              <div className="break-all font-mono">{status?.mcp_bindings?.find(m => m.binding.id === draft.mcp_binding_id)?.binding.server_name || draft.mcp_binding_id}</div>
+            </div>}
+            {(!draft.mcp_binding_id || !!draft.project_id) && <label className="block">
               <span className="label">{L.ruleProjectLabel}</span>
               <select
                 className="input"
@@ -1169,14 +1205,17 @@ function AlertsPage({
                 onChange={(e) => setDraft({ ...draft, project_id: e.target.value })}
               >
                 <option value="">{L.filterProjectAll}</option>
+                {draft.project_id && !projects.some(p => p.id === draft.project_id) && (
+                  <option value={draft.project_id}>{draft.project_id}</option>
+                )}
                 {projects.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.name}
                   </option>
                 ))}
               </select>
-            </label>
-            <label className="block">
+            </label>}
+            {(!draft.mcp_binding_id || !!draft.sources?.length) && <label className="block">
               <span className="label">{L.ruleSourceLabel}</span>
               <select
                 className="input"
@@ -1186,8 +1225,9 @@ function AlertsPage({
                 <option value="">{L.filterSourceAll}</option>
                 <option value="claude-code">Claude Code</option>
                 <option value="codex">Codex</option>
+                {['cursor', 'antigravity', 'workbuddy', 'opencode', 'mcp-proxy'].map(src => <option key={src} value={src}>{src}</option>)}
               </select>
-            </label>
+            </label>}
             <label className="block">
               <span className="label">{L.ruleActionTypeLabel}</span>
               <select
@@ -1282,11 +1322,15 @@ function AlertsPage({
             </label>
           </div>
 
+          <p className="text-xs text-slate-600">{L.confirmLocal}</p>
           {preview && preview.fingerprint === currentFingerprint && (
             <div className="rounded border border-border bg-[#fafafa] p-3 text-xs">
               <p className="font-medium text-slate-900">
                 {fill(L.previewSummary, { matched: preview.matched_count, total: preview.total_evaluated })}
               </p>
+              {preview.from && preview.to && <p>{formatTime(preview.from)} – {formatTime(preview.to)}</p>}
+              <p>{fill(L.impact, { scope: preview.skipped?.scope || 0, path: preview.skipped?.path || 0, throttled: preview.throttled })}</p>
+              {!preview.total_evaluated && <p role="status">{L.noHistory}</p>}
               {preview.samples.length > 0 && (
                 <ul className="mt-2 space-y-1 font-mono text-slate-700">
                   {preview.samples.slice(0, 5).map((s) => (
@@ -1309,7 +1353,7 @@ function AlertsPage({
             <button type="button" className="btn-quiet" onClick={() => void handlePreview()}>
               {L.previewRuleBtn}
             </button>
-            <button type="submit" disabled={saving || !draft.name.trim()} className="btn-primary">
+            <button type="submit" disabled={saving || !draft.name.trim() || preview?.fingerprint !== currentFingerprint} className="btn-primary">
               {L.saveRuleBtn}
             </button>
           </div>
@@ -1353,6 +1397,7 @@ function AlertsPage({
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2 text-xs">
+                    <LocalHandoff key={r.updated_at || r.id} reminder={r}/>
                     <button type="button" className="btn-quiet !min-h-[28px] !px-2.5 text-xs" onClick={() => void toggleRuleEnabled(r)}>
                       {r.enabled ? L.pauseProject : L.resumeProject}
                     </button>

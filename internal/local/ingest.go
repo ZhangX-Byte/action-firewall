@@ -53,11 +53,6 @@ func SanitizeHookPayload(source, boundProjectDir string, raw []byte, truncated b
 		return SanitizeResult{Ignored: true, IgnoreCause: "non_tool_event"}, nil
 	}
 
-	// Guard against recursive self-invocation.
-	if isSelfHookCommand(payload) {
-		return SanitizeResult{Ignored: true, IgnoreCause: "self_recursion"}, nil
-	}
-
 	cwd := strings.TrimSpace(strField(payload, "cwd"))
 	proj, clientScope, cause := matchAuthorizedProject(scope, source, cwd, boundProjectDir)
 	if cause != "" {
@@ -75,6 +70,9 @@ func SanitizeHookPayload(source, boundProjectDir string, raw []byte, truncated b
 	actionType, mcpServer, mcpTool := classifyTool(toolName, payload)
 	if !isActionAllowedByScope(clientScope, actionType, toolName, mcpServer, mcpTool) {
 		return SanitizeResult{Ignored: true, IgnoreCause: "outside_tool_scope"}, nil
+	}
+	if actionType == "terminal" && isSelfHookCommand(payload, clientScope.IngestCommandSHA256) {
+		return SanitizeResult{Ignored: true, IgnoreCause: "self_recursion"}, nil
 	}
 
 	sessionID, sessionRedacted := cleanID(strField(payload, "session_id"), 96)
@@ -305,19 +303,28 @@ func mapPhase(eventName string) string {
 	}
 }
 
-func isSelfHookCommand(payload map[string]any) bool {
-	input, _ := payload["tool_input"].(map[string]any)
-	if input == nil {
+// Only the complete, byte-for-byte installed invocation is our own hook.
+// A reference in documentation, another command or an ambiguous input is
+// observable. Older projections without a fingerprint retain observations.
+func isSelfHookCommand(payload map[string]any, installed string) bool {
+	if installed == "" {
 		return false
 	}
-	for _, k := range []string{"command", "cmd"} {
-		if raw, ok := input[k].(string); ok {
-			if strings.Contains(raw, "action-firewall") && strings.Contains(raw, "hooks") && strings.Contains(raw, "ingest") {
-				return true
-			}
-		}
+	input, _ := payload["tool_input"].(map[string]any)
+	command, hasCommand := input["command"]
+	cmd, hasCmd := input["cmd"]
+	if hasCommand == hasCmd {
+		return false
 	}
-	return false
+	if hasCmd {
+		command = cmd
+	}
+	raw, ok := command.(string)
+	if !ok || raw == "" {
+		return false
+	}
+	digest := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(digest[:]) == installed
 }
 
 // matchAuthorizedProject strictly verifies project authorization without ever
@@ -1047,6 +1054,8 @@ func (s *Store) ingestOneLocked(st *persistedState, events *[]ActivityEvent, ev 
 }
 
 func (s *Store) ingestWithResultLocked(st *persistedState, events *[]ActivityEvent, ev ActivityEvent) (IngestResult, []pendingNotification) {
+	// Only a proxy observation can attach a connection to a Hook event.
+	ev.MCPBindingID, ev.ProxyDedupKey, ev.HookAttached = "", "", false
 	ev.EvidenceTier = EvidenceClient
 	ev.VerificationStatus = VerifyUnverified
 	if ev.ObservedAt.IsZero() {
@@ -1064,38 +1073,40 @@ func (s *Store) ingestWithResultLocked(st *persistedState, events *[]ActivityEve
 	}
 
 	now := s.now()
-	// Check deterministic cross-evidence correlation with an existing unattached
-	// MCP proxy/gateway event when both sides share a trusted CorrelationID.
-	// Never merge by time proximity alone, and never attach a second Hook event
-	// onto an already-correlated proxy record (P1-7).
-	if ev.CorrelationID != "" && ev.MCPServer != "" && ev.MCPTool != "" {
-		for i := range *events {
-			cur := &(*events)[i]
-			if cur.EvidenceTier != EvidenceClient && !cur.HookAttached &&
-				cur.CorrelationID == ev.CorrelationID &&
-				strings.EqualFold(cur.MCPServer, ev.MCPServer) &&
-				strings.EqualFold(cur.MCPTool, ev.MCPTool) {
-				if ev.ObservedAt.Before(cur.ObservedAt) {
-					cur.ObservedAt = ev.ObservedAt
-				}
-				if ev.UpdatedAt.After(cur.UpdatedAt) {
-					cur.UpdatedAt = ev.UpdatedAt
-				}
-				cur.HookAttached = true
-				cur.ReceivedCount++
-				st.Stats.LastEventAt = &now
-				return IngestResult{
-					Event:     *cur,
-					Merged:    true,
-					Duplicate: true,
-				}, nil
-			}
-		}
-	}
+	// A redelivery of an existing Hook must never attach to a different
+	// invocation, even if the correlation ID was reused.
+	match := -1
 	for i := range *events {
 		cur := &(*events)[i]
-		if cur.DedupKey != ev.DedupKey {
-			continue
+		if cur.DedupKey == ev.DedupKey {
+			if cur.Source != ev.Source || cur.ProjectID != ev.ProjectID || (cur.MCPBindingID != "" && !cur.HookAttached) {
+				return IngestResult{Suppressed: true}, nil
+			}
+			match = i
+			break
+		}
+	}
+	attached := false
+	if match < 0 {
+		match = crossEvidenceMatch(*events, ev)
+		attached = match >= 0
+	}
+	if match >= 0 {
+		cur := &(*events)[match]
+		if attached {
+			// The Hook owns the project and primary key in either arrival order.
+			// Preserve the proxy key for subsequent deliveries and tombstones.
+			cur.ProxyDedupKey, cur.DedupKey = cur.DedupKey, ev.DedupKey
+			cur.ProjectID, cur.ProjectName = ev.ProjectID, ev.ProjectName
+			cur.HookAttached, cur.PossibleDuplicate, cur.DuplicateHintID = true, false, ""
+			st.CommittedEvents[cur.DedupKey] = st.CommittedEvents[cur.ProxyDedupKey]
+			delete(st.CommittedEvents, cur.ProxyDedupKey)
+			for i := range st.Alerts {
+				a := &st.Alerts[i]
+				if a.EventID == cur.ID {
+					a.DedupKey, a.ProjectID, a.ProjectName = cur.DedupKey, cur.ProjectID, cur.ProjectName
+				}
+			}
 		}
 		mark, wasCommitted := st.CommittedEvents[ev.DedupKey]
 		beforeOutcome := cur.Outcome
@@ -1136,7 +1147,9 @@ func (s *Store) ingestWithResultLocked(st *persistedState, events *[]ActivityEve
 		}
 		cur.Truncated = cur.Truncated || ev.Truncated
 		cur.Redacted = cur.Redacted || ev.Redacted
-		cur.Summary = buildSafeSummary(cur.ToolName, cur.ActionType, cur.RelativePath, cur.RelativePaths, cur.MCPServer, cur.MCPTool, cur.Outcome)
+		if cur.MCPBindingID == "" || cur.Summary == "" {
+			cur.Summary = buildSafeSummary(cur.ToolName, cur.ActionType, cur.RelativePath, cur.RelativePaths, cur.MCPServer, cur.MCPTool, cur.Outcome)
+		}
 
 		evAdvancedRow := cur.Outcome != beforeOutcome || cur.RelativePath != beforePath || len(cur.RelativePaths) != beforePathsLen
 		// Increment received_count for every genuinely new observation (including
@@ -1160,7 +1173,7 @@ func (s *Store) ingestWithResultLocked(st *persistedState, events *[]ActivityEve
 		duplicate := !stateBehindBeforeMerge && !evAdvancedRow
 		var added int
 		var notes []pendingNotification
-		if !duplicate {
+		if !duplicate || attached {
 			added, notes = s.evaluateRulesLocked(st, *cur)
 		}
 		st.CommittedEvents[ev.DedupKey] = committedEventMark{
@@ -1183,7 +1196,7 @@ func (s *Store) ingestWithResultLocked(st *persistedState, events *[]ActivityEve
 	// If this Hook MCP observation cannot be reliably correlated via a trusted
 	// correlation ID, keep both events separate and flag possible_duplicate when
 	// an MCP proxy/gateway event for the same server+tool was seen nearby.
-	if ev.ActionType == "mcp" && ev.MCPServer != "" && ev.MCPTool != "" && ev.CorrelationID == "" {
+	if ev.ActionType == "mcp" && ev.MCPServer != "" && ev.MCPTool != "" {
 		flagPossibleDuplicate(&ev, *events)
 	}
 	st.Stats.LastEventAt = &now
@@ -1236,6 +1249,9 @@ func ValidateEventInput(ev *ActivityEvent) error {
 		return errors.New("unsupported source")
 	}
 	ev.Source = normalizeSource(ev.Source)
+	// Neither IPC nor a spool file authenticates a cross-layer correlation.
+	ev.CorrelationID, ev.MCPActionID, ev.MCPDecision = "", "", ""
+	ev.MCPBindingID, ev.ProxyDedupKey, ev.HookAttached = "", "", false
 	ev.EvidenceTier = EvidenceClient
 	ev.VerificationStatus = VerifyUnverified
 	return nil

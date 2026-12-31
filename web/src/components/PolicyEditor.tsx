@@ -71,7 +71,7 @@ export function createPolicyRule(
     reason_code: `CUSTOM_RULE_${n}`,
     approval_route: members ? '' : actionInfo?.approval_routes?.[0] || '',
     approval_steps: members ? [firstStep()] : undefined,
-    disallow_self_approval: members,
+    disallow_self_approval: !!(members || actionInfo?.approval_routes?.length),
     notify: [],
     mode: 'visual',
     combinator: 'AND',
@@ -183,6 +183,7 @@ export function PolicyEditor({ rules, directory, actionInfo, activePolicy, disab
       if (i !== clauseIdx) return c;
       const merged = { ...c, ...patch };
       if (patch.operator === 'in') {
+        merged.listKind = c.valueKind === 'number' ? 'number' : 'string';
         merged.valueKind = 'list';
       } else if (patch.operator && c.operator === 'in') {
         merged.valueKind =
@@ -227,7 +228,9 @@ export function PolicyEditor({ rules, directory, actionInfo, activePolicy, disab
         nextKind = 'string';
       }
     }
-    patchClause(ruleIdx, clauseIdx, { namespace: ns, key, valueKind: nextKind, value: nextVal });
+    const listKind = ns === 'usage' || ns === 'counters' || (ns === 'arguments' && ['integer','number'].includes(argProps[key]?.type)) ? 'number' : 'string';
+    patchClause(ruleIdx, clauseIdx, { namespace: ns, key, valueKind: nextKind, value: nextVal,
+      ...(cur.operator === 'in' ? { listKind } : {}) });
   };
 
   const toggleRequireFact = (ruleIdx: number, fact: string) => {
@@ -517,7 +520,14 @@ export function PolicyEditor({ rules, directory, actionInfo, activePolicy, disab
                         <div className="space-y-1">
                           <div className="flex items-center justify-between gap-2">
                             <label className="label text-xs">{G.valueLabel}</label>
-                            {clause.operator !== 'in' && (
+                            {clause.operator === 'in' ? (
+                              <select aria-label={G.valueLabel} value={clause.listKind || 'string'}
+                                onChange={e => patchClause(idx, cIdx, { listKind: e.target.value as 'string' | 'number' })}
+                                className="rounded border border-border bg-[#fafafa] px-1.5 py-0.5 font-mono text-xs">
+                                <option value="string">string[]</option>
+                                <option value="number">number[]</option>
+                              </select>
+                            ) : (
                               <select
                                 aria-label="Value type"
                                 value={clause.valueKind}

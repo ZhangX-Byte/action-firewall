@@ -10,6 +10,8 @@ import { startSignIn } from './signin';
 import { BrandMark } from './components/art';
 import { Layout } from './components/Layout';
 import { Note } from './components/ui';
+import { returnFromTeam, visitingTeam } from './workspace';
+import { useWorkspaceText } from './i18n/workspace';
 
 const LocalApp = lazy(() => import('./local/LocalApp').then((module) => ({ default: module.LocalApp })));
 
@@ -24,7 +26,8 @@ const Overview = lazy(() => import('./pages/Overview').then(module => ({ default
 const Policies = lazy(() => import('./pages/Policies').then(module => ({ default: module.Policies })));
 
 function LoginScreen() {
-  const { login, loading, error, demo, switchDemoRole } = useAuth();
+  const { login, loading, error, demo, switchDemoRole, logout } = useAuth();
+  const w = useWorkspaceText();
   const { t } = useI18n();
 
   const [input, setInput] = useState('');
@@ -64,6 +67,8 @@ function LoginScreen() {
         </div>
         <div className="space-y-4">
           <h1>{demo ? t.console.choose : t.console.signIn}</h1>
+          {!demo && !isLive && <p className="break-all text-sm text-slate-600">{w('team')} · {location.origin}</p>}
+          {!demo && !isLive && visitingTeam() && <button className="btn-link" onClick={() => {logout(); returnFromTeam();}}>{w('disconnect')}</button>}
           {demo && <Accounts onSelect={(id, workspace) => void switchDemoRole(id, workspace)} />}
           {(failure || error) && <Note kind="err">{failure || error}</Note>}
           {!demo && providers?.map((name) => (
@@ -124,12 +129,13 @@ function AppRoutes() {
   return (
     <Routes key={JSON.stringify([meta.approver.tenant_id,meta.approver.approver_id,meta.approver.issuer])}>
       <Route element={<Layout />}>
-        <Route index element={<Navigate to={meta.demo_mode ? "/overview" : "/inbox"} replace />} />
+        <Route index element={<Navigate to={meta.demo_mode ? "/records" : "/inbox"} replace />} />
+        <Route path="/records" element={<Inbox key="records" records />} />
         <Route path="/overview" element={<Overview />} />
         <Route path="/scenarios" element={<Scenarios />} />
         <Route path="/actions" element={<Actions />} />
         <Route path="/actions/:tool" element={<Actions />} />
-        <Route path="/inbox" element={<Inbox />} />
+        <Route path="/inbox" element={<Inbox key="queue" />} />
         <Route path="/alerts" element={<Alerts />} />
         <Route path="/members" element={<Members />} />
         <Route path="/delegations" element={<Delegations />} />
