@@ -13,12 +13,21 @@
     params.delete('lang');
     if (query) url.hash = anchor + (params.size ? '?' + params : '');
   }
+  // Keep the selected file hook on the localized guide and its return link.
+  // Only use the two commands shipped with the site, never text from a URL.
+  const localGuide = document.querySelector('.guide #reminder');
+  if (localGuide && url.searchParams.get('hook') === 'codex') {
+    for (const code of document.querySelectorAll('.guide pre code')) {
+      code.textContent = code.textContent.replace('--client claude-code', '--client codex');
+    }
+    document.querySelector('.guide-actions .btn').search = '?hook=codex';
+  }
   function navigate(lang, replace = false) {
     const target = links.find(a => a.dataset.language === lang);
     if (!target) return;
     const next = new URL(target.href);
     next.hash = url.hash;
-    next.search = url.search;
+    next.search = legacy ? url.search : location.search;
     if (next.href !== location.href) {
       if (replace) location.replace(next.href);
       else location.assign(next.href);
@@ -38,7 +47,11 @@
   const demo = new URL(document.documentElement.dataset.root + 'demo/', location.href);
   document.addEventListener('click', event => {
     const link = event.target.closest('a[href]');
-    if (link?.dataset.language) remember(link.dataset.language);
+    if (link?.dataset.language) {
+      link.search = new URLSearchParams(location.search).get('hook') === 'codex' ? '?hook=codex' : '';
+      link.hash = location.hash;
+      remember(link.dataset.language);
+    }
     if (link?.origin === demo.origin && link.pathname === demo.pathname) remember(current);
   });
   selector.addEventListener('change', () => {

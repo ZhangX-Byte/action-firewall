@@ -50,7 +50,8 @@ function meta(doc, lang, topic, title, description) {
 function makeGuide(doc, topic, lang, dict, preview, home, root) {
   const guide = guides[topic];
   const text = guide[lang];
-  const samples = guide.examples(lang, dict, preview);
+  const samples = guide.examples?.(lang, dict, preview);
+  if (samples) assert.equal(samples.length, text.steps.length, `${topic} / ${lang}`);
   const main = doc.querySelector('main');
   doc.querySelectorAll('#menu, #menu-toggle, script[src], #copy-status').forEach(el => el.remove());
   for (const link of doc.querySelectorAll('header a[href^="#"], footer a[href^="#"]')) {
@@ -72,13 +73,15 @@ function makeGuide(doc, topic, lang, dict, preview, home, root) {
   main.querySelector('.guide-intro p').textContent = text.intro;
   main.querySelector('.guide-actions .btn').href = (guide.next.startsWith('#') ? home : root) + guide.next;
   main.querySelector('.guide-actions .btn').textContent = text.cta;
-  main.querySelector('.guide-actions .source-link').textContent = labels[lang][4] + ' ↗';
+  main.querySelector('.guide-actions .source-link').textContent = labels[lang].docs + ' ↗';
   for (const [i, [title, body]] of text.steps.entries()) {
     const li = doc.createElement('li');
+    if (guide.anchors?.[i]) li.id = guide.anchors[i];
     li.innerHTML = `<span aria-hidden="true">0${i+1}</span><div><h2></h2><p></p><pre><code></code></pre></div>`;
     li.querySelector('h2').textContent = title;
     li.querySelector('p').textContent = body;
-    li.querySelector('code').textContent = samples[i];
+    if (samples?.[i]) li.querySelector('code').textContent = samples[i];
+    else li.querySelector('pre').remove();
     main.querySelector('ol').append(li);
   }
 }
@@ -120,11 +123,12 @@ function render(lang, topic = '') {
     doc.querySelector('footer').prepend(nav);
   }
   const nav = doc.querySelector('.guide-nav');
-  nav.setAttribute('aria-label', labels[lang][0]);
-  nav.innerHTML = `<strong>${labels[lang][0]}</strong>`;
-  for (const [i, slug] of Object.keys(guides).entries()) {
+  nav.setAttribute('aria-label', labels[lang].guides);
+  nav.innerHTML = `<strong>${labels[lang].guides}</strong>`;
+  for (const slug of Object.keys(guides)) {
     const a = doc.createElement('a');
-    a.textContent = labels[lang][i+1];
+    assert(labels[lang][slug], `${lang}: missing guide name for ${slug}`);
+    a.textContent = labels[lang][slug];
     a.href = home + slug + '/';
     if (slug === topic) a.setAttribute('aria-current', 'page');
     nav.append(a);

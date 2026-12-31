@@ -92,7 +92,7 @@ document.addEventListener('scroll', updateScrollSpy, { passive: true });
 window.addEventListener('resize', updateScrollSpy);
 updateScrollSpy();
 
-/* Playground Tab Switching */
+/* Interactive example tab switching */
 const activatePreview = setupTabs($('.tab-bar'), tab => {
   for (const panel of $$('.pg-inputs')) panel.hidden = panel.id !== tab.getAttribute('aria-controls');
   setRuleDetails(false);
@@ -122,7 +122,7 @@ for (const jump of $$('[data-jump-tab]')) {
   });
 }
 
-/* Playground Tab 1: Team SQL Gate */
+/* Interactive example 1: Team SQL Gate */
 // Only look up outcomes computed by the Go policies during the Pages build.
 const previews = window.AF_PREVIEWS;
 $('#bundle-source').textContent = previews.bundle;
@@ -137,6 +137,71 @@ const sqlScenarios = {
 function verdictAt(points, value) {
   return points.findLast(point => point.from <= value);
 }
+
+// PR #412 is AI-authored, touches a sensitive path and changes 420 lines.
+// Share the exact inputs and Go-generated outcomes with the full CI example.
+function mergeVerdict(lines, ai, sensitive, passed, burst) {
+  const key = Number(ai) | Number(sensitive) << 1 | Number(passed) << 2 | Number(burst) << 3;
+  return verdictAt(previews.ci[key], lines);
+}
+
+const activity = $('#fit');
+const activitySwitch = $('#activity-remind');
+const traces = {
+  file: { source: 'Claude Code', client: 'claudecode', target: '.github/workflows/release.yml', enabled: true },
+  mcp: { source: 'Codex', client: 'codex', target: 'ledger / ledger_write', enabled: true },
+  ci: { source: 'CI', target: 'PR #412 → main', enabled: true },
+};
+function renderActivity() {
+  const tab = $('[data-trace][aria-selected="true"]');
+  const key = tab.dataset.trace;
+  const { source, client, target, enabled } = traces[key];
+  const text = I18N[currentLang].activity;
+  const example = text[key];
+  const outcome = key === 'ci' ? mergeVerdict(420, true, true, enabled, false).tone
+    : !enabled ? 'history' : key === 'file' ? 'bell' : 'deny';
+  const icon = $('#activity-icon');
+  icon.hidden = !client;
+  icon.nextElementSibling.toggleAttribute('hidden', !!client);
+  if (client) icon.src = `${siteRoot}clients/${client}.svg`;
+  $('#activity-source').textContent = source;
+  $('#activity-symbol').setAttribute('href', '#' + outcome);
+  $('#activity-outcome').textContent = text[outcome];
+  $('#activity-panel').setAttribute('aria-labelledby', tab.id);
+  $('#activity-option').textContent = example.option;
+  $('#activity-target').textContent = target;
+  activitySwitch.checked = enabled;
+  $('#activity-result').textContent = example[outcome];
+  const link = $('#activity-next');
+  link.href = key === 'ci' ? '#examples' : '#install';
+  $('span', link).textContent = example.next;
+}
+setupTabs($('.activity-toolbar [role="tablist"]'), () => {
+  renderActivity();
+  replayStory(activity);
+});
+activitySwitch.addEventListener('change', () => {
+  traces[$('[data-trace][aria-selected="true"]').dataset.trace].enabled = activitySwitch.checked;
+  renderActivity();
+  replayStory(activity);
+});
+function followActivity(event) {
+  const key = $('[data-trace][aria-selected="true"]').dataset.trace;
+  if (key === 'ci' && event.currentTarget.id === 'activity-next') {
+    activatePreview($('#tab-pg-ci'));
+    setCiExample('pr412', traces.ci.enabled);
+  } else if (key === 'mcp') {
+    activateStart($('#start-mcp'));
+    connectionMode = 'existing';
+    proxyMode = traces.mcp.enabled ? 'deny' : 'observe';
+    renderClient($('[data-client="codex"]'));
+  } else if (key === 'file') {
+    activateStart($('#start-local'));
+    if (event.currentTarget.id === 'activity-next') renderHook($('[data-hook="claude-code"]'), true);
+  }
+}
+$('#activity-next').addEventListener('click', followActivity);
+$('.hero-actions .btn-primary').addEventListener('click', followActivity);
 
 // Highlight the part of the preview that changed. A new Watch match does
 // not replay the policy decision, even if it uses the same delivery channel.
@@ -273,7 +338,7 @@ for (const btn of $$('[data-sql-case]')) {
   });
 }
 
-/* Playground Tab 2: CI/CD Merge Gate */
+/* Interactive example 2: CI/CD Merge Gate */
 const ciLines = $('#ci-lines');
 const ciAi = $('#ci-ai');
 const ciSensitive = $('#ci-sensitive');
@@ -288,9 +353,7 @@ function renderCi() {
   ciLines.style.setProperty('--progress', ((lines - 10) / 590) * 100 + '%');
   $('#ci-lines-val').value = String(lines);
 
-  const key = Number(ciAi.checked) | Number(ciSensitive.checked) << 1 |
-    Number(ciPassed.checked) << 2 | Number(ciBurst.checked) << 3;
-  const result = verdictAt(previews.ci[key], lines);
+  const result = mergeVerdict(lines, ciAi.checked, ciSensitive.checked, ciPassed.checked, ciBurst.checked);
   const { tone } = result;
   ciSelf.closest('label').hidden = tone !== 'approve';
   let explanation = pg.ciExplain[tone];
@@ -305,21 +368,21 @@ function renderCi() {
 for (const el of [ciLines, ciAi, ciSensitive, ciPassed, ciBurst, ciSelf, ciHotfix]) {
   el.addEventListener('input', renderCi);
 }
-function setCiExample(example) {
+function setCiExample(example, passed = true) {
   const hotfix = example === 'hotfix';
   ciLines.value = hotfix ? 80 : 420;
   ciAi.checked = !hotfix;
-  ciSensitive.checked = false;
-  ciPassed.checked = true;
+  ciSensitive.checked = example === 'pr412';
+  ciPassed.checked = passed;
   ciBurst.checked = false;
   ciSelf.checked = false;
   ciHotfix.checked = hotfix;
-  $('#ci-more').open = false;
+  $('#ci-more').open = example === 'pr412';
   renderCi();
 }
 $('#ci-reset').addEventListener('click', () => setCiExample());
 
-/* Playground Tab 3: Refund & Partial Settlement */
+/* Interactive example 3: Refund & Partial Settlement */
 const refundAmount = $('#refund-amount');
 const refundOwner = $('#refund-owner');
 const refundFreq = $('#refund-freq');
@@ -432,11 +495,28 @@ for (const card of $$('[data-code-group]')) {
   }
 }
 
-// Expand linked instructions before the browser scrolls to them, even on a
-// second visit to the same fragment after the reader closed the disclosure.
+const activateStart = setupTabs($('.start-tabs'), (tab, fromUser) => {
+  const path = tab.getAttribute('aria-controls');
+  for (const panel of $$('.start-path')) panel.hidden = panel.id !== path;
+  // Keep this choice when switching languages or reloading. A link to a
+  // nested command (e.g. #qs-docker) must retain its more specific target.
+  if (fromUser) history.replaceState(null, '', '#' + path);
+});
+
+// Reveal a deep link even if the reader switched paths or closed a disclosure.
 function revealReference(hash) {
-  const target = document.getElementById(hash.slice(1));
-  if (target?.matches('.reference-list > details')) target.open = true;
+  const target = document.getElementById(hash.slice(1).split('?')[0]);
+  if (!target) return;
+  const path = target.closest('.start-path');
+  if (path?.hidden) activateStart(document.getElementById(path.getAttribute('aria-labelledby')));
+  const panel = target.closest('.code-tab-panel');
+  if (panel?.hidden) document.getElementById(panel.getAttribute('aria-labelledby')).click();
+  if (target.closest('#proxy-setup')?.hidden) $('[data-mode="existing"]').click();
+  if (target.closest('#local-setup')) $('[data-mode="local"]').click();
+  else if (target.closest('#team-setup') || target.closest('#gateway-setup')?.hidden) $('[data-mode="team"]').click();
+  for (let node = target; node; node = node.parentElement) {
+    if (node.tagName === 'DETAILS') node.open = true;
+  }
 }
 document.addEventListener('click', event => {
   const link = event.target.closest('a[href^="#"]');
@@ -445,10 +525,31 @@ document.addEventListener('click', event => {
   }
 });
 window.addEventListener('hashchange', () => revealReference(location.hash));
-revealReference(location.hash);
 
 function choose(buttons, active) {
   for (const button of buttons) button.setAttribute('aria-pressed', String(button === active));
+}
+
+function renderHook(button, remember = false) {
+  choose($$('[data-hook]'), button);
+  const client = button.dataset.hook;
+  const codex = client === 'codex';
+  $('#local .first-result a').setAttribute('href', codex ? 'local/?hook=codex#reminder' : 'local/#reminder');
+  if (remember) {
+    const url = new URL(location.href);
+    if (codex) url.searchParams.set('hook', 'codex');
+    else url.searchParams.delete('hook');
+    history.replaceState(history.state, '', url);
+  }
+  const options = `--client ${client} --project . --tools file`;
+  $('#hook-plan').textContent = `action-firewall hooks plan ${options}`;
+  $('#hook-status').textContent = `action-firewall hooks status --client ${client} --project .`;
+  $('#hook-session').textContent = I18N[currentLang].start[client];
+  for (const btn of $$('#local .copy-btn')) resetCopyLabel(btn);
+}
+for (const button of $$('[data-hook]')) button.addEventListener('click', () => renderHook(button, true));
+if (new URLSearchParams(location.search).get('hook') === 'codex') {
+  choose($$('[data-hook]'), $('[data-hook="codex"]'));
 }
 
 /* Public templates only. Caller credentials never pass through the website. */
@@ -479,6 +580,16 @@ function mcpConfig(client, url, variable) {
 
 const clientButtons = $$('[data-client]');
 const skillClients = $$('[data-setup]');
+// Use the same directory for the quickstart and the full MCP guide. Static
+// pages are hydrated a second time in the browser, so replace, never append.
+const discoveryClients = clientButtons.map(button => {
+  const item = button.cloneNode(true);
+  item.dataset.discover = button.dataset.client;
+  delete item.dataset.client;
+  item.addEventListener('click', () => renderClient(button));
+  return item;
+});
+$('#discover-clients').replaceChildren(...discoveryClients);
 const skillIntents = $$('[data-intent]');
 let skillIntent = 'notify';
 
@@ -492,7 +603,6 @@ function renderSkill(button) {
   const profile = key === 'claudecode' ? 'claude-code' : key;
   const call = key === 'codex' ? '$action-firewall' : key === 'claudecode' ? '/action-firewall' : text.invoke;
   const source = !$('#install-source').hidden;
-  const binary = source ? 'go run ./cmd/action-firewall' : 'action-firewall';
   choose(skillClients, skillClients.find(item => item.dataset.setup === key));
   choose(skillIntents, skillIntents.find(item => item.dataset.intent === skillIntent));
   $('#skill-icon').src = $('img', button).getAttribute('src');
@@ -501,13 +611,13 @@ function renderSkill(button) {
   $('#skill-question').textContent = example.prompt;
   $('#skill-condition').textContent = example.condition;
   $('#skill-outcome').textContent = example.result;
-  $('#skill-need').textContent = skillIntent === 'record' ? text.calendar : skillIntent === 'approve' ? text.identity : text.date;
-  $('#skill-command').textContent = `${binary} init --client ${profile} --lang ${currentLang}`;
-  $('#skill-upgrade').textContent = `${binary} skill update ${profile} --lang ${currentLang}`;
+  $('#skill-need').textContent = text.requirements;
+  $('#skill-command').textContent = `action-firewall init --client ${profile} --lang ${currentLang}`;
+  $('#skill-upgrade').textContent = `action-firewall skill update ${profile} --lang ${currentLang}`;
   $('#skill-prereq').textContent = source ? text.fromRepo : text.fromCLI;
   $('#skill-open').textContent = text.open.replace('{tool}', tool);
   $('#skill-starter').textContent = call + ' ' + text.start;
-  for (const btn of $$('.skill-steps .copy-btn, #fit .copy-btn')) resetCopyLabel(btn);
+  for (const btn of $$('#skill .copy-btn')) resetCopyLabel(btn);
 }
 
 for (const choice of skillIntents) choice.addEventListener('click', () => {
@@ -519,8 +629,58 @@ for (const choice of skillIntents) choice.addEventListener('click', () => {
 });
 const modes = $$('[data-mode]');
 const transports = $$('[data-transport]');
-let connectionMode = 'local';
+let connectionMode = 'existing';
 let transport = 'stdio';
+let proxyMode = 'notify';
+function setProxyMode(mode) {
+  proxyMode = mode;
+  renderClient($('[data-client][aria-pressed="true"]'));
+}
+for (const button of $$('[data-proxy-mode]')) {
+  button.addEventListener('click', () => setProxyMode(button.dataset.proxyMode));
+}
+// Only interpolate conservative, single-token CLI names. User-entered names
+// stay in this document; never read them from, or put them into, a URL.
+const proxyServer = $('#proxy-server');
+const proxyTool = $('#proxy-tool');
+function renderProxyCommands(profile) {
+  function valid(input, reserved) {
+    const ok = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$/.test(input.value) && input.value !== reserved;
+    input.setAttribute('aria-invalid', String(!ok));
+    return ok;
+  }
+  function command(id, enabled, text) {
+    const code = $('#proxy-' + id);
+    const button = $('.copy-btn', code.closest('.skill-line'));
+    resetCopyLabel(button);
+    button.disabled = !enabled;
+    code.textContent = enabled ? 'action-firewall mcp ' + text : '—';
+  }
+  const server = valid(proxyServer, 'action_firewall');
+  const tool = valid(proxyTool, 'get_action_status');
+  $('#proxy-name-error').hidden = server && tool;
+  const target = `${profile} --server ${proxyServer.value}`;
+  const args = `${target} --tool ${proxyTool.value}=${proxyMode}`;
+  command('tools', server, `discover ${profile} --probe ${proxyServer.value}`);
+  command('plan', server && tool, `plan ${args}`);
+  command('probe', server && tool, `plan ${args} --probe`);
+  command('attach', server && tool, `connect ${args} --apply\naction-firewall mcp status`);
+  command('detach', server, `detach ${target} --apply`);
+}
+for (const field of [proxyServer, proxyTool]) {
+  field.addEventListener('input', () => {
+    const key = $('[data-client][aria-pressed="true"]').dataset.client;
+    renderProxyCommands(key === 'claudecode' ? 'claude-code' : key);
+  });
+}
+function renderProxy(profile, tool) {
+  choose($$('[data-proxy-mode]'), $(`[data-proxy-mode="${proxyMode}"]`));
+  $('#proxy-title').textContent = I18N[currentLang].proxy.title.replace('{tool}', tool);
+  $('#proxy-discover').textContent = `action-firewall mcp discover ${profile}`;
+  $('#quick-discover').textContent = $('#proxy-discover').textContent;
+  resetCopyLabel($('[data-copy-group="quick-discover"]'));
+  renderProxyCommands(profile);
+}
 function renderClient(button) {
   const key = button.dataset.client;
   const client = clients[key];
@@ -530,8 +690,12 @@ function renderClient(button) {
   const stdio = transport === 'stdio';
   const copy = I18N[currentLang].connect;
   choose(clientButtons, button);
+  choose(discoveryClients, discoveryClients.find(item => item.dataset.discover === key));
   renderSkill(button);
-  choose(modes, modes.find(b => b.dataset.mode === (local ? 'local' : 'team')));
+  choose(modes, modes.find(b => b.dataset.mode === connectionMode));
+  $('#proxy-setup').hidden = connectionMode !== 'existing';
+  $('#gateway-setup').hidden = connectionMode === 'existing';
+  $('#route-scope').textContent = connectionMode === 'existing' ? I18N[currentLang].proxy.boundary : copy.scope;
   choose(transports, transports.find(b => b.dataset.transport === transport));
   $('[data-transport="http"]').disabled = needsHttps;
   $('#transport-hint').hidden = !needsHttps;
@@ -551,6 +715,7 @@ function renderClient(button) {
   $('#client-path').textContent = stdio ? 'CLI · stdio' : client.file;
   $('#client-help').textContent = stdio ? copy.stdio : copy[key];
   const profile = key === 'claudecode' ? 'claude-code' : key;
+  renderProxy(profile, key === 'workbuddy' ? 'WorkBuddy Code CLI' : tool);
   const endpoint = local ? '--demo' : '--url https://af.example.com/mcp';
   $('#client-code').textContent = stdio
     ? `action-firewall mcp configure ${profile} ${endpoint} --apply`
@@ -572,6 +737,7 @@ for (const button of modes) button.addEventListener('click', () => {
   connectionMode = button.dataset.mode;
   renderClient($('[data-client][aria-pressed="true"]'));
 });
+$('[data-show-existing]').addEventListener('click', () => $('[data-mode="existing"]').click());
 
 for (const link of skillClients) link.addEventListener('click', () => {
   renderClient(clientButtons.find(button => button.dataset.client === link.dataset.setup));
@@ -580,16 +746,16 @@ for (const link of skillClients) link.addEventListener('click', () => {
 /* Each tab list has one keyboard stop, including after a jump from another section. */
 function setupTabs(root, select) {
   const tabs = $$('[role="tab"]', root);
-  function activate(current) {
+  function activate(current, fromUser = false) {
     for (const tab of tabs) {
       const active = tab === current;
       tab.setAttribute('aria-selected', String(active));
       tab.tabIndex = active ? 0 : -1;
     }
-    select(current);
+    select(current, fromUser);
   }
   tabs.forEach((tab, index) => {
-    tab.addEventListener('click', () => activate(tab));
+    tab.addEventListener('click', () => activate(tab, true));
     tab.addEventListener('keydown', event => {
       let next;
       switch (event.key) {
@@ -600,7 +766,7 @@ function setupTabs(root, select) {
         default: return;
       }
       event.preventDefault();
-      activate(tabs[next]);
+      activate(tabs[next], true);
       tabs[next].focus();
     });
   });
@@ -622,12 +788,25 @@ function playOnView(stage) {
 
 function replayStory(stage) {
   stage.classList.add('is-playing');
-  for (const animation of stage.getAnimations({ subtree: true })) {
+  for (const animation of stage.getAnimations?.({ subtree: true }) || []) {
     // Leave layout transitions (e.g. separating the two processes) alone.
     if (animation.animationName) animation.currentTime = 0;
   }
 }
 
+// This comparison illustrates a single shared rule, not live workspace data.
+function renderComparison(button) {
+  choose($$('[data-compare]'), button);
+  const rules = I18N[currentLang].rules;
+  const example = rules[button.dataset.compare];
+  $('#compare-title').textContent = example.title;
+  $('#compare-text').textContent = example.text;
+  $('#compare-history').textContent = example.history;
+  $('#compare-scope').textContent = example.scope || rules.shared;
+}
+for (const button of $$('[data-compare]')) button.addEventListener('click', () => renderComparison(button));
+
+playOnView($('#handoff'));
 const scaleStage = $('.scale-stage');
 setupTabs($('.scale-tabs'), tab => {
   for (const panel of $$('[role="tabpanel"]', scaleStage)) {
@@ -691,8 +870,8 @@ playOnView(refundFlow);
    replaying never submits a request or dispatches a notification. */
 const plan = $('#deployment-plan');
 const journey = $('.refund-story');
-for (const stage of [plan, journey]) {
-  const replay = $('.replay', stage.closest('section'));
+for (const stage of [plan, journey, $('#fit')]) {
+  const replay = $('.replay', stage);
   replay.addEventListener('click', () => replayStory(stage));
   playOnView(stage);
 }
@@ -776,6 +955,9 @@ function applyLang(lang) {
   if (langSelect) langSelect.value = currentLang;
   for (const btn of $$('.copy-btn')) resetCopyLabel(btn);
 
+  renderActivity();
+  renderHook($('[data-hook][aria-pressed="true"]'));
+  renderComparison($('[data-compare][aria-pressed="true"]'));
   renderDeployment();
   renderRecheck();
   renderRefundExample();
@@ -806,3 +988,4 @@ if (!document.documentElement.dataset.locale) {
 }
 
 applyLang(currentLang);
+revealReference(location.hash);

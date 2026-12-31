@@ -1,28 +1,20 @@
 # Set up Action Firewall with your AI assistant
 
-## Ask for a team review
+Describe a task you give your assistant and when you want a notification.
+For example:
 
-With v2.0, ask: “Show me what I could share from this one action. Keep my
-records on this machine.” Choose items, check the complete file and confirm
-the export. This step is offline. Only after choosing a gateway and a target
-action, ask the Skill to preview the new team conditions. Policy drafts
-require a separate confirmation. Watches stop at preview. See the
-[CLI, receipt lookup and rollback guide](workspaces.md#hand-off-one-action).
+> Use the Action Firewall skill. Notify me in the console if a pull request
+> touches a sensitive directory. Keep the existing merge checks. Show me
+> the draft before saving it.
 
-Describe one thing you ask your assistant to do. If you already know which
-actions you want to record, which should send an alert and which need a
-review, say so in the same message. You can also start with just a name.
+In this example, the repository must report whether a pull request changes
+a sensitive path. If that check is missing, the draft lists it as a requirement.
+You can save the draft locally without connecting a gateway or database.
+The standalone CLI needs no model key. Your assistant uses its own account
+and data-handling settings.
 
-> Use the Action Firewall skill. I want to keep a record whenever AI changes
-> my schedule. If a change touches a weekend, flag it in the console. Show me
-> what you would save.
-
-The assistant can propose one action and one independent alert. It can keep
-the action ungrouped, or put related actions in a scenario you name. If the
-date is unavailable, the plan records that dependency. You can save the plan
-now and make the connection later. No AI account, model key, gateway,
-database or developer tools are required by the standalone CLI for local
-planning. Your assistant uses its own account and data-handling settings.
+You can also ask for a record without a notification, a review before
+execution, or a block. Actions can stand alone or share a scenario.
 
 ## Start from a binary
 
@@ -117,13 +109,13 @@ To try the CLI directly, put this example in a private file named
   "revision": 0,
   "scenarios": [],
   "actions": [{
-    "id": "change_schedule",
-    "name": "Change my schedule",
+    "id": "merge_pull_request",
+    "name": "Merge a pull request",
     "record": true,
     "watches": [{
-      "id": "weekends",
-      "when": "The change affects a Saturday or Sunday",
-      "needs": ["Date of the change"]
+      "id": "sensitive_path",
+      "when": "The pull request changes a sensitive directory",
+      "needs": ["Repository check: touches_sensitive_path"]
     }]
   }]
 }
@@ -141,8 +133,15 @@ Use a complete plan with the latest revision for edits. For automation,
 `--file -` reads stdin and `--json` prints compact JSON.
 The [format reference](../.agents/skills/action-firewall/references/plans.md)
 covers scenarios, decisions and notification channels. Local plans always
-report `live: false`. Nothing watches your chat or routes a request as a
-result of saving a plan.
+report `live: false`. Saving a plan does not route calls or publish rules.
+
+## Ask for a team review
+
+Choose one local record or reminder and review the checklist before
+exporting it. The export is offline and excludes your history. In the team
+workspace, select the gateway and action, then preview the team’s conditions.
+Saving a policy draft requires a separate confirmation. Imported alerts
+are preview-only. See the [CLI, receipt lookup and rollback guide](workspaces.md#hand-off-one-action).
 
 ## Personal local recording and reminders (v1.7.0)
 
